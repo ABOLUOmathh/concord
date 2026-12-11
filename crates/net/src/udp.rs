@@ -692,15 +692,16 @@ mod tests {
                 std::future::poll_fn(|cx| session.poll_recv_batch(cx, &mut batch))
                     .await
                     .unwrap();
-                got.extend(batch.iter().map(|(p, source)| (p.to_vec(), source)));
+                got.extend(batch.iter().map(|(p, source)| (p.to_vec(), source.clone())));
             }
         })
         .await
         .expect("both replies arrive");
 
+        let source = Address::Socket(peer_addr);
         assert_eq!(
             got,
-            [(b"one".to_vec(), peer_addr), (b"two".to_vec(), peer_addr)]
+            [(b"one".to_vec(), source.clone()), (b"two".to_vec(), source)]
         );
     }
 

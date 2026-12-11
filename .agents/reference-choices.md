@@ -611,7 +611,12 @@ Concord already takes these from the references; keep them unless the reference 
   nobody adopted, and every device without a queue poller, stays on Tokio's reactor. The macOS utun driver has no
   poller but adopts DIRECT sessions too, taking their replies with `recvmsg_x` as sing-tun `95b95fdbf4fc` does
   (`stack_go_socket_darwin.go:93-121`), while sing-tun also registers the socket in its engine's kqueue
-  (`stack_go_poller_darwin.go:113-136`).
+  (`stack_go_poller_darwin.go:113-136`). On macOS it adopts a SOCKS5 node's own relay socket the same way and takes
+  each reply's header off where it was received, as sing-tun does for a connection with a `PacketOffload`
+  (`stack_go_splice.go:560`, `:888-889`; sing `de294b3b5cc2` `protocol/socks/packet_offload.go`). Shadowsocks and SSR,
+  whose replies have to be decrypted, keep a receiving task per session. A reply whose header does not parse is
+  dropped alone, where sing-tun closes the flow (`stack_go_splice.go:890-892`). mihomo `3c0d10a5` reads a SOCKS5
+  reply with one `ReadFrom` and decodes it in the same call (`adapter/outbound/socks5.go:234-252`); it does no batch receive.
 
 - [language-neutral] **Relay copy buffers** use a pooled 32 KiB fallback, MTU sizing and writer front/rear headroom,
   with the owner returned after the write. mihomo `common/pool/buffer_standard.go` and sing

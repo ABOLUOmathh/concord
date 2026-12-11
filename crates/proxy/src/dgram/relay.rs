@@ -10,7 +10,7 @@ use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 
-use super::{Encoder, Opener};
+use super::{Encoder, Opener, ReadHeader};
 use crate::node::Egress;
 
 pub(crate) struct Watch {
@@ -100,6 +100,15 @@ impl<C: Encoder + Opener> UdpRelay<C> {
                 .as_ref()
                 .map_or_else(|| Arc::new(AtomicBool::new(false)), |w| w.closed.clone()),
             _watch: watch,
+        }
+    }
+
+    fn batch_receiver(&self) -> Option<(&UdpSocket, ReadHeader)> {
+        match &self.carrier {
+            Carrier::Socket(socket, _) if UdpBatch::RELAY_RECEIVES => {
+                Some((socket, self.codec.header_reader()?))
+            }
+            _ => None,
         }
     }
 
@@ -224,6 +233,51 @@ impl<C: Encoder + Opener> PacketSession for UdpRelay<C> {
                 }
             }
         }
+    }
+
+    fn recv_batches(&self) -> bool {
+        self.batch_receiver().is_some()
+    }
+
+    fn poll_recv_batch(
+        &self,
+        cx: &mut Context<'_>,
+        batch: &mut concord_common::RecvBatch,
+    ) -> Poll<io::Result<()>> {
+        let Some((socket, header)) = self.batch_receiver() else {
+            return Poll::Ready(Err(io::ErrorKind::Unsupported.into()));
+        };
+        loop {
+            if self.closed.load(Ordering::Relaxed) {
+                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+            }
+            ready!(socket.poll_recv_ready(cx))?;
+            match UdpBatch::recv(socket, batch) {
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
+                // An ICMP message about an earlier datagram fails one receive.
+                Err(err) if concord_platform::is_icmp_report(&err) => {
+                    tracing::debug!("udp relay unreachable: {err}");
+                    continue;
+                }
+                received => received?,
+            }
+            batch.strip(|datagram| {
+                header(datagram)
+                    .inspect_err(|err| tracing::debug!("dropped a malformed udp packet: {err}"))
+                    .ok()
+            });
+            if batch.iter().next().is_some() {
+                return Poll::Ready(Ok(()));
+            }
+        }
+    }
+
+    fn next_recv_len(&self) -> io::Result<usize> {
+        let Some((socket, _)) = self.batch_receiver() else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        // The header is counted too, so a reply is given at least the room it needs.
+        UdpBatch::next_len(socket)
     }
 
     fn close(&self) {
@@ -362,6 +416,46 @@ mod tests {
         assert!(!carried.batches());
     }
 
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "a loopback socket")]
+    async fn only_a_socket_of_its_own_with_a_plain_header_receives_in_batches() {
+        struct Plain;
+
+        impl Encoder for Plain {
+            fn headroom(&self) -> usize {
+                0
+            }
+
+            fn encode(&self, _pkt: &mut PacketBuf, _dst: &Address) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl Opener for Plain {
+            fn open(&self, _pkt: &mut PacketBuf) -> io::Result<Address> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+
+            fn header_reader(&self) -> Option<ReadHeader> {
+                Some(|_| Err(io::ErrorKind::Unsupported.into()))
+            }
+        }
+
+        let at = SocketAddr::from(([127, 0, 0, 1], 1));
+        let socket = || async {
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            Carrier::Socket(socket, UdpBatch::default())
+        };
+        let owned = UdpRelay::with_carrier(socket().await, at, Plain, None);
+        let sealed = UdpRelay::with_carrier(socket().await, at, Marked(1), None);
+        let carried = Carrier::Session(Arc::new(Gate::default()));
+        let carried = UdpRelay::with_carrier(carried, at, Plain, None);
+
+        assert_eq!(owned.recv_batches(), cfg!(target_os = "macos"));
+        assert!(!sealed.recv_batches());
+        assert!(!carried.recv_batches());
+    }
+
     #[test]
     fn only_a_gone_source_address_retires_the_session() {
         let retired = retiring(io::ErrorKind::AddrNotAvailable.into());
@@ -384,6 +478,7 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let dst = Address::new("203.0.113.9", 53);
         let session = outbound(&node).associate(&cx, &dst).await.unwrap();
+        assert!(!session.recv_batches(), "{node}");
 
         let exchange = async {
             let mut replies = Vec::new();

@@ -161,6 +161,7 @@ mod tests {
     use std::task::{Context, Waker};
     use std::time::{Duration, Instant};
 
+    use concord_common::Address;
     use socket2::SockRef;
     use tokio::time::timeout;
 
@@ -182,14 +183,14 @@ mod tests {
         (UdpSocket::from_std(socket).unwrap(), peer, to)
     }
 
-    async fn receive(socket: &UdpSocket, count: usize) -> Vec<(Vec<u8>, SocketAddr)> {
+    async fn receive(socket: &UdpSocket, count: usize) -> Vec<(Vec<u8>, Address)> {
         let mut batch = RecvBatch::default();
         let mut got = Vec::new();
         timeout(PATIENCE, async {
             while got.len() < count {
                 socket.readable().await.unwrap();
                 match recv_udp_batch(socket, &mut batch) {
-                    Ok(()) => got.extend(batch.iter().map(|(p, from)| (p.to_vec(), from))),
+                    Ok(()) => got.extend(batch.iter().map(|(p, from)| (p.to_vec(), from.clone()))),
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
                     Err(err) => panic!("{err}"),
                 }
@@ -261,11 +262,11 @@ mod tests {
             for payload in &payloads {
                 peer.send_to(payload, to).unwrap();
             }
-            let from = peer.local_addr().unwrap();
+            let from = Address::Socket(peer.local_addr().unwrap());
 
             let got = receive(&socket, payloads.len()).await;
 
-            assert_eq!(got, payloads.map(|payload| (payload, from)));
+            assert_eq!(got, payloads.map(|payload| (payload, from.clone())));
         }
     }
 
@@ -311,7 +312,8 @@ mod tests {
 
         assert_eq!(calls, 2);
         let got: Vec<_> = batch.iter().map(|(p, from)| (p.len(), from)).collect();
-        assert_eq!(got, [(4, SocketAddr::from(([0, 0, 0, 0], 53)))]);
+        let from = Address::Socket(SocketAddr::from(([0, 0, 0, 0], 53)));
+        assert_eq!(got, [(4, &from)]);
     }
 
     #[tokio::test]

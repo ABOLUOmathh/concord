@@ -329,8 +329,11 @@ pub const RECV_MAX: usize = 32;
 /// half, between 8 and 32, as sing-tun's `packetSpliceRead` does.
 pub struct RecvBatch {
     slots: Box<[u8]>,
+    /// Where in its slot each datagram starts, past any header [`strip`](Self::strip) removed.
+    starts: [usize; RECV_MAX],
     lens: [usize; RECV_MAX],
-    from: [Option<SocketAddr>; RECV_MAX],
+    /// [`Address::Socket`] as received; only a stripped header can name a domain.
+    from: [Option<Address>; RECV_MAX],
     filled: usize,
     want: usize,
     /// The next receive's limit, then `RECV_MAX` again: the batch is shared by every session
@@ -343,8 +346,9 @@ impl Default for RecvBatch {
     fn default() -> Self {
         RecvBatch {
             slots: Box::default(),
+            starts: [0; RECV_MAX],
             lens: [0; RECV_MAX],
-            from: [None; RECV_MAX],
+            from: [const { None }; RECV_MAX],
             filled: 0,
             want: RECV_MIN,
             cap: RECV_MAX,
@@ -385,9 +389,14 @@ impl RecvBatch {
         let count = count.min(self.prepared);
         for index in 0..count {
             let (len, from) = slot(index);
-            if let (Some(l), Some(f)) = (self.lens.get_mut(index), self.from.get_mut(index)) {
+            if let (Some(s), Some(l), Some(f)) = (
+                self.starts.get_mut(index),
+                self.lens.get_mut(index),
+                self.from.get_mut(index),
+            ) {
+                *s = 0;
                 *l = len.min(RECV_SLOT);
-                *f = from;
+                *f = from.map(Address::Socket);
             }
         }
         self.filled = count;
@@ -398,10 +407,35 @@ impl RecvBatch {
         }
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&[u8], SocketAddr)> + '_ {
+    /// Takes a header off the front of each datagram. `header` returns its length and the
+    /// source it names, which replaces the socket's; a datagram it returns `None` for is
+    /// left out.
+    pub fn strip(&mut self, mut header: impl FnMut(&[u8]) -> Option<(usize, Address)>) {
+        let filled = self.filled;
+        let slots = self.slots.as_chunks::<RECV_SLOT>().0.iter();
+        let marks = self
+            .starts
+            .iter_mut()
+            .zip(&mut self.lens)
+            .zip(&mut self.from);
+        for (slot, ((start, len), from)) in slots.zip(marks).take(filled) {
+            if from.is_none() {
+                continue;
+            }
+            let found = slot.get(*start..*start + *len).and_then(&mut header);
+            *from = found.map(|(skip, named)| {
+                let skip = skip.min(*len);
+                *start += skip;
+                *len -= skip;
+                named
+            });
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&[u8], &Address)> + '_ {
         (0..self.filled).filter_map(|index| {
-            let from = (*self.from.get(index)?)?;
-            let start = index * RECV_SLOT;
+            let from = self.from.get(index)?.as_ref()?;
+            let start = index * RECV_SLOT + *self.starts.get(index)?;
             let len = *self.lens.get(index)?;
             Some((self.slots.get(start..start + len)?, from))
         })
@@ -557,6 +591,38 @@ mod tests {
         });
 
         let got: Vec<_> = batch.iter().collect();
-        assert_eq!(got, [(&b"ok"[..], from)]);
+        assert_eq!(got, [(&b"ok"[..], &Address::Socket(from))]);
+    }
+
+    #[test]
+    fn a_stripped_header_moves_the_start_and_names_the_source() {
+        let mut batch = RecvBatch::default();
+        let slots = batch.prepare();
+        let datagrams: [&[u8]; 4] = [b"2:one", b"x", b"2:", b"3::four"];
+        for (slot, datagram) in slots
+            .as_chunks_mut::<RECV_SLOT>()
+            .0
+            .iter_mut()
+            .zip(datagrams)
+        {
+            slot[..datagram.len()].copy_from_slice(datagram);
+        }
+        let from = SocketAddr::from(([10, 0, 0, 1], 53));
+        batch.received(datagrams.len(), |index| {
+            (datagrams[index].len(), Some(from))
+        });
+
+        batch.strip(|datagram| {
+            let skip = usize::from(datagram.first()?.checked_sub(b'0')?);
+            (skip < 10).then(|| (skip, Address::new("a.test", skip as u16)))
+        });
+
+        let got: Vec<_> = batch.iter().map(|(p, from)| (p, from.port())).collect();
+        assert_eq!(got, [(&b"one"[..], 2), (&b""[..], 2), (&b"four"[..], 3)]);
+
+        batch.prepare();
+        batch.received(1, |_| (3, Some(from)));
+        let next: Vec<_> = batch.iter().map(|(p, from)| (p.len(), from)).collect();
+        assert_eq!(next, [(3, &Address::Socket(from))]);
     }
 }
