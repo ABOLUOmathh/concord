@@ -17,9 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::tests::running;
-#[cfg(feature = "mitm")]
 use super::tests::running_as;
-#[cfg(feature = "mitm")]
 use crate::{Engine, EngineConfig};
 
 const PROFILE: &str = "global-ua: ua-of-the-profile\nrules:\n  - MATCH,DIRECT\n";
@@ -217,7 +215,6 @@ async fn a_plain_body_and_a_refusal_after_a_redirect_read_as_sent() {
     engine.shutdown().await;
 }
 
-#[cfg(feature = "mitm")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_redirect_that_cannot_be_followed_reports_no_password_of_its_location() {
     refused_redirect(
@@ -228,7 +225,6 @@ async fn a_redirect_that_cannot_be_followed_reports_no_password_of_its_location(
     refused_redirect("//user:hunter2@[files/s.js", "invalid IPv6 address").await;
 }
 
-#[cfg(feature = "mitm")]
 async fn refused_redirect(location: &str, reason: &str) {
     use concord_common::{CoreEvent, EventSink, ResourcePhase};
 

@@ -73,11 +73,7 @@ pub struct MitmService {
     gate: Arc<tokio::sync::Mutex<()>>,
 }
 
-pub(crate) type ResolvedLimits = Limits;
-
 impl MitmService {
-    pub(crate) const ENABLED: bool = true;
-
     pub(crate) fn new(
         table: Arc<ConnTable>,
         fetcher: Arc<dyn Fetcher>,
@@ -251,13 +247,9 @@ impl MitmService {
         Ok(self.started()?.body(id, response))
     }
 
-    pub(crate) fn resolve_limits(&self, section: &MitmDef) -> Result<ResolvedLimits, Failure> {
+    pub(crate) fn resolve_limits(&self, section: &MitmDef) -> Result<Limits, Failure> {
         concord_mitm::resolve_limits(section.limits)
             .map_err(|err| Failure::InvalidArguments(err.to_string()))
-    }
-
-    pub(crate) fn default_limits(&self) -> ResolvedLimits {
-        ResolvedLimits::defaults()
     }
 
     /// Waits for `gate` and compiles the section before any profile state is published.
@@ -267,7 +259,7 @@ impl MitmService {
         term: ActiveTerm,
         section: &MitmDef,
         modules: Vec<AppliedModule>,
-        limits: ResolvedLimits,
+        limits: Limits,
         trust: Arc<TrustStore>,
         tasks: Tasks,
     ) -> Result<PreparedApply, Failure> {

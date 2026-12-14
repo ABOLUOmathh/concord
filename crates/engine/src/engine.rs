@@ -52,7 +52,6 @@ mod lifecycle;
 mod lifecycle_tests;
 #[cfg(test)]
 mod mesh_tests;
-#[cfg_attr(not(feature = "mitm"), path = "engine/mitm_disabled.rs")]
 mod mitm;
 mod providers;
 mod proxies;
@@ -70,10 +69,9 @@ mod views;
 
 pub use commit::LifeTicket;
 pub(crate) use commit::{Claim, Lifetime};
-pub use mitm::MitmService;
-#[cfg(feature = "mitm")]
 pub use mitm::{
-    ConnectionExchanges, FailureReason, FetchFailure, ModuleStatus, ResourceState, ResourceStatus,
+    ConnectionExchanges, FailureReason, FetchFailure, MitmService, ModuleStatus, ResourceState,
+    ResourceStatus,
 };
 pub use providers::Providers;
 pub(crate) use update::same_home;
@@ -118,7 +116,7 @@ pub struct SetupRequest {
 /// of one it rejected.
 struct Candidate {
     built: apply::Built,
-    limits: mitm::ResolvedLimits,
+    limits: concord_mitm::Limits,
     save: Option<Vec<u8>>,
     rejected: Option<Failure>,
 }
@@ -646,7 +644,7 @@ impl Engine {
         built.restore_selections = false;
         Ok(Candidate {
             built,
-            limits: self.mitm.default_limits(),
+            limits: concord_mitm::Limits::defaults(),
             save: None,
             rejected: Some(Failure::config_rejected(err)),
         })

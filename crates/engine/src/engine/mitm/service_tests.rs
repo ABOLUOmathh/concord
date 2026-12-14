@@ -107,7 +107,7 @@ async fn aggregated_module_fetch_over_64_mib_emits_failed_keeps_old_file_and_cle
             term,
             &section,
             vec![module],
-            service.default_limits(),
+            Limits::defaults(),
             trust,
             tasks.clone(),
         )

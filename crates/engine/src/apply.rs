@@ -261,7 +261,6 @@ pub(crate) struct Applied {
     pub mesh: Option<concord_mesh::TailscaleSpec>,
     pub stop: CancellationToken,
     /// What the listeners' servers keep across reloads; the next config builds from it.
-    #[cfg(feature = "server")]
     pub carried: crate::inbounds::Carried,
 }
 
@@ -442,10 +441,6 @@ pub(crate) fn capabilities() -> Capabilities {
 /// `previous`, the config in force, only read.
 pub(crate) async fn build(
     shared: &Shared,
-    #[cfg_attr(
-        not(feature = "server"),
-        expect(unused_variables, reason = "only servers carry state across reloads")
-    )]
     previous: Option<&Applied>,
     home: &Arc<HomeDir>,
     mut profile: Profile,
@@ -518,11 +513,8 @@ pub(crate) async fn build(
             ..LiveOptions::default()
         },
     });
-    #[cfg(feature = "server")]
     let (inbounds, carried) =
         build_inbounds(shared, previous, home, &trust, dns, &profile.inbounds);
-    #[cfg(not(feature = "server"))]
-    let inbounds = crate::inbounds::build(&profile.inbounds);
     let applied = Applied {
         inbounds,
         inbound_tls: None,
@@ -541,7 +533,6 @@ pub(crate) async fn build(
         general: profile.general,
         mesh: mesh_spec,
         stop: CancellationToken::new(),
-        #[cfg(feature = "server")]
         carried,
     };
     Ok(Built {
@@ -559,7 +550,6 @@ pub(crate) async fn build(
     })
 }
 
-#[cfg(feature = "server")]
 fn build_inbounds(
     shared: &Shared,
     previous: Option<&Applied>,

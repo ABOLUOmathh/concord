@@ -20,26 +20,20 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::timeout;
 
-#[cfg(feature = "mitm")]
 #[path = "e2e/mitm.rs"]
 mod mitm;
 
-#[cfg(feature = "mitm")]
 #[path = "e2e/http_rules.rs"]
 mod http_rules;
 
-#[cfg(feature = "mitm")]
 #[path = "e2e/modules.rs"]
 mod modules;
 
-#[cfg(feature = "mitm")]
 #[path = "e2e/scripts.rs"]
 mod scripts;
 
-#[cfg(feature = "mitm")]
 #[path = "e2e/download_peak.rs"]
 mod download_peak;
-#[cfg(feature = "mitm")]
 #[path = "e2e/script_cost.rs"]
 mod script_cost;
 
@@ -1792,18 +1786,14 @@ async fn the_ntp_section_runs_a_service_that_a_config_without_it_stops() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mitm_off_leaves_flows_alone_and_capabilities_say_whether_it_is_built() {
+async fn mitm_off_leaves_flows_alone_but_the_capability_remains() {
     let echo = tcp_echo().await;
     let rig = Rig::new();
     rig.apply("rules:\n  - MATCH,DIRECT\n").await.unwrap();
     rig.engine.start_listeners().await;
     let mut stream = socks_connect(rig.mixed, echo).await.unwrap();
     round_trip(&mut stream).await;
-    assert_eq!(
-        rig.engine.capabilities().features.mitm,
-        cfg!(feature = "mitm")
-    );
-    #[cfg(feature = "mitm")]
+    assert!(rig.engine.capabilities().features.mitm);
     assert!(rig.engine.mitm().certificate().unwrap().is_none());
     rig.engine.shutdown().await;
 }

@@ -1206,7 +1206,6 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
     );
 
     // 4. ModuleResources::open ignores hard-linked module-resources.json and reads single-link.
-    #[cfg(feature = "mitm")]
     {
         use crate::engine::mitm::ModuleResources;
         let store_dir = tempfile::tempdir().unwrap();
@@ -2052,7 +2051,6 @@ async fn reapply_held_at_tun<'a>(
     (held, reapplying)
 }
 
-#[cfg(feature = "mitm")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_listener_takes_a_tightened_login_before_the_mitm_index_is_written() {
     let modules = |listed: usize| {
@@ -2275,7 +2273,6 @@ async fn a_host_apply_still_reading_its_file_holds_up_no_shutdown() {
     assert!(refused.is_err(), "{refused:?}");
 }
 
-#[cfg(feature = "server")]
 fn vmess_listeners(name: &str, extra: &str) -> String {
     format!(
         "listeners:
@@ -2290,7 +2287,6 @@ fn vmess_listeners(name: &str, extra: &str) -> String {
     )
 }
 
-#[cfg(feature = "server")]
 async fn replays_of(
     engine: &Engine,
     keep: concord_proxy::server::Keep,
@@ -2298,7 +2294,6 @@ async fn replays_of(
     engine.state.lock().await.as_ref()?.carried.replays(&keep)
 }
 
-#[cfg(feature = "server")]
 #[tokio::test]
 async fn a_listeners_replays_last_as_long_as_the_config_names_it() {
     let engine = bare_engine();
@@ -2340,7 +2335,6 @@ async fn a_listeners_replays_last_as_long_as_the_config_names_it() {
 }
 
 /// The certificate a QUIC listener on `port` presents, whatever it is signed by.
-#[cfg(feature = "server")]
 async fn quic_certificate(port: u16) -> Vec<u8> {
     #[derive(Debug)]
     struct AnyCertificate;
@@ -2411,7 +2405,6 @@ async fn quic_certificate(port: u16) -> Vec<u8> {
     certificates[0].to_vec()
 }
 
-#[cfg(feature = "server")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_listener_keeps_its_certificate_across_reloads_but_not_into_the_next_lifetime() {
     let tuic = |port: u16| {
@@ -2477,7 +2470,6 @@ async fn a_delay_test_before_any_config_names_the_url_it_would_have_tested() {
 }
 
 /// A directory where the module index belongs makes every write of it fail.
-#[cfg(feature = "mitm")]
 pub(super) fn block_index(index: &std::path::Path) -> std::path::PathBuf {
     let aside = index.with_extension("aside");
     std::fs::rename(index, &aside).unwrap();
@@ -2485,7 +2477,6 @@ pub(super) fn block_index(index: &std::path::Path) -> std::path::PathBuf {
     aside
 }
 
-#[cfg(feature = "mitm")]
 pub(super) fn unblock_index(index: &std::path::Path, aside: &std::path::Path) {
     std::fs::remove_dir(index).unwrap();
     std::fs::rename(aside, index).unwrap();

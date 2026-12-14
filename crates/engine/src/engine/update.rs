@@ -470,7 +470,6 @@ impl Engine {
             self.install_merged_options(merged_options);
             let retiring = state.as_ref().map(|old| old.stop.clone());
             globals.put_in_force(&self.shared);
-            #[cfg(feature = "server")]
             if let Some(old) = state.as_ref() {
                 old.carried.retire_untaken(&applied.carried);
             }

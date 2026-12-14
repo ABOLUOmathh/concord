@@ -2,7 +2,7 @@ use concord_common::sync::lock;
 use concord_common::{RouteStamp, RouteView};
 use concord_tun::Congestion;
 
-use super::{Applied, Engine, MitmService};
+use super::{Applied, Engine};
 use crate::apply;
 use crate::faults::ServiceFault;
 use crate::lan;
@@ -30,7 +30,7 @@ impl Engine {
             ss_plugins: config.ss_plugins,
             congestion_controllers: Congestion::NAMES.to_vec(),
             features: Features {
-                mitm: MitmService::ENABLED,
+                mitm: true,
                 ech: config.ech,
                 system_stack: false,
             },

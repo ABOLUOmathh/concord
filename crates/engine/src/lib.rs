@@ -13,7 +13,6 @@ mod lan;
     allow(dead_code, reason = "the engine hands it to the network it starts")
 )]
 mod mesh_state;
-#[cfg(feature = "mitm")]
 pub mod mitm_types;
 mod ntp;
 mod oom;
