@@ -964,7 +964,7 @@ async fn exercise_oversized_rule_cache_warning() {
     let fetcher = Arc::new(StreamAfterFirst(std::sync::atomic::AtomicBool::new(false)));
     let store = Arc::new(RuleSetStore::new());
     let providers = crate::resources::RuleProviders::new(
-        &profile.rule_providers,
+        profile.rule_providers,
         &store,
         &geo,
         home.clone(),

@@ -1185,6 +1185,30 @@ async fn a_scheduled_pull_is_left_out_while_a_manual_update_runs() {
     assert_eq!(lock(&rig.fetcher.requests).len(), 1);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_cache_dated_ahead_of_the_clock_is_refreshed_an_interval_later() {
+    let rig = Rig::new(HTTP_PROVIDER);
+    let body = list(&["n1"]);
+    rig.fetcher
+        .serve_with("http://sub.test/list", 200, &[], &body);
+    write_file(&rig, &body);
+    let ahead = std::time::SystemTime::now() + Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(rig.out.provider("p").unwrap().path())
+        .unwrap()
+        .set_modified(ahead)
+        .unwrap();
+    let (stop, answered) = (CancellationToken::new(), CancellationToken::new());
+    answered.cancel();
+    rig.out.start_background(stop.clone(), answered);
+    tokio::time::sleep(Duration::from_secs(3599)).await;
+    assert!(lock(&rig.fetcher.requests).is_empty());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(lock(&rig.fetcher.requests).len(), 1);
+    stop.cancel();
+}
+
 #[tokio::test]
 async fn proxy_provider_initial_skips_cache_and_network_when_already_published() {
     for yaml in [HTTP_PROVIDER, FILE_PROVIDER] {

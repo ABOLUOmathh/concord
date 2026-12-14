@@ -460,7 +460,7 @@ pub(crate) async fn build(
 
     let store = Arc::new(RuleSetStore::new());
     let rule_providers = Arc::new(RuleProviders::new(
-        &profile.rule_providers,
+        std::mem::take(&mut profile.rule_providers),
         &store,
         &shared.geo,
         home.clone(),
@@ -469,7 +469,7 @@ pub(crate) async fn build(
         shared.route.clone(),
     )?);
     if let Some(previous) = shared.rule_providers.load().as_deref() {
-        carry_rule_sets(&rule_providers, previous);
+        rule_providers.carry_from(previous);
     }
     let env = Arc::new(CompileEnv::new(shared.geo.store.clone(), store.clone()));
     let program = compile_program(shared, &globals, &mut profile, &env).await?;
@@ -649,20 +649,6 @@ async fn build_dns(
         shared.fake_ip_store.restore(home, cold);
     }
     Ok((dns, upstreams))
-}
-
-/// Starts each rule set with what the previous config's provider of the same name, source,
-/// behavior and format holds, so its rules keep matching until this config's first load.
-fn carry_rule_sets(providers: &RuleProviders, previous: &RuleProviders) {
-    for provider in &providers.list {
-        let def = &provider.def;
-        if let Some(old) = previous.get(&def.name).filter(|old| {
-            (&old.def.source, old.def.behavior, old.def.format)
-                == (&def.source, def.behavior, def.format)
-        }) {
-            provider.handle.take_from(&old.handle);
-        }
-    }
 }
 
 #[expect(

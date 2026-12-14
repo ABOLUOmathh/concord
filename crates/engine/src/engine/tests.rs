@@ -1298,7 +1298,7 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
     let rp_store = Arc::new(RuleSetStore::new());
     let make_providers = || {
         RuleProviders::new(
-            std::slice::from_ref(&def),
+            vec![def.clone()],
             &rp_store,
             &engine.shared.geo,
             home.clone(),

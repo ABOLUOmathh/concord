@@ -193,7 +193,7 @@ fn rule_provider_view(provider: &RuleProvider) -> ProviderView {
         name: provider.def.name.clone(),
         kind: "Rule",
         vehicle_type: provider.vehicle(),
-        count: provider.handle.count(),
+        count: set.count(),
         path: provider.path_text(),
         update_at: time_text(provider.updated_at()),
         subscription_info: None,
@@ -337,7 +337,7 @@ mod tests {
         let store = Arc::new(RuleSetStore::new());
         let providers = Arc::new(
             RuleProviders::new(
-                &defs,
+                defs,
                 &store,
                 &engine.shared.geo,
                 home,

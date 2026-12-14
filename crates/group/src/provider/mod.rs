@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 
 use arc_swap::ArcSwap;
-use concord_common::backoff::provider_backoff as backoff;
 use concord_common::budget::{ByteBudget, DEFAULT_RESOURCE_LIMIT};
 use concord_common::sync::lock;
 use concord_common::{CoreEvent, Fetch, Refresh, ResourceKind, ResourcePhase, ResourceUpdate};
@@ -724,25 +723,9 @@ impl ProxyProvider {
         }
     }
 
-    #[cfg(test)]
+    /// How many updates in a row have failed.
     pub(crate) fn failure_count(&self) -> u32 {
         self.state().failures
-    }
-
-    fn pull_delay(&self, interval: Duration) -> Duration {
-        let failures = self.state().failures;
-        if failures > 0 {
-            backoff(failures, interval).min(interval)
-        } else {
-            interval
-        }
-    }
-
-    fn since_update(&self) -> Duration {
-        self.state()
-            .updated_at
-            .and_then(|at| at.elapsed().ok())
-            .unwrap_or(Duration::MAX)
     }
 }
 
