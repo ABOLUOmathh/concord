@@ -63,7 +63,7 @@ The control crates take what they need below `api` from the crate that owns it: 
    `no_retry` error or descriptor exhaustion. A failed dial is not retried; it is reported to the url-test, fallback
    and load-balance groups on the chain. A chain through a smart group is the exception (`tunnel/src/smart.rs`):
    after a node-level failure (a timeout, a refused connect or another node error, not a target refusal) the
-   group's next member is dialed, at most two more within the same 5 s, ejected members last. An attempt that a
+   group's next member is dialed, at most four more within the same 5 s, ejected members last. An attempt that a
    member not yet tried, not ejected and with a route could still follow is bounded by the RTO of its member's
    connect time (at least 1 s); a member that ran out of that bound while another then connected is reported as
    failed. A group a selection holds on one member is not
