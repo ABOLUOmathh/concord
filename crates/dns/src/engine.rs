@@ -87,7 +87,62 @@ pub struct Resolver {
     pub(crate) own: Option<Arc<Resolver>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DnsMemory {
+    pub main_cache: (u64, u64),
+    pub cache_entries: Option<u64>,
+    pub cache_storage_bytes: Option<u64>,
+    pub fake_ip_v4: Option<(u64, u64)>,
+    pub fake_ip_v6: Option<(u64, u64)>,
+    pub fake_ip_storage_bytes: Option<u64>,
+}
+
 impl Resolver {
+    pub fn memory_usage(&self) -> DnsMemory {
+        let (used, limit, bytes) = self.main.cache_usage();
+        let mut groups = std::collections::HashSet::from([Arc::as_ptr(&self.main)]);
+        let resolvers = std::iter::once(self).chain(self.own.as_deref());
+        let cache = resolvers
+            .clone()
+            .flat_map(Self::groups)
+            .filter(|group| groups.insert(Arc::as_ptr(group)))
+            .try_fold((used, bytes), |(entries, bytes), group| {
+                let (n, _, size) = group.try_cache_usage()?;
+                Some((entries.checked_add(n)?, bytes.checked_add(size)?))
+            });
+        let mut pools = std::collections::HashSet::new();
+        let mut storage = Some(0u64);
+        let mut family = |v6| {
+            let mut total = None;
+            for resolver in resolvers.clone() {
+                let enhancer = &resolver.enhancer;
+                let pool = if v6 { &enhancer.pool6 } else { &enhancer.pool4 };
+                let Some(pool) = pool else { continue };
+                if !pools.insert(Arc::as_ptr(pool)) {
+                    continue;
+                }
+                let Some((n, limit, size)) = pool.memory_usage() else {
+                    storage = None;
+                    return None;
+                };
+                storage = storage.and_then(|bytes| bytes.checked_add(size));
+                let (used, capacity) = total.unwrap_or((0u64, 0u64));
+                total = Some((used.checked_add(n)?, capacity.checked_add(limit)?));
+            }
+            total
+        };
+        let fake_ip_v4 = family(false);
+        let fake_ip_v6 = family(true);
+        DnsMemory {
+            main_cache: (used, limit),
+            cache_entries: cache.map(|(entries, _)| entries),
+            cache_storage_bytes: cache.map(|(_, bytes)| bytes),
+            fake_ip_v4,
+            fake_ip_v6,
+            fake_ip_storage_bytes: storage.filter(|_| !pools.is_empty()),
+        }
+    }
+
     pub fn set_ipv6(&self, enabled: bool) {
         self.ipv6.store(enabled, Ordering::Relaxed);
         if let Some(own) = &self.own {

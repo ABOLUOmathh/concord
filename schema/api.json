@@ -46,7 +46,7 @@
       "kind": "unary",
       "exec": "concurrent",
       "params": {
-        "$ref": "#/$defs/Empty"
+        "$ref": "#/$defs/CoreStatsParams"
       },
       "result": {
         "$ref": "#/$defs/CoreStats"
@@ -1323,6 +1323,28 @@
       "type": "object",
       "description": "The result of a method that has nothing to report."
     },
+    "CoreStatsParams": {
+      "type": "object",
+      "properties": {
+        "view": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatsView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "StatsView": {
+      "type": "string",
+      "enum": [
+        "summary",
+        "detail"
+      ]
+    },
     "CoreStats": {
       "type": "object",
       "properties": {
@@ -1330,10 +1352,557 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "process": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProcessStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "geo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GeoStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mitm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MitmStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scripts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScriptStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connections": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectionStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DnsStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rules": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sharedIdleBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tailscale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TailscaleStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tun": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TunStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runtime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "rss"
+      ]
+    },
+    "ProcessStats": {
+      "type": "object",
+      "properties": {
+        "rssAnonBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rssFileBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rssShmemBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "physicalFootprintBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "privateCommitBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "nativeHeapInUseBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "nativeHeapReservedBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      }
+    },
+    "GeoStats": {
+      "type": "object",
+      "properties": {
+        "ipSourceBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "asnSourceBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "siteEstimatedBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "siteCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      }
+    },
+    "MitmStats": {
+      "type": "object",
+      "properties": {
+        "captureBytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Budget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bodyBytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Budget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cachedLeafCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cachedLeafDerBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      }
+    },
+    "Budget": {
+      "type": "object",
+      "properties": {
+        "used": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "used",
+        "limit"
+      ]
+    },
+    "ScriptStats": {
+      "type": "object",
+      "properties": {
+        "quickJsSlots": {
+          "$ref": "#/$defs/Budget"
+        },
+        "quickJsBytes": {
+          "$ref": "#/$defs/Budget"
+        },
+        "jqSlots": {
+          "$ref": "#/$defs/Budget"
+        },
+        "jqTreeBytes": {
+          "$ref": "#/$defs/Budget"
+        }
+      },
+      "required": [
+        "quickJsSlots",
+        "quickJsBytes",
+        "jqSlots",
+        "jqTreeBytes"
+      ]
+    },
+    "ConnectionStats": {
+      "type": "object",
+      "properties": {
+        "open": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "udpFlows": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "natSlots": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "recordEstimatedBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "udpStateEstimatedBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "open",
+        "udpFlows",
+        "natSlots"
+      ]
+    },
+    "DnsStats": {
+      "type": "object",
+      "properties": {
+        "mainCache": {
+          "$ref": "#/$defs/Budget"
+        },
+        "cacheEntries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cacheStorageEstimatedBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "fakeIpV4": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Budget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fakeIpV6": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Budget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fakeIpStorageEstimatedBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "mainCache"
+      ]
+    },
+    "RuleStats": {
+      "type": "object",
+      "properties": {
+        "mainTableBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "mainCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "programEstimatedBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "providerEstimatedBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "providerCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "mainTableBytes"
+      ]
+    },
+    "TailscaleStats": {
+      "type": "object",
+      "properties": {
+        "goBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "goBytes"
+      ]
+    },
+    "TunStats": {
+      "type": "object",
+      "properties": {
+        "rxPackets": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rxDropped": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "txErrors": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tcpAccepted": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tcpRefused": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tcpActive": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "udpPackets": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "udpReplies": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "udpOversize": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "udpSessions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "dnsHijacked": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "icmpEcho": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "rxPackets",
+        "rxDropped",
+        "txErrors",
+        "tcpAccepted",
+        "tcpRefused",
+        "tcpActive",
+        "udpPackets",
+        "udpReplies",
+        "udpOversize",
+        "udpSessions",
+        "dnsHijacked",
+        "icmpEcho"
+      ]
+    },
+    "RuntimeStats": {
+      "type": "object",
+      "properties": {
+        "workers": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "aliveTasks": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "globalQueueDepth": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "workers",
+        "aliveTasks",
+        "globalQueueDepth"
       ]
     },
     "Capabilities": {

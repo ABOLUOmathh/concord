@@ -101,6 +101,7 @@ type ControlFn = unsafe extern "C" fn(i64, u64, *const c_char, usize) -> i32;
 type PeerApiFn = unsafe extern "C" fn(i64, i64, *const c_char, usize, *const c_char, usize) -> i32;
 type LinkFn = unsafe extern "C" fn(i64);
 type StopFn = unsafe extern "C" fn(i64);
+type RuntimeBytesFn = extern "C" fn() -> i64;
 type ReadyFn = unsafe extern "C" fn(i64, i32);
 
 /// The loaded library. A Go runtime cannot be unloaded, so it stays for the life of the process
@@ -117,6 +118,7 @@ pub struct Library {
     link_changed: LinkFn,
     stop: StopFn,
     conn_ready: ReadyFn,
+    runtime_bytes: Option<RuntimeBytesFn>,
     _lib: Option<libloading::Library>,
 }
 
@@ -142,6 +144,12 @@ fn candidates(elevated: bool) -> Vec<PathBuf> {
         out.push(PathBuf::from(LIBRARY_NAME));
     }
     out
+}
+
+/// Process-wide, even when several nodes share this runtime.
+pub fn runtime_bytes() -> Option<u64> {
+    let read = Library::loaded()?.ok()?.runtime_bytes?;
+    read().try_into().ok()
 }
 
 impl Library {
@@ -239,6 +247,9 @@ impl Library {
         // `go/cts.h` and `go/main.go` signature.
         Ok(unsafe {
             Bound {
+                runtime_bytes: get_ptr("cts_runtime_bytes")
+                    .ok()
+                    .map(|ptr| std::mem::transmute::<*const c_void, RuntimeBytesFn>(ptr)),
                 start: std::mem::transmute::<*const c_void, StartFn>(start_ptr),
                 rx_ring_acquire: std::mem::transmute::<*const c_void, RxRingAcquireFn>(acquire_ptr),
                 rx_ring_release: std::mem::transmute::<*const c_void, RxRingReleaseFn>(release_ptr),
@@ -267,6 +278,7 @@ struct Bound {
     link_changed: LinkFn,
     stop: StopFn,
     conn_ready: ReadyFn,
+    runtime_bytes: Option<RuntimeBytesFn>,
 }
 
 impl Bound {
@@ -276,6 +288,7 @@ impl Bound {
 
     fn with_optional_lib(self, lib: Option<libloading::Library>) -> Library {
         Library {
+            runtime_bytes: self.runtime_bytes,
             start: self.start,
             rx_ring_acquire: self.rx_ring_acquire,
             rx_ring_release: self.rx_ring_release,
@@ -1010,7 +1023,11 @@ mod tests {
                 cause: "unexpected symbol".to_string(),
             }),
         });
-        assert!(res.is_ok(), "matching ABI layout should bind cleanly");
+        assert!(
+            res.expect("older ABI 11 library should bind")
+                .runtime_bytes
+                .is_none()
+        );
     }
 
     #[test]

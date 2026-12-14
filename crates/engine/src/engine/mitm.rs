@@ -178,6 +178,10 @@ impl MitmService {
             .ok_or_else(|| Failure::core(NOT_INITIALIZED))
     }
 
+    pub(super) fn memory_usage(&self, detail: bool) -> Option<concord_mitm::MemoryUsage> {
+        self.started().ok()?.memory_usage(detail)
+    }
+
     fn started(&self) -> Result<Arc<Mitm>, Failure> {
         Ok(self.active()?.mitm.clone())
     }

@@ -62,10 +62,6 @@ dto! {
         pub sdk_int: Option<i32>,
     }
 
-    pub struct CoreStats {
-        pub rss: u64,
-    }
-
     pub struct SetPressureParams {
         pub level: i32,
     }

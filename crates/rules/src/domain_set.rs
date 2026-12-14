@@ -80,6 +80,12 @@ fn get_bit(bitmap: &[u64], i: usize) -> bool {
 }
 
 impl DomainSet {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        (self.leaves.capacity() + self.label_bitmap.capacity()) * size_of::<u64>()
+            + self.labels.capacity()
+            + (self.ranks.capacity() + self.selects.capacity()) * size_of::<u32>()
+    }
+
     /// `None` when `keys` is empty or the trie would hold more than `u32::MAX` nodes, the bound
     /// `read_bin` enforces through `validate_layout`.
     fn from_keys(mut keys: Vec<&[u8]>) -> Option<DomainSet> {

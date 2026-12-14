@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use concord_common::PacketBuf;
+use concord_common::stream_buffer::StreamBuffer;
 use concord_common::sync::lock;
 use concord_common::{RouteStamp, RouteView};
 use concord_tun::Congestion;
@@ -8,7 +12,7 @@ use crate::faults::ServiceFault;
 use crate::lan;
 use crate::probe::{OutboundIpResult, RouteHit, ServiceItem};
 use crate::views::{
-    Capabilities, Features, GeneralView, MemoryStats, RuleView, TunView, WarningView,
+    Capabilities, Features, GeneralView, MemoryDetail, MemoryStats, RuleView, TunView, WarningView,
 };
 
 impl Engine {
@@ -16,6 +20,61 @@ impl Engine {
         MemoryStats {
             rss: concord_platform::resident_memory(),
             ..Default::default()
+        }
+    }
+
+    pub async fn extended_memory_stats(self: &Arc<Self>, detail: bool) -> Option<MemoryStats> {
+        let ticket = self.life_ticket().ok()?;
+        if !self.is_initialized() {
+            return None;
+        }
+        let engine = self.clone();
+        let stats = self
+            .own
+            .spawn_blocking(move || {
+                engine.lifetime.still(ticket).ok()?;
+                Some(engine.sample_memory(detail))
+            })
+            .await
+            .ok()??;
+        self.lifetime.still(ticket).ok()?;
+        Some(stats)
+    }
+
+    fn sample_memory(&self, detail: bool) -> MemoryStats {
+        let runtime = self.runtime();
+        let (rss, process) = if detail {
+            concord_platform::process_memory()
+        } else {
+            (concord_platform::resident_memory(), Default::default())
+        };
+        let shared_idle_bytes = PacketBuf::shared_bytes()
+            .and_then(|packet| packet.checked_add(StreamBuffer::shared_bytes()?));
+        MemoryStats {
+            rss,
+            shared_idle_bytes,
+            program_estimated_bytes: runtime.as_ref().map(|r| r.program.memory_estimate()),
+            tailscale_bytes: concord_mesh::tailscale_runtime_bytes(),
+            main_table_bytes: runtime.as_ref().and_then(|r| r.program.main_table_bytes()),
+            mitm: self.mitm.memory_usage(detail),
+            detail: detail.then(|| {
+                let metrics = self.own.metrics();
+                MemoryDetail {
+                    main_rules: runtime.as_ref().map(|r| r.program.len()),
+                    process: (process != Default::default()).then_some(process),
+                    providers: runtime.as_ref().and_then(|r| r.program.provider_memory()),
+                    geo: runtime
+                        .as_ref()
+                        .map(|r| r.geo.memory_usage())
+                        .filter(|geo| *geo != Default::default()),
+                    dns: runtime.as_ref().map(|r| r.dns.memory_usage()),
+                    connections: self.shared.tunnel.connection_memory(),
+                    tun: self.tun.try_lock().ok().and_then(|slot| slot.stats()),
+                    workers: metrics.num_workers(),
+                    alive_tasks: metrics.num_alive_tasks(),
+                    global_queue_depth: metrics.global_queue_depth(),
+                }
+            }),
         }
     }
 

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime/debug"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -475,6 +476,23 @@ func lookup(h C.int64_t) *node {
 	nodesMu.Lock()
 	defer nodesMu.Unlock()
 	return nodes[int64(h)]
+}
+
+//export cts_runtime_bytes
+func cts_runtime_bytes() C.int64_t {
+	samples := []metrics.Sample{
+		{Name: "/memory/classes/total:bytes"},
+		{Name: "/memory/classes/heap/released:bytes"},
+	}
+	metrics.Read(samples)
+	total, released := samples[0].Value, samples[1].Value
+	if total.Kind() != metrics.KindUint64 || released.Kind() != metrics.KindUint64 {
+		return -1
+	}
+	if total.Uint64() < released.Uint64() {
+		return -1
+	}
+	return C.int64_t(total.Uint64() - released.Uint64())
 }
 
 //export cts_abi_version

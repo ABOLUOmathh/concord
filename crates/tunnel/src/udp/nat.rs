@@ -25,6 +25,29 @@ pub(super) struct FlowInit {
     pub(super) epoch: CloseEpoch,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ConnectionMemory {
+    pub open: usize,
+    pub udp_flows: usize,
+    pub nat_slots: usize,
+    pub record_bytes: Option<u64>,
+    pub udp_state_bytes: Option<u64>,
+}
+
+impl ConnectionMemory {
+    fn new(open: usize, udp_flows: usize, nat_slots: usize) -> Self {
+        let bytes = |count: usize, size: usize| (count as u64).checked_mul(size as u64);
+        Self {
+            open,
+            udp_flows,
+            nat_slots,
+            record_bytes: bytes(open, size_of::<concord_common::ConnRecord>()),
+            udp_state_bytes: bytes(udp_flows, size_of::<Flow>())
+                .and_then(|flows| flows.checked_add(bytes(nat_slots, size_of::<SessionSlot>())?)),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct UdpNat {
     pub(super) flows: DashMap<FlowId, Arc<Flow>>,
@@ -48,6 +71,10 @@ impl Drop for EndNotice<'_> {
 }
 
 impl UdpNat {
+    pub(crate) fn memory_usage(&self, open: usize) -> ConnectionMemory {
+        ConnectionMemory::new(open, self.flows.len(), self.slots.len())
+    }
+
     pub(super) fn now(&self) -> u32 {
         self.clock.load(Ordering::Relaxed)
     }
@@ -517,5 +544,23 @@ pub(super) async fn flush_bound(inner: &Arc<Inner>, bound: &BoundFlow) -> bool {
             .last_active
             .store(inner.nat.now(), Ordering::Relaxed);
         consume_budget().await;
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn connection_memory_sizes_each_record_and_slot_once() {
+        let usage = ConnectionMemory::new(2, 3, 5);
+        assert_eq!(
+            usage.record_bytes,
+            Some(2 * size_of::<concord_common::ConnRecord>() as u64)
+        );
+        assert_eq!(
+            usage.udp_state_bytes,
+            Some((3 * size_of::<Flow>() + 5 * size_of::<SessionSlot>()) as u64)
+        );
     }
 }

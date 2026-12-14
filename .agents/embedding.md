@@ -63,6 +63,36 @@ event above it is answered or counted as dropped, and a sized method (`usage.tak
 `limits.maxMessage`. These refusals do not wait for the host to read: when its answers are
 backed up, the refusal is dropped and the request times out on the host's side.
 
+## Memory Views
+
+`core.stats` without a view returns only `rss`, the resident bytes of the process hosting the core (the working set
+on Windows). It returns zero if the query fails. Extended views fall back to this shape outside an initialized
+engine lifetime. An absent field means unavailable, including a busy cache or an incomplete aggregate. Zero is a
+measurement. Samples across components can span an update.
+
+- `summary` and `detail` report the same component estimates. Use `rules.programEstimatedBytes` **or** its legacy
+  subset `mainTableBytes`. The program estimate includes sub-rules, compiled operations and indexes, estimated
+  name storage and currently allocated statistics arrays. The other estimates are `mitm.captureBytes.used`
+  (retained captures), `sharedIdleBytes` (idle shared buffers) and `tailscale.goBytes` (the loaded Go runtime).
+  These values can include nonresident memory. The difference from RSS includes unmeasured core allocations.
+- Only `detail` includes `process`. Linux and Android report anonymous, file and shared RSS from the same status
+  read. Android reports the allocator's approximate in-use bytes. macOS reports physical footprint and malloc
+  bytes in use and reserved across zones. Windows reports private committed bytes. Each is a process-wide
+  comparison, including the host in an embedded process. None increases the component total.
+- In `detail`, `rules.providerCount` counts distinct backing sets of this configuration, including inline sets.
+  `providerEstimatedBytes` covers domain arrays, IP ranges and compiled classical programs. `geo` reports the
+  lengths of loaded IP and ASN sources (possibly mapped) and distinct live site matchers in the shared store,
+  including those still held by other configurations. Site bytes cover domain arrays, plain strings and their
+  index. Estimates omit regex engine internals.
+- `connections` estimates one record per open connection and the bodies of UDP flows and NAT slots, excluding
+  referenced data, buffers and sockets. `dns.cacheEntries` includes the main cache and counts live answers across
+  distinct groups. Fake-IP budgets count mappings against usable slots per address family. Storage estimates
+  use allocated container capacities, including ghost slots and both fake-IP indexes, excluding referenced
+  strings, answer payloads and hash table metadata.
+- `mitm.cachedLeafDerBytes` counts one encoded certificate per cached leaf of the loaded authority. Private keys,
+  server configurations and evicted certificates are outside this value. Body and script budgets describe
+  permits, and all `limit` values are ceilings. They do not measure resident bytes.
+
 ## External Controller And State Sync
 
 `config.patch` with `externalController` (and `secret`) opens the Clash REST API at that address through

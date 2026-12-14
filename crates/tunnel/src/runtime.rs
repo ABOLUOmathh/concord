@@ -392,6 +392,10 @@ impl Tunnel {
         &self.inner.tasks
     }
 
+    pub fn connection_memory(&self) -> crate::ConnectionMemory {
+        self.inner.nat.memory_usage(self.table().len())
+    }
+
     pub fn table(&self) -> &Arc<ConnTable> {
         &self.inner.table
     }

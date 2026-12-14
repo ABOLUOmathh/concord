@@ -196,6 +196,13 @@ enum Cache {
 }
 
 impl Cache {
+    fn usage(&self) -> (u64, u64, u64) {
+        match self {
+            Self::Lru(c) => (c.len() as u64, c.capacity() as u64, c.storage_bytes()),
+            Self::Arc(c) => (c.len() as u64, c.capacity() as u64, c.storage_bytes()),
+        }
+    }
+
     fn new(algorithm: CacheAlgorithm, size: i32) -> Self {
         let size = usize::try_from(size)
             .ok()
@@ -268,6 +275,14 @@ pub(crate) struct Group {
 }
 
 impl Group {
+    pub(crate) fn cache_usage(&self) -> (u64, u64, u64) {
+        lock(&self.state).cache.usage()
+    }
+
+    pub(crate) fn try_cache_usage(&self) -> Option<(u64, u64, u64)> {
+        Some(self.state.try_lock().ok()?.cache.usage())
+    }
+
     pub(crate) fn new(parts: GroupParts, events: Arc<dyn EventSink>) -> Arc<Self> {
         Arc::new(Group {
             state: Mutex::new(GroupState {
@@ -732,5 +747,49 @@ fn note_for(initiator: Initiator, id: Option<u64>) {
         && initiator != Initiator::Proxy
     {
         query_trail::note_query(id);
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use crate::tests::support::{build, config};
+
+    #[tokio::test]
+    async fn busy_groups_do_not_produce_partial_totals() {
+        let (resolver, _) = build(&config(&["127.0.0.1".into()]));
+        let guard = concord_common::sync::lock(&resolver.default.state);
+        let stats = resolver.memory_usage();
+        assert_eq!(stats.main_cache.0, 0);
+        assert_eq!(stats.cache_storage_bytes, None);
+        assert_eq!(stats.cache_entries, None);
+        drop(guard);
+        assert_eq!(resolver.memory_usage().cache_entries, Some(0));
+    }
+
+    #[test]
+    fn main_cache_and_fake_ip_survive_a_busy_then_poisoned_main_group() {
+        let mut cfg = config(&["127.0.0.1".into()]);
+        cfg.enhanced_mode = concord_config::dns::EnhancedMode::FakeIp;
+        cfg.fake_ip_range = concord_config::net::IpCidr::parse("198.18.0.1/16");
+        let (resolver, _) = build(&cfg);
+        let expected = resolver.memory_usage();
+        assert_eq!(expected.fake_ip_v4.unwrap().0, 0);
+        let state = &resolver.main.state;
+        let (held, ready) = std::sync::mpsc::sync_channel(0);
+        let (release, resume) = std::sync::mpsc::sync_channel(0);
+        std::thread::scope(|scope| {
+            let owner = scope.spawn(move || {
+                let _guard = concord_common::sync::lock(state);
+                held.send(()).unwrap();
+                resume.recv().unwrap();
+                panic!("release the main cache through unwind");
+            });
+            ready.recv().unwrap();
+            assert!(resolver.main.try_cache_usage().is_none());
+            release.send(()).unwrap();
+            let sample = resolver.memory_usage();
+            assert!(owner.join().is_err());
+            assert_eq!(sample, expected);
+        });
     }
 }

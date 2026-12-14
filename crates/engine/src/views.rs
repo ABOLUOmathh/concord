@@ -11,10 +11,26 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemoryStats {
     pub rss: u64,
-    pub heap_inuse: u64,
-    pub heap_idle: u64,
-    pub stack_inuse: u64,
-    pub runtime_other: u64,
+    pub shared_idle_bytes: Option<u64>,
+    pub tailscale_bytes: Option<u64>,
+    pub main_table_bytes: Option<usize>,
+    pub program_estimated_bytes: Option<usize>,
+    pub mitm: Option<concord_mitm::MemoryUsage>,
+    pub detail: Option<MemoryDetail>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MemoryDetail {
+    pub main_rules: Option<usize>,
+    pub process: Option<concord_platform::ProcessMemory>,
+    pub providers: Option<(usize, u64)>,
+    pub geo: Option<concord_rules::geo::GeoMemory>,
+    pub dns: Option<concord_dns::DnsMemory>,
+    pub connections: concord_tunnel::ConnectionMemory,
+    pub tun: Option<concord_tun::StatsSnapshot>,
+    pub workers: usize,
+    pub alive_tasks: usize,
+    pub global_queue_depth: usize,
 }
 
 #[derive(Clone, Debug, Default)]

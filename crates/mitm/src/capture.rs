@@ -116,6 +116,14 @@ impl CaptureStore {
         inner.evict();
     }
 
+    pub(crate) fn byte_usage(&self) -> Option<(u64, u64)> {
+        let inner = lock(&self.inner);
+        Some((
+            inner.bytes.try_into().ok()?,
+            inner.max_bytes.try_into().ok()?,
+        ))
+    }
+
     pub fn max_entries(&self) -> usize {
         lock(&self.inner).max_entries
     }

@@ -28,6 +28,9 @@ mod mesh;
 mod module;
 mod probe;
 mod profile;
+mod stats;
+
+pub use self::stats::core_stats;
 
 pub use self::capture::{
     body, certificate as mitm_certificate, content_kind, exchange, exchange_list, query_answer,

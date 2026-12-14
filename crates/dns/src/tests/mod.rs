@@ -1461,3 +1461,34 @@ async fn a_cache_hit_is_a_copy_the_caller_may_change() {
         "an AAAA question is not answered from the A entry"
     );
 }
+
+#[tokio::test]
+async fn dns_memory_counts_distinct_caches_and_pools_once() {
+    let server = serve_udp(answer_with(Ipv4Addr::LOCALHOST), Duration::ZERO).await;
+    let mut cfg = fake_ip_config(server.udp_url());
+    cfg.ipv6 = false;
+    let (mut resolver, _) = build(&cfg);
+    let empty = resolver.memory_usage();
+    assert_eq!(empty.cache_entries, Some(0));
+    assert_eq!(empty.fake_ip_v4.unwrap().0, 0);
+    assert_eq!(empty.fake_ip_v6, None);
+    assert_eq!(empty.fake_ip_storage_bytes, Some(0));
+    lookup_v4(&resolver, "cache.test").await.unwrap();
+    ask_a(&resolver, "a.fake.test").await;
+    let single = resolver.memory_usage();
+    assert_eq!(single.cache_entries, Some(1));
+    assert_eq!(single.fake_ip_v4.unwrap().0, 1);
+    assert!(single.cache_storage_bytes.unwrap() > 0);
+    assert!(single.fake_ip_storage_bytes.unwrap() > 0);
+    let (mut own, _) = build(&cfg);
+    let inner = Arc::get_mut(&mut own).unwrap();
+    inner.main = resolver.main.clone();
+    inner.enhancer.pool4 = resolver.enhancer.pool4.clone();
+    Arc::get_mut(&mut resolver).unwrap().own = Some(own);
+    assert_eq!(resolver.memory_usage(), single);
+    resolver.clear_cache();
+    resolver.flush_fake_ip();
+    let cleared = resolver.memory_usage();
+    assert_eq!(cleared.cache_entries, Some(0));
+    assert_eq!(cleared.fake_ip_v4.unwrap().0, 0);
+}

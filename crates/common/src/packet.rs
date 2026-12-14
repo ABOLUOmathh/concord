@@ -93,6 +93,10 @@ impl PacketBuf {
         }
     }
 
+    pub fn shared_bytes() -> Option<u64> {
+        (lock(&SHARED).len() as u64).checked_mul(Self::CAPACITY as u64)
+    }
+
     /// Returns the buffers no thread is holding to the allocator.
     pub fn release_shared() {
         let mut shared = lock(&SHARED);

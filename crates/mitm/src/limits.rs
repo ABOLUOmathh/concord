@@ -224,6 +224,10 @@ pub(crate) fn script_slot_bytes(pool_bytes: usize, concurrency: usize) -> usize 
 }
 
 impl ScriptPool {
+    pub fn usage(&self) -> ((u64, u64), (u64, u64)) {
+        (self.slots.usage(), self.bytes.usage())
+    }
+
     pub fn new(pool_bytes: usize, concurrency: usize) -> Self {
         Self {
             slots: BodyPool::new(concurrency),

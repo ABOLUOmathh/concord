@@ -206,7 +206,8 @@ typedef struct cts_callbacks {
    gone), cts_serve_peerapi (a stream a peer opened to the PeerAPI, as a conn id and the two
    "ip:port" ends; the node owns the conn from a 0, and -1 leaves it with the caller),
    cts_conn_ready (a conn of conn_open's or cts_serve_peerapi's can go on in the CTS_IO_*
-   directions given; any thread may call it, at any time), cts_link_changed and cts_stop. */
+   directions given; any thread may call it, at any time), cts_link_changed and cts_stop.
+   Optional cts_runtime_bytes reports Go memory less released heap, or -1 if unavailable. */
 
 static inline void cts_call_readable(const cts_callbacks *cb) { cb->readable(cb->user); }
 

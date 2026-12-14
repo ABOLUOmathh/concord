@@ -2554,3 +2554,100 @@ proxy-groups: [{name: g, type: select, use: [p]}]
     assert!(definition().await.unwrap().is_none());
     engine.shutdown().await;
 }
+
+#[test]
+fn memory_stats_take_metrics_from_the_owner() {
+    let owner = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let tasks = Tasks::new(
+        Default::default(),
+        Default::default(),
+        owner.handle().clone(),
+    );
+    let caller = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let _enter = caller.enter();
+    assert_eq!(tasks.metrics().num_workers(), 2);
+}
+
+#[tokio::test]
+async fn memory_stats_require_a_live_initialized_engine() {
+    let engine = bare_engine();
+    assert!(engine.extended_memory_stats(true).await.is_none());
+    let home = tempfile::tempdir().unwrap();
+    engine
+        .init_async(home.path().to_str().unwrap(), 0)
+        .await
+        .unwrap();
+    let guard = engine.tun.lock().await;
+    let stats = engine.extended_memory_stats(true).await.unwrap();
+    assert!(stats.detail.unwrap().tun.is_none());
+    let detail = stats.detail.unwrap();
+    assert!(detail.dns.is_none());
+    assert!(detail.geo.is_none());
+    assert!(detail.providers.is_none());
+    assert!(stats.program_estimated_bytes.is_none());
+    assert!(stats.main_table_bytes.is_none());
+    drop(guard);
+    engine.shutdown().await;
+    assert!(engine.extended_memory_stats(true).await.is_none());
+}
+
+#[tokio::test]
+async fn memory_stats_follow_the_live_tun_generation() {
+    use super::commit_tests::until;
+    use concord_tun::testing::{FakeDevice, fake_device, start_fake, start_fake_device};
+    use concord_tun::{Device, TunOptions};
+    use std::io;
+    use std::task::{Context, Poll};
+
+    struct TestDevice(FakeDevice);
+    impl Device for TestDevice {
+        fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
+            match self.0.poll_recv(cx, buf) {
+                Poll::Ready(Ok(1)) => Poll::Ready(Err(io::Error::other("device closed"))),
+                other => other,
+            }
+        }
+        fn poll_send(&self, cx: &mut Context<'_>, packet: &[u8]) -> Poll<io::Result<usize>> {
+            self.0.poll_send(cx, packet)
+        }
+    }
+    let engine = bare_engine();
+    let home = tempfile::tempdir().unwrap();
+    engine
+        .init_async(home.path().to_str().unwrap(), 0)
+        .await
+        .unwrap();
+    let options = TunOptions::default();
+    let (device, net) = fake_device(8, 2048);
+    let starting = start_fake_device(&options, Default::default(), TestDevice(device)).unwrap();
+    let mut slot = engine.tun.lock().await;
+    slot.admit(starting).await.unwrap();
+    assert!(net.inject(&[0; 20]));
+    until("TUN did not read the packet", || {
+        slot.stats().is_some_and(|s| s.rx_packets == 1)
+    })
+    .await;
+    let first = slot.stats().unwrap();
+    drop(slot);
+    let stats = engine.extended_memory_stats(true).await.unwrap();
+    assert_eq!(stats.detail.unwrap().tun, Some(first));
+    let mut slot = engine.tun.lock().await;
+    assert_eq!(slot.stats(), Some(first));
+    assert!(net.inject(&[0]));
+    until("ended TUN is still reported", || slot.stats().is_none()).await;
+    slot.close().await;
+    assert!(slot.stats().is_none());
+    slot.admit(start_fake(&options, Default::default()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(slot.stats().unwrap().rx_packets, 0);
+    slot.close().await;
+    drop(slot);
+    engine.shutdown().await;
+}

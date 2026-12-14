@@ -1308,7 +1308,7 @@ async fn plain_get_connections_snapshots_without_subscribing_and_matches_websock
 
     let empty = rig.call("GET", "/connections", None).await.json();
     assert_eq!(empty["connections"], json!([]));
-    assert_eq!(rig.bus.topic_joins()[4], 0);
+    assert_eq!(rig.bus.topic_counts()[4], 0);
     assert_eq!(rig.bus.subscribers(), 0);
 
     let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -1335,11 +1335,8 @@ async fn plain_get_connections_snapshots_without_subscribing_and_matches_websock
     }
 
     let get_body = rig.call("GET", "/connections", None).await.json();
-    assert_eq!(
-        rig.bus.topic_joins()[4],
-        0,
-        "plain GET must not open a connection.watch subscription"
-    );
+    assert_eq!(rig.bus.topic_counts()[4], 0);
+    assert_eq!(rig.bus.subscribers(), 0);
     let get_conns = get_body["connections"].as_array().unwrap();
     assert_eq!(get_conns.len(), 12);
     let ids: Vec<u64> = get_conns
@@ -1361,11 +1358,8 @@ async fn plain_get_connections_snapshots_without_subscribing_and_matches_websock
         .unwrap()
         .unwrap();
     let ws_body: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
-    assert_eq!(
-        rig.bus.topic_joins()[4],
-        0,
-        "a frame is read from the table"
-    );
+    assert_eq!(rig.bus.topic_counts()[4], 0);
+    assert_eq!(rig.bus.subscribers(), 0);
     assert_eq!(get_body["connections"], ws_body["connections"]);
     assert_eq!(get_body["uploadTotal"], ws_body["uploadTotal"]);
     assert_eq!(get_body["downloadTotal"], ws_body["downloadTotal"]);

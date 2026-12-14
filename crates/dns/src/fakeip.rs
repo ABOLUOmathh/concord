@@ -91,6 +91,16 @@ impl FakeIpPool {
         })
     }
 
+    pub(crate) fn memory_usage(&self) -> Option<(u64, u64, u64)> {
+        let state = self.state.try_lock().ok()?;
+        let limit = (self.last - self.first).min(self.capacity as u128);
+        let bytes = state
+            .by_ip
+            .storage_bytes()
+            .checked_add(state.by_host.storage_bytes())?;
+        Some((state.by_ip.len() as u64, limit as u64, bytes))
+    }
+
     pub fn gateway(&self) -> IpAddr {
         from_bits(self.gateway, self.v6)
     }
@@ -400,6 +410,29 @@ mod tests {
         assert!(!pool.is_fake(ip("198.18.255.255")));
         assert!(pool.is_broadcast(ip("198.18.255.255")));
         assert!(!pool.is_fake(ip("8.8.8.8")));
+    }
+
+    #[test]
+    fn busy_pool_only_hides_its_family_and_combined_storage() {
+        use crate::tests::support::{build, config};
+        let mut cfg = config(&["127.0.0.1".into()]);
+        cfg.enhanced_mode = concord_config::dns::EnhancedMode::FakeIp;
+        cfg.fake_ip_range = IpCidr::parse("198.18.0.1/16");
+        cfg.fake_ip_range6 = IpCidr::parse("fdfe:dcba:9876::1/64");
+        let (resolver, _) = build(&cfg);
+        let v4 = resolver.enhancer.pool4.as_ref().unwrap();
+        let v6 = resolver.enhancer.pool6.as_ref().unwrap();
+        let expected = resolver.memory_usage();
+        assert!(expected.fake_ip_v4.is_some() && expected.fake_ip_v6.is_some());
+        for pool in [v4, v6] {
+            let _guard = lock(&pool.state);
+            let sample = resolver.memory_usage();
+            assert_eq!(sample.fake_ip_v4.is_some(), pool.v6);
+            assert_eq!(sample.fake_ip_v6.is_some(), !pool.v6);
+            assert!(sample.fake_ip_storage_bytes.is_none());
+            assert_eq!(sample.main_cache, expected.main_cache);
+            assert_eq!(sample.cache_entries, expected.cache_entries);
+        }
     }
 
     #[test]

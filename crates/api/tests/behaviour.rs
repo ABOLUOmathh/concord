@@ -3197,3 +3197,123 @@ async fn a_warning_says_which_key_and_which_node_it_is_about() {
     assert!(found.message.starts_with("w: "), "{}", found.message);
     rig.finish().await;
 }
+
+#[tokio::test]
+async fn memory_stats_only_read_details_on_request() {
+    let rig = Rig::new().await;
+    rig.write_config("dns:\n  enable: true\n  cache-max-size: 17\n  cache-algorithm: arc\n  nameserver: [127.0.0.1]\nmitm:\n  enable: true\nrules:\n  - MATCH,DIRECT\n");
+    rig.apply().await.unwrap();
+    let read = |view| rig.control.core_stats(CoreStatsParams { view });
+    let plain = read(None).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&plain).unwrap(),
+        json!({"rss":plain.rss})
+    );
+    let summary = serde_json::to_value(read(Some(StatsView::Summary)).await.unwrap()).unwrap();
+    assert!(summary["sharedIdleBytes"].is_u64());
+    assert!(summary["rules"]["mainTableBytes"].as_u64().unwrap() > 0);
+    assert!(summary["rules"].get("mainCount").is_none());
+    assert_eq!(summary["mitm"]["captureBytes"]["used"], 0);
+    assert!(summary["mitm"].get("bodyBytes").is_none());
+    let rules = &summary["rules"];
+    assert!(
+        rules["programEstimatedBytes"].as_u64().unwrap()
+            > rules["mainTableBytes"].as_u64().unwrap()
+    );
+    assert!(rules.get("providerCount").is_none());
+    assert!(rules.get("providerEstimatedBytes").is_none());
+    for key in [
+        "connections",
+        "dns",
+        "runtime",
+        "scripts",
+        "tun",
+        "process",
+        "geo",
+    ] {
+        assert!(summary.get(key).is_none(), "{key}");
+    }
+    let detail = serde_json::to_value(read(Some(StatsView::Detail)).await.unwrap()).unwrap();
+    assert_eq!(detail["rules"]["mainCount"], 1);
+    assert_eq!(
+        detail["rules"]["programEstimatedBytes"],
+        rules["programEstimatedBytes"]
+    );
+    assert_eq!(detail["rules"]["providerCount"], 0);
+    assert_eq!(detail["rules"]["providerEstimatedBytes"], 0);
+    assert_eq!(
+        detail["geo"],
+        json!({"siteCount":0, "siteEstimatedBytes":0})
+    );
+    assert_eq!(detail["dns"]["cacheEntries"], 0);
+    assert_eq!(detail["dns"]["cacheStorageEstimatedBytes"], 0);
+    assert!(detail["dns"].get("fakeIpStorageEstimatedBytes").is_none());
+    assert!(detail["mitm"].get("cachedLeafCount").is_none());
+    #[cfg(target_os = "macos")]
+    {
+        let process = &detail["process"];
+        for key in [
+            "physicalFootprintBytes",
+            "nativeHeapInUseBytes",
+            "nativeHeapReservedBytes",
+        ] {
+            assert!(process[key].as_u64().unwrap() > 0);
+        }
+        assert!(process.get("privateCommitBytes").is_none());
+    }
+    assert_eq!(detail["dns"]["mainCache"], json!({"used":0,"limit":17}));
+    assert_eq!(
+        detail["connections"],
+        json!({"open":0,"udpFlows":0,"natSlots":0,"recordEstimatedBytes":0,"udpStateEstimatedBytes":0})
+    );
+    assert_eq!(detail["runtime"]["workers"], 1);
+    assert!(detail["runtime"]["globalQueueDepth"].is_u64());
+    assert!(detail.get("tun").is_none());
+    for pool in ["quickJsBytes", "quickJsSlots", "jqSlots", "jqTreeBytes"] {
+        assert!(detail["scripts"][pool]["limit"].as_u64().unwrap() > 0);
+        assert_eq!(detail["scripts"][pool]["used"], 0);
+    }
+    assert!(detail["mitm"]["bodyBytes"]["limit"].as_u64().unwrap() > 0);
+    assert_eq!(
+        detail["mitm"]["captureBytes"],
+        summary["mitm"]["captureBytes"]
+    );
+    rig.finish().await;
+}
+
+#[test]
+fn memory_stats_accept_legacy_rss_and_optional_views() {
+    let old_detail = json!({"rss":7, "mitm":{"captureBytes":{"used":0,"limit":10}},
+        "rules":{"mainTableBytes":3,"mainCount":1}, "dns":{"mainCache":{"used":0,"limit":4}},
+        "connections":{"open":0,"udpFlows":0,"natSlots":0}});
+    let old: CoreStats = serde_json::from_value(old_detail.clone()).unwrap();
+    assert_eq!(serde_json::to_value(old).unwrap(), old_detail);
+    let legacy = json!({"rss":123});
+    let stats: CoreStats = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(stats).unwrap(), legacy);
+    for params in [json!({}), json!({"view":null})] {
+        assert_eq!(
+            serde_json::from_value::<CoreStatsParams>(params)
+                .unwrap()
+                .view,
+            None
+        );
+    }
+    for (name, view) in [
+        ("summary", StatsView::Summary),
+        ("detail", StatsView::Detail),
+    ] {
+        let value = json!({"view": name});
+        let params = serde_json::from_value::<CoreStatsParams>(value.clone()).unwrap();
+        assert_eq!(params.view, Some(view));
+        assert_eq!(serde_json::to_value(params).unwrap(), value);
+        assert!(serde_json::from_value::<Empty>(value).is_ok());
+    }
+    assert!(serde_json::from_value::<CoreStatsParams>(json!({"view":"other"})).is_err());
+    let objects = [
+        r#"{"view":{"summary":null}}"#,
+        r#"{"view":{"detail":null}}"#,
+    ];
+    let accepted = objects.map(|raw| serde_json::from_str::<CoreStatsParams>(raw).ok());
+    assert_eq!(accepted, [None, None]);
+}
