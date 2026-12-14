@@ -120,16 +120,16 @@ impl Resolver {
         if !hosted {
             return self.serve_past_hosts(&asked, &host, initiator).await;
         }
-        if let Some(script) = self.hosts.script_for(&host) {
+        let lookup = self.hosts.lookup(&host);
+        if let Some(script) = lookup.script() {
             // Boxed, as is the mesh below: neither should size the future of every query.
-            let answer = Box::pin(self.script_reply(&script, &host, &asked, initiator)).await?;
-            return match answer {
-                Some(resp) => Ok(resp),
-                None => self.serve_past_hosts(&asked, &host, initiator).await,
-            };
+            let answer = Box::pin(self.script_reply(script, &host, &asked, initiator)).await?;
+            if let Some(resp) = answer {
+                return Ok(resp);
+            }
         }
         let want_domain = !matches!(query.query_type, RecordType::A | RecordType::AAAA);
-        match self.hosts.search(&host, want_domain) {
+        match lookup.search(want_domain) {
             (Some(record), false) if record.is_domain => {
                 return self.serve_alias(&asked, &record.domain, initiator).await;
             }

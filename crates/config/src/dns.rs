@@ -157,9 +157,9 @@ pub fn parse_upstream(server: &str) -> Result<Upstream> {
         host,
         port,
         path,
-        userinfo: userinfo.clone(),
-        proxy: proxy.clone(),
-        params: params.clone(),
+        userinfo,
+        proxy,
+        params,
         text: server.to_string(),
     };
     let upstream = match scheme.as_str() {
@@ -347,10 +347,15 @@ pub fn parse_policy(
     for (key, value) in map {
         let servers = crate::lenient::value_to_strings(value);
         let upstreams = parse_upstreams(&servers, &format!("{what}[{key}]"), notes)?;
-        for policy_key in policy_keys(key) {
-            out.push(PolicyEntry {
-                key: policy_key,
+        let mut keys = policy_keys(key);
+        if let Some(last) = keys.pop() {
+            out.extend(keys.into_iter().map(|key| PolicyEntry {
+                key,
                 servers: upstreams.clone(),
+            }));
+            out.push(PolicyEntry {
+                key: last,
+                servers: upstreams,
             });
         }
     }
@@ -860,6 +865,30 @@ mod tests {
         );
         assert_eq!(dns.nameserver_policy[5].servers.len(), 1);
         assert_eq!(dns.upstream_proxy_names().collect::<Vec<_>>(), ["proxy"]);
+    }
+
+    #[test]
+    fn policy_expansion_keeps_the_first_spelling_and_all_server_options() {
+        let server = "https://user@dns.test/query#via&h3=true";
+        let dns = dns_with(json!({"nameserver-policy": {
+            "a.test,,b.test": ["1.1.1.1", "udp://1.1.1.1:53", server],
+            "c.test": server
+        }}))
+        .unwrap();
+        let expected = [
+            parse_upstream("1.1.1.1").unwrap(),
+            parse_upstream(server).unwrap(),
+        ];
+        assert_eq!(dns.nameserver_policy.len(), 4);
+        for (entry, name) in dns
+            .nameserver_policy
+            .iter()
+            .zip(["a.test", "", "b.test", "c.test"])
+        {
+            assert_eq!(entry.key, PolicyKey::Domain(name.into()));
+            let first = usize::from(name == "c.test");
+            assert_eq!(entry.servers, expected[first..]);
+        }
     }
 
     #[test]

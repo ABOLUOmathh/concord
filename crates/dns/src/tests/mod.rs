@@ -1,7 +1,7 @@
 mod alloc;
 mod hardening;
 mod mesh;
-mod scripts;
+pub(super) mod scripts;
 mod shared_dial;
 pub(super) mod support;
 
