@@ -290,8 +290,20 @@ impl Core {
         Some(SessionSlot { core: self.clone() })
     }
 
-    pub(crate) fn scripts_paused(&self) -> bool {
-        self.shared.pressure.level() >= PRESSURE_NO_SCRIPTS
+    pub(crate) fn check_script_pressure(&self, kind: ScriptKind) -> Result<(), &'static str> {
+        match kind {
+            // Skipping a routing script could bypass what it rejects.
+            ScriptKind::Rule | ScriptKind::Dns => return Ok(()),
+            ScriptKind::HttpRequest
+            | ScriptKind::HttpResponse
+            | ScriptKind::Cron
+            | ScriptKind::Event
+            | ScriptKind::Generic => {}
+        }
+        if self.shared.pressure.level() >= PRESSURE_NO_SCRIPTS {
+            return Err("scripts are paused, memory is short");
+        }
+        Ok(())
     }
 
     pub async fn invoke(
@@ -303,21 +315,8 @@ impl Core {
         let Some(slot) = self.shared.script_pool.enter(script.timeout).await else {
             return Err(ScriptError("every script slot stayed taken".to_string()));
         };
-        // Asked with the slot held, so a script that waited for one does not start either. A
-        // `rule` or `dns` script runs regardless: skipping it could route around what it rejects.
-        let routes = match script.kind {
-            ScriptKind::Rule | ScriptKind::Dns => true,
-            ScriptKind::HttpRequest
-            | ScriptKind::HttpResponse
-            | ScriptKind::Cron
-            | ScriptKind::Event
-            | ScriptKind::Generic => false,
-        };
-        if !routes && self.scripts_paused() {
-            return Err(ScriptError(
-                "scripts are paused, memory is short".to_string(),
-            ));
-        }
+        self.check_script_pressure(script.kind)
+            .map_err(|reason| ScriptError(reason.into()))?;
         invocation.name.clone_from(&script.name);
         invocation.path.clone_from(&script.path);
         invocation.kind = script.kind.name().to_string();
@@ -372,7 +371,7 @@ impl MitmEngine {
         shared
             .script_pool
             .configure(limits.script_memory as usize, limits.script_concurrency);
-        shared.jq.slots.set_slots(limits.script_concurrency);
+        shared.jq.slots.set_limit(limits.script_concurrency);
         shared
             .bodies
             .set_limit(usize::try_from(limits.body_buffer).unwrap_or(1));

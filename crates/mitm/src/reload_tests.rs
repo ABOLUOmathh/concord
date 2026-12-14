@@ -715,7 +715,7 @@ async fn jq_slots_shared_across_production_reloads_and_enforces_tightened_limit(
     }), tasks.clone()).await;
     assert!(errors.is_empty(), "{errors:?}");
     let engine1 = rig.mitm.engine().unwrap();
-    assert_eq!(engine1.core.shared.jq.slots.active_count(), 0);
+    assert_eq!(engine1.core.shared.jq.slots.used(), 0);
 
     // Launch a slow timed-out jq job on gen 1's shared jq_slots (stays active until it exits).
     let slow_rules = engine1.core.config.rules.body_rewrites.clone();
@@ -731,7 +731,7 @@ async fn jq_slots_shared_across_production_reloads_and_enforces_tightened_limit(
     )
     .await;
     assert!(timed.is_none());
-    assert_eq!(engine1.core.shared.jq.slots.active_count(), 1);
+    assert_eq!(engine1.core.shared.jq.slots.used(), 1);
 
     // 2. Production reload gen 2 tightening script-concurrency = 1 while gen 1's jq thread is active.
     let errors = rig
@@ -755,7 +755,7 @@ async fn jq_slots_shared_across_production_reloads_and_enforces_tightened_limit(
     assert!(!Arc::ptr_eq(&engine1, &engine2));
     assert!(Arc::ptr_eq(&engine1.core.shared, &engine2.core.shared));
     assert_eq!(
-        engine2.core.shared.jq.slots.active_count(),
+        engine2.core.shared.jq.slots.used(),
         1,
         "gen 1 timed-out jq thread must stay counted after gen 2 reload"
     );
@@ -779,7 +779,7 @@ async fn jq_slots_shared_across_production_reloads_and_enforces_tightened_limit(
 
     // Once gen 1's jq thread exits, gen 2's real HTTP request runs jq normally.
     tokio::time::timeout(Duration::from_secs(10), async {
-        while engine2.core.shared.jq.slots.active_count() > 0 {
+        while engine2.core.shared.jq.slots.used() > 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

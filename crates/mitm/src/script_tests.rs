@@ -2322,8 +2322,62 @@ impl ScriptProgram for HoldProgram {
 }
 
 #[tokio::test]
+async fn tasks_skipped_under_pressure_do_not_run_when_a_slot_opens() {
+    use futures_util::FutureExt;
+
+    let runs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut runtime = FakeRuntime::default();
+    runtime.0.insert("task".into(), recording(runs.clone()));
+    let rig = rig_dialing(([127, 0, 0, 1], 0).into(), Some(Arc::new(runtime)));
+    write_scripts(&rig, &["task"]);
+    let errors = rig
+        .config(json!({
+            "enable": true,
+            "limits": { "script-concurrency": 1 },
+            "script": [
+                r#"Tick = type=cron, cronexp="0 * * * *", script-path=task.js"#,
+                format!("Net = type=event, event-name={EVENT_NETWORK_CHANGED}, script-path=task.js"),
+                "Tool = type=generic, script-path=task.js",
+            ],
+        }))
+        .await;
+    assert!(errors.is_empty(), "{errors:?}");
+    let engine = rig.mitm.engine().unwrap();
+    for name in ["Tick", "Net", "Tool"] {
+        let slot = engine
+            .core
+            .shared
+            .script_pool
+            .enter(Duration::ZERO)
+            .await
+            .unwrap();
+        rig.mitm.set_pressure(PRESSURE_NO_SCRIPTS);
+        let mut run = std::pin::pin!(engine.run_script(name));
+        let first = run.as_mut().now_or_never();
+        rig.mitm.set_pressure(PRESSURE_NONE);
+        drop(slot);
+        let immediate = first.is_some();
+        let output = match first {
+            Some(done) => done,
+            None => run.await,
+        }
+        .unwrap();
+        assert_eq!(lock(&runs).len(), 0, "{name} ran after pressure cleared");
+        assert!(
+            immediate && output.error.contains("memory is short"),
+            "{output:?}"
+        );
+
+        assert!(engine.run_script(name).await.unwrap().error.is_empty());
+        assert_eq!(lock(&runs).len(), 1);
+        lock(&runs).clear();
+    }
+}
+
+#[tokio::test]
 async fn memory_pressure_pauses_task_scripts_but_not_rule_or_dns_ones() {
     use concord_common::scripts::{DnsScriptAnswer, RuleScriptRequest};
+    use futures_util::FutureExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let runs = Arc::new(AtomicUsize::new(0));
@@ -2387,13 +2441,12 @@ async fn memory_pressure_pauses_task_scripts_but_not_rule_or_dns_ones() {
     let engine = rig.mitm.engine().unwrap();
     let holder = tokio::spawn(async move { engine.run_script("Hold").await });
     entered.notified().await;
-    let engine = rig.mitm.engine().unwrap();
-    let waiter = tokio::spawn(async move { engine.run_script("Task").await });
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    let mut waiter = std::pin::pin!(rig.mitm.run_script("Task"));
+    assert!(waiter.as_mut().now_or_never().is_none());
     rig.mitm.set_pressure(PRESSURE_NO_SCRIPTS);
     release.notify_one();
     holder.await.unwrap().unwrap();
-    let output = waiter.await.unwrap().unwrap();
+    let output = waiter.await.unwrap();
     assert!(
         output.error.contains("memory is short"),
         "it was already waiting for the slot: {:?}",

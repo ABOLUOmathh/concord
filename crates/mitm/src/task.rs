@@ -257,7 +257,13 @@ async fn run_task(
     let Some(script) = core.config.rules.scripts.get(index) else {
         return Err(ScriptError("the script is gone".to_string()));
     };
-    if !lock(&tasks.inner).running.insert(index) {
+    let registered = {
+        let mut inner = lock(&tasks.inner);
+        core.check_script_pressure(script.kind)
+            .map_err(|reason| ScriptError(reason.into()))?;
+        inner.running.insert(index)
+    };
+    if !registered {
         tracing::info!(
             "[MITM] script {} is still running and skips this run",
             script.name

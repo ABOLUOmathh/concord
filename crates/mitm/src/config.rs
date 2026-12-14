@@ -222,10 +222,12 @@ impl Config {
             "hostname-disabled",
             &def.hostname_disabled,
             visit,
-            |read, _| {
-                self.hosts.remove_entries(&read.items);
-                items(read, hosts_view(read))
-            },
+            |read, _| items(read, hosts_view(read)),
+        );
+        self.hosts.remove_entries(
+            def.hostname_disabled
+                .iter()
+                .flat_map(|line| &line.read.items),
         );
         each(
             "skip-server-cert-verify-hostname",
@@ -620,6 +622,33 @@ mod tests {
             candidate.compiled.config,
             candidate.compiled.applied.errors(true),
         )
+    }
+
+    #[test]
+    fn disabled_host_lines_match_removing_each_line_in_turn() {
+        let (_home, env) = env();
+        let raw = RawConfig {
+            hostname: lines(&[
+                "-a.test, a.test, a.test:0",
+                "b.test, c.test, *.test, b.test",
+            ]),
+            hostname_disabled: lines(&[
+                "a.test:0, bad host",
+                "# note",
+                "b.test, b.test",
+                "-a.test",
+            ]),
+            ..RawConfig::default()
+        };
+        let (mut expected, _) = HostList::parse(&raw.hostname);
+        for line in &raw.hostname_disabled {
+            expected.remove(&HostList::parse(std::slice::from_ref(line)).0);
+        }
+        let (config, errors) = parse_candidate(raw, &env);
+        assert_eq!(config.hosts, expected);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("hostname-disabled"));
+        assert!(errors[0].contains("bad host"));
     }
 
     #[test]
