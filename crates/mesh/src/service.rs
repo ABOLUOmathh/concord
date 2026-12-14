@@ -1034,7 +1034,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(resolved, IpAddr::V4(Ipv4Addr::new(198, 51, 100, 20)));
+        assert_eq!(resolved.addr, IpAddr::V4(Ipv4Addr::new(198, 51, 100, 20)));
 
         mesh.stop().await;
     }

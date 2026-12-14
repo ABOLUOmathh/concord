@@ -10,7 +10,7 @@ use crate::addr::{Address, IpVersion, Network};
 use crate::dns_relay::DnsHijack;
 use crate::error::CoreError;
 use crate::event::{EventSink, Initiator};
-use crate::packet::PacketSession;
+use crate::packet::{PacketSession, UdpIp, UdpTarget};
 use crate::stream::BoxStream;
 use crate::stream::RawSocket;
 use crate::timing::{ConnStep, ConnTiming};
@@ -159,6 +159,14 @@ pub trait Outbound: Send + Sync + 'static {
         hint: &Address,
     ) -> io::Result<Arc<dyn PacketSession>>;
 
+    async fn associate_target<'a>(
+        &self,
+        cx: &DialCx<'_>,
+        target: UdpTarget<&'a Address>,
+    ) -> io::Result<(Arc<dyn PacketSession>, UdpTarget<&'a Address>)> {
+        Ok((self.associate(cx, target.addr).await?, target))
+    }
+
     /// False for protocols that bind a UDP session to one destination, such as
     /// plain vmess. The tunnel then keeps one session per destination.
     fn multi_destination_udp(&self) -> bool {
@@ -180,7 +188,7 @@ pub trait Outbound: Send + Sync + 'static {
 
     /// The node's own answer for a UDP destination name, mihomo's per-adapter
     /// `ResolveUDP`; `None` leaves it to the engine's resolver.
-    async fn resolve_udp(&self, _cx: &DialCx<'_>, _host: &str) -> Option<io::Result<IpAddr>> {
+    async fn resolve_udp(&self, _cx: &DialCx<'_>, _host: &str) -> Option<io::Result<UdpIp>> {
         None
     }
 }

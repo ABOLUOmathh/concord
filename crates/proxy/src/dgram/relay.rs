@@ -247,29 +247,32 @@ impl<C: Encoder + Opener> PacketSession for UdpRelay<C> {
         let Some((socket, header)) = self.batch_receiver() else {
             return Poll::Ready(Err(io::ErrorKind::Unsupported.into()));
         };
-        loop {
-            if self.closed.load(Ordering::Relaxed) {
-                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        if self.closed.load(Ordering::Relaxed) {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        ready!(socket.poll_recv_ready(cx))?;
+        match UdpBatch::recv(socket, batch) {
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                ready!(socket.poll_recv_ready(cx))?;
             }
-            ready!(socket.poll_recv_ready(cx))?;
-            match UdpBatch::recv(socket, batch) {
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
-                // An ICMP message about an earlier datagram fails one receive.
-                Err(err) if concord_platform::is_icmp_report(&err) => {
-                    tracing::debug!("udp relay unreachable: {err}");
-                    continue;
+            Err(err) if concord_platform::is_icmp_report(&err) => {
+                tracing::debug!("udp relay unreachable: {err}");
+            }
+            Err(err) => return Poll::Ready(Err(err)),
+            Ok(()) => {
+                batch.strip(|datagram| {
+                    header(datagram)
+                        .inspect_err(|err| tracing::debug!("dropped a malformed udp packet: {err}"))
+                        .ok()
+                });
+                if batch.iter().next().is_some() {
+                    return Poll::Ready(Ok(()));
                 }
-                received => received?,
-            }
-            batch.strip(|datagram| {
-                header(datagram)
-                    .inspect_err(|err| tracing::debug!("dropped a malformed udp packet: {err}"))
-                    .ok()
-            });
-            if batch.iter().next().is_some() {
-                return Poll::Ready(Ok(()));
             }
         }
+        // The receive consumed the limit. The caller must admit the next datagram anew.
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 
     fn next_recv_len(&self) -> io::Result<usize> {
@@ -416,31 +419,34 @@ mod tests {
         assert!(!carried.batches());
     }
 
+    struct Plain;
+
+    impl Encoder for Plain {
+        fn headroom(&self) -> usize {
+            0
+        }
+
+        fn encode(&self, _pkt: &mut PacketBuf, _dst: &Address) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Opener for Plain {
+        fn open(&self, _pkt: &mut PacketBuf) -> io::Result<Address> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        fn header_reader(&self) -> Option<ReadHeader> {
+            Some(|data| match data.first() {
+                Some(b'+') => Ok((1, Address::new("192.0.2.1", 53))),
+                _ => Err(io::ErrorKind::InvalidData.into()),
+            })
+        }
+    }
+
     #[tokio::test]
     #[allow(clippy::disallowed_methods, reason = "a loopback socket")]
     async fn only_a_socket_of_its_own_with_a_plain_header_receives_in_batches() {
-        struct Plain;
-
-        impl Encoder for Plain {
-            fn headroom(&self) -> usize {
-                0
-            }
-
-            fn encode(&self, _pkt: &mut PacketBuf, _dst: &Address) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
-        impl Opener for Plain {
-            fn open(&self, _pkt: &mut PacketBuf) -> io::Result<Address> {
-                Err(io::ErrorKind::Unsupported.into())
-            }
-
-            fn header_reader(&self) -> Option<ReadHeader> {
-                Some(|_| Err(io::ErrorKind::Unsupported.into()))
-            }
-        }
-
         let at = SocketAddr::from(([127, 0, 0, 1], 1));
         let socket = || async {
             let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -454,6 +460,45 @@ mod tests {
         assert_eq!(owned.recv_batches(), cfg!(target_os = "macos"));
         assert!(!sealed.recv_batches());
         assert!(!carried.recv_batches());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "a preloaded loopback socket")]
+    async fn a_filtered_batch_returns_for_admission_before_the_next_receive() {
+        #[derive(Default)]
+        struct Wake(AtomicBool);
+        impl std::task::Wake for Wake {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let relay = connected_relay(&peer, Plain).await;
+        let (socket, _) = relay.batch_receiver().unwrap();
+        let to = socket.local_addr().unwrap();
+        for data in [b"bad".as_slice(), &[b'+'; 2000], b"+last"] {
+            peer.send_to(data, to).await.unwrap();
+        }
+        socket.readable().await.unwrap();
+
+        let wake = Arc::new(Wake::default());
+        let waker = Waker::from(wake.clone());
+        let cx = &mut Context::from_waker(&waker);
+        let mut batch = concord_common::RecvBatch::default();
+        assert_eq!(relay.next_recv_len().unwrap(), 3);
+        batch.limit(1);
+        assert!(relay.poll_recv_batch(cx, &mut batch).is_pending());
+        assert!(wake.0.load(Ordering::Relaxed));
+        assert_eq!(relay.next_recv_len().unwrap(), 2000);
+        batch.limit(1);
+        assert!(matches!(
+            relay.poll_recv_batch(cx, &mut batch),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(batch.iter().next().unwrap().0.len(), 1999);
+        assert_eq!(relay.next_recv_len().unwrap(), 5);
     }
 
     #[test]

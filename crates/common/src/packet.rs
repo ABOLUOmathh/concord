@@ -209,6 +209,30 @@ impl Drop for PacketBuf {
     }
 }
 
+/// Whether a packet session must be retired after this error.
+pub fn is_gone(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::BrokenPipe | io::ErrorKind::NotConnected
+    )
+}
+
+/// A flow keeps its own admission even on a shared socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UdpTarget<T = SocketAddr> {
+    pub addr: T,
+    /// Whether an exit node may carry this target, regardless of the current route.
+    pub exit: bool,
+}
+
+pub type UdpIp = UdpTarget<std::net::IpAddr>;
+
+impl<T> From<T> for UdpTarget<T> {
+    fn from(addr: T) -> Self {
+        Self { addr, exit: true }
+    }
+}
+
 /// Synchronous poll methods produce no future, so a session costs nothing per packet.
 pub trait PacketSession: Send + Sync {
     /// A call that returns `Ready` may rewrite `pkt` in place and consumes it. After `Pending`
@@ -219,6 +243,20 @@ pub trait PacketSession: Send + Sync {
         pkt: &mut PacketBuf,
         dst: &Address,
     ) -> Poll<io::Result<()>>;
+
+    /// A new flow reusing this session skips association.
+    fn admit_udp(&self, target: UdpTarget) -> io::Result<UdpTarget> {
+        Ok(target)
+    }
+
+    fn poll_target(
+        &self,
+        cx: &mut Context<'_>,
+        pkt: &mut PacketBuf,
+        target: UdpTarget,
+    ) -> Poll<io::Result<()>> {
+        self.poll_send(cx, pkt, &Address::Socket(target.addr))
+    }
 
     fn send<'a>(&'a self, pkt: &'a mut PacketBuf, dst: &'a Address) -> SendFuture<'a> {
         Box::pin(poll_fn(move |cx| self.poll_send(cx, pkt, dst)))
@@ -240,8 +278,9 @@ pub trait PacketSession: Send + Sync {
 
     /// Sends datagrams from the front of `batch`, in order, and is called only when
     /// [`batches`](Self::batches) is true. `Ready(Ok(n))` with `n > 0` means the first `n`
-    /// have left; `Ready(Err(_))` is the first one's error, the rest not tried; `Pending`
-    /// means none left and `cx` is woken when one could.
+    /// are consumed, including any whose delivery the OS left uncertain. A terminal error
+    /// retires the session. Other errors fail only the first datagram. On `Pending` none
+    /// left and `cx` is woken when one could.
     fn poll_send_batch(
         &self,
         _cx: &mut Context<'_>,

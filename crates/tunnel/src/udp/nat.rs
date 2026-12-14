@@ -12,7 +12,7 @@ pub(super) enum FlowSlot {
 pub(super) struct BoundFlow {
     flow: Arc<Flow>,
     session: Arc<Session>,
-    target: SocketAddr,
+    target: UdpTarget,
 }
 
 pub(super) struct FlowInit {
@@ -401,7 +401,7 @@ pub(super) fn bind_flow_to_session(
     flow: Arc<Flow>,
     id: &FlowId,
     session: Arc<Session>,
-    target: SocketAddr,
+    target: UdpTarget,
     reply: &Arc<dyn UdpReply>,
 ) -> Option<BoundFlow> {
     let _occupant;
@@ -421,7 +421,7 @@ pub(super) fn bind_flow_to_session(
     flows.insert(id.clone(), Arc::downgrade(&flow));
     drop(guard);
     let restore = id.dst.ip().and_then(|origin| {
-        let (ip, origin) = (unmap(target.ip()), unmap(origin));
+        let (ip, origin) = (unmap(target.addr.ip()), unmap(origin));
         session.map_target(ip, origin).then_some((ip, origin))
     });
     session.update_reply(reply);
@@ -477,9 +477,9 @@ pub(super) async fn connect_and_flush(
     id: &FlowId,
     spec: &session::SessionSpec<'_>,
 ) -> io::Result<()> {
-    let session = session_for(inner, runtime, spec).await?;
-    let bound = bind_flow_to_session(flow.clone(), id, session, spec.target, spec.reply)
-        .ok_or_else(aborted)?;
+    let (session, target) = session_for(inner, runtime, spec).await?;
+    let bound =
+        bind_flow_to_session(flow.clone(), id, session, target, spec.reply).ok_or_else(aborted)?;
     flush_bound(inner, &bound)
         .await
         .then_some(())
@@ -491,7 +491,6 @@ pub(super) async fn connect_and_flush(
 /// A datagram the wire is not ready for waits in the session's overflow, as any other does.
 pub(super) async fn flush_bound(inner: &Arc<Inner>, bound: &BoundFlow) -> bool {
     let flow = &bound.flow;
-    let target = Address::Socket(bound.target);
     loop {
         let batch = {
             let mut pending = lock(&flow.pending);
@@ -509,7 +508,7 @@ pub(super) async fn flush_bound(inner: &Arc<Inner>, bound: &BoundFlow) -> bool {
             std::mem::take(&mut pending.queue)
         };
         for queued in batch {
-            if !dispatch(inner, &bound.session, queued, &target) {
+            if !dispatch(inner, &bound.session, queued, bound.target) {
                 return false;
             }
         }

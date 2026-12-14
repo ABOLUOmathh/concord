@@ -8,7 +8,7 @@ use concord_common::dns_relay::{RELAY_TIMEOUT, answer_datagram, serve_stream};
 use concord_common::sync::lock;
 use concord_common::{
     Address, BoxStream, DialCx, HostResolver, Outbound, OutboundInfo, OutboundKind, PacketBuf,
-    PacketSession, Tasks,
+    PacketSession, Tasks, UdpIp,
 };
 use tokio::sync::mpsc;
 
@@ -82,8 +82,8 @@ impl Outbound for Dns {
         }))
     }
 
-    async fn resolve_udp(&self, _cx: &DialCx<'_>, _host: &str) -> Option<io::Result<IpAddr>> {
-        Some(Ok(IpAddr::V4(UNRESOLVED)))
+    async fn resolve_udp(&self, _cx: &DialCx<'_>, _host: &str) -> Option<io::Result<UdpIp>> {
+        Some(Ok(IpAddr::V4(UNRESOLVED).into()))
     }
 }
 
@@ -304,7 +304,7 @@ mod tests {
         let ip = Dns::new("dns-out", crate::testing::test_tasks())
             .resolve_udp(&cx, "dns.test")
             .await;
-        assert_eq!(ip.unwrap().unwrap(), IpAddr::V4(UNRESOLVED));
+        assert_eq!(ip.unwrap().unwrap().addr, IpAddr::V4(UNRESOLVED));
     }
 
     #[tokio::test]

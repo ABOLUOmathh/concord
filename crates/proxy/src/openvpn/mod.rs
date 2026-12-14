@@ -24,7 +24,7 @@ use async_trait::async_trait;
 use concord_common::error::context;
 use concord_common::{
     Address, BoxStream, CoreError, DialCx, HostResolver, Initiator, LookupIps, Outbound,
-    OutboundInfo, OutboundKind, PacketSession, Tasks,
+    OutboundInfo, OutboundKind, PacketSession, Tasks, UdpIp,
 };
 use concord_config::proxy::{OpenVpnOpts, ProxyDef};
 use concord_net::dial_found;
@@ -175,7 +175,7 @@ impl Outbound for OpenVpn {
         Ok(Arc::new(session))
     }
 
-    async fn resolve_udp(&self, cx: &DialCx<'_>, host: &str) -> Option<io::Result<IpAddr>> {
+    async fn resolve_udp(&self, cx: &DialCx<'_>, host: &str) -> Option<io::Result<UdpIp>> {
         let shared = &self.shared;
         if shared.config.dns.is_empty() {
             return None;
@@ -189,6 +189,7 @@ impl Outbound for OpenVpn {
         Some(
             resolved
                 .await
+                .map(Into::into)
                 .map_err(|err| context(err, "can't resolve ip")),
         )
     }

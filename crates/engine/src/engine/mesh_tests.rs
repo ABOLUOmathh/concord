@@ -1171,7 +1171,7 @@ async fn live_reload_binds_dns_exchange_dns_listen_and_tailscale_outbound_per_ge
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(resolved_b, IpAddr::V4(Ipv4Addr::new(100, 64, 20, 2)));
+    assert_eq!(resolved_b.addr, IpAddr::V4(Ipv4Addr::new(100, 64, 20, 2)));
     let peer_b = Address::Socket("100.64.20.2:53".parse().unwrap());
     let sess_b = ob_b.associate(&dial_b, &peer_b).await.unwrap();
     let mut pkt_b = PacketBuf::from_slice(b"hi-b");
@@ -4936,6 +4936,56 @@ impl ClaimRig {
         let asked = |count: &AtomicUsize| count.load(Ordering::SeqCst);
         (asked(&self.up_asked), asked(&self.mesh_asked))
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_udp_via_the_group_keeps_the_original_peer_on_withdrawal() {
+    node_udp(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_udp_automatic_carrier_keeps_the_original_peer_on_withdrawal() {
+    node_udp(Some("")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_udp_explicit_carrier_keeps_the_original_peer_on_withdrawal() {
+    node_udp(Some(", dialer-proxy: TAILSCALE")).await;
+}
+
+async fn node_udp(relay: Option<&str>) {
+    use concord_common::mesh::TAILSCALE;
+    use concord_common::{DialCx, Initiator, PacketBuf, send_packet};
+
+    let extra = relay.map(|via| format!(
+        "proxies: [{{name: relay, type: ss, server: 100.64.0.9, port: 4000, cipher: aes-128-gcm, password: secret, udp: true{via}}}]\n"
+    ));
+    let rig = ClaimRig::new(extra.as_deref().unwrap_or_default(), true).await;
+    let env = rig.engine.runtime().unwrap().outbounds.env();
+    let cx = DialCx::new(&env, Initiator::Other, None);
+    let (via, peer) = if relay.is_some() {
+        ("relay", Address::new("192.0.2.1", 53))
+    } else {
+        (TAILSCALE, Address::new("100.64.0.9", 123))
+    };
+    let session = env.nodes.associate_via(via, &cx, &peer).await.unwrap();
+    let send = async |dst: &Address| {
+        send_packet(&*session, &mut PacketBuf::from_slice(b"query"), dst).await
+    };
+    send(&peer).await.unwrap();
+    lock(&rig.bridges)[0].emit_netmap(
+        r#"{"state":"Running","self":{"id":"s","addrs":["100.64.0.1"]},"exit_node":"exit"}"#,
+    );
+    rig.until_claim(NameClaim::No).await;
+    if relay.is_none() {
+        send(&peer.with_port(124)).await.unwrap();
+    }
+    assert_eq!(
+        send(&peer).await.unwrap_err().kind(),
+        std::io::ErrorKind::AddrNotAvailable
+    );
+    session.close();
+    assert_eq!(rig.finish().await, (0, 0));
 }
 
 /// Routes a request for `dst`, with `sniffed` as the name the rules saw, to the network for the

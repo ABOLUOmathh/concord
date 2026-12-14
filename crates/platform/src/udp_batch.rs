@@ -903,7 +903,7 @@ impl UdpBatch {
 #[cfg(target_os = "macos")]
 impl UdpBatch {
     /// Sends from the front of `batch` on a connected socket, at most [`UDP_BATCH`] datagrams,
-    /// none of them empty, and returns how many left. After an error some may have left too.
+    /// none empty. Returns the count consumed, including attempts with unknown progress.
     /// `WouldBlock` clears the socket's write readiness, so the caller polls it again.
     pub fn send_connected(
         &self,
