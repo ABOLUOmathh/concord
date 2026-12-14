@@ -32,7 +32,7 @@ use concord_net::dial_found;
 use self::config::Config;
 use self::tunnel::Tunnel;
 use crate::ctx::{BuildCtx, BuildError};
-use crate::node::{Egress, info_for};
+use crate::node::Egress;
 use crate::session_slot::SessionSlot;
 use crate::stack::IpStream;
 
@@ -206,10 +206,11 @@ pub(crate) fn build(
     ctx: &BuildCtx,
 ) -> Result<Arc<dyn Outbound>, BuildError> {
     let config = Config::new(opts)?;
+    let egress = Egress::new(&def.name, &def.common);
     Ok(Arc::new(OpenVpn {
         shared: Arc::new(Shared {
-            info: info_for(def, OutboundKind::OpenVpn, &opts.server, opts.port, true),
-            egress: Egress::new(&def.name, &def.common),
+            info: egress.info(OutboundKind::OpenVpn, &opts.server, opts.port, true),
+            egress,
             config: Arc::new(config),
             slot: SessionSlot::default(),
             tasks: ctx.tasks.clone(),

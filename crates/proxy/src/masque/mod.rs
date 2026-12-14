@@ -193,7 +193,7 @@ pub(crate) fn build(
     Ok(Arc::new(Masque {
         shared: Arc::new(Shared {
             info: info(
-                &def.name,
+                egress.name().clone(),
                 OutboundKind::Masque,
                 &opts.server,
                 opts.port,

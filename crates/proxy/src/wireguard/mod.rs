@@ -194,8 +194,9 @@ fn construct(def: &ProxyDef, opts: &WireGuardOpts, tasks: Tasks) -> Result<WireG
         .peers
         .first()
         .ok_or_else(|| BuildError::invalid("wireguard: server or peers must be set"))?;
+    let egress = Egress::new(&def.name, &def.common);
     let info = info(
-        &def.name,
+        egress.name().clone(),
         OutboundKind::WireGuard,
         &first.server,
         first.port,
@@ -204,7 +205,7 @@ fn construct(def: &ProxyDef, opts: &WireGuardOpts, tasks: Tasks) -> Result<WireG
     Ok(WireGuard {
         shared: Arc::new(Shared {
             info,
-            egress: Egress::new(&def.name, &def.common),
+            egress,
             config,
             slot: SessionSlot::default(),
             tasks,

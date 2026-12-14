@@ -23,6 +23,8 @@ pub mod addr_codec;
 #[cfg(feature = "io")]
 pub mod conn;
 #[cfg(feature = "io")]
+pub mod dial;
+#[cfg(feature = "io")]
 pub mod dns_relay;
 #[cfg(feature = "io")]
 pub mod error;

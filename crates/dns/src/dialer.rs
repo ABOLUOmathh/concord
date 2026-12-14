@@ -4,6 +4,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
+use concord_common::dial::THROUGH;
 use concord_common::mesh::{MeshClaims, policy_for};
 use concord_common::packet::PacketBuf;
 use concord_common::{
@@ -56,11 +57,6 @@ pub trait UpstreamDialer: Send + Sync {
 pub trait UpstreamLookup: Send + Sync {
     /// `target` with an address in place of its name.
     async fn lookup(&self, target: &Address) -> io::Result<Address>;
-}
-
-tokio::task_local! {
-    /// Outbounds this query is dialled through; a node's own lookup gets a fresh dial context.
-    static THROUGH: Arc<[Arc<str>]>;
 }
 
 pub(crate) fn through() -> Arc<[Arc<str>]> {

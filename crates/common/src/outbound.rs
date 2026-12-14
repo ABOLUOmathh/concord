@@ -433,7 +433,7 @@ pub struct DialCx<'a> {
     pub deadline: Option<Instant>,
     source: Option<SocketAddr>,
     parent: Option<&'a DialCx<'a>>,
-    node: &'a str,
+    node: Option<&'a Arc<str>>,
     barred: Option<&'a str>,
     trace: Option<&'a ConnTiming>,
     found: Option<&'a Found>,
@@ -453,7 +453,7 @@ impl<'a> DialCx<'a> {
             deadline,
             source: None,
             parent: None,
-            node: "",
+            node: None,
             barred: None,
             trace: None,
             found: None,
@@ -537,12 +537,13 @@ impl<'a> DialCx<'a> {
     }
 
     /// A `dialer-proxy` loop through a group only shows at run time, when the
-    /// group's pick closes the circle.
-    pub fn enter(&'a self, node: &'a str) -> io::Result<DialCx<'a>> {
+    /// group's pick closes the circle. A node shares its name allocation with its dialer,
+    /// while nodes of different providers may have the same name.
+    pub fn enter(&'a self, node: &'a Arc<str>) -> io::Result<DialCx<'a>> {
         self.admits(node)?;
         let mut seen = Some(self);
         while let Some(cx) = seen {
-            if cx.node == node {
+            if cx.node.is_some_and(|seen| Arc::ptr_eq(seen, node)) {
                 return Err(CoreError::DialerLoop(node.to_string()).into());
             }
             seen = cx.parent;
@@ -553,7 +554,7 @@ impl<'a> DialCx<'a> {
             deadline: self.deadline,
             source: self.source,
             parent: Some(self),
-            node,
+            node: Some(node),
             barred: self.barred,
             trace: self.trace,
             found: None,

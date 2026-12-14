@@ -15,7 +15,7 @@ use crate::addr_codec::SOCKS;
 use crate::ctx::{BuildCtx, BuildError};
 use crate::dgram::{Encoder, Opener, ReadHeader, UdpRelay, Watch};
 use crate::link::simple_link;
-use crate::node::{Link, info_for};
+use crate::node::Link;
 
 const VERSION: u8 = 5;
 const CMD_CONNECT: u8 = 1;
@@ -221,8 +221,7 @@ pub(crate) fn build(
     let link = simple_link(def, &opts.server, opts.port, &tls, ctx)?;
     let auth = (!opts.username.is_empty()).then(|| (opts.username.clone(), opts.password.clone()));
     Ok(Arc::new(Socks5 {
-        info: info_for(
-            def,
+        info: link.egress.info(
             OutboundKind::Socks5,
             &opts.server,
             opts.port,
