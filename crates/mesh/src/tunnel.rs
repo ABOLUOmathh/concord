@@ -978,6 +978,7 @@ pub(crate) mod tests {
             !stop_task.is_finished(),
             "stop_stack() returned while Bridge::readable still borrowed the old Stack"
         );
+        assert!(!tunnel.send_stop_is_cancelled());
         assert!(!closed.load(Ordering::SeqCst));
 
         release_tx.send(()).unwrap();

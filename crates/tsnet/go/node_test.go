@@ -98,6 +98,7 @@ func TestStopWaitsForTheInFlightReadableCallback(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &node{cb: testCallbacks(), gate: newGate(), ctx: ctx, cancel: cancel, startDone: make(chan struct{})}
 	close(n.startDone)
+	n.logins = n.newLogins()
 	n.backend = serverBackend{n}
 	n.tun = newPacketTun(n.cb, n.gate, func(string) {})
 	if n.tun == nil {
@@ -1496,6 +1497,7 @@ func TestPrefsFailureStillClosesStartedServerOnStop(t *testing.T) {
 		startDone: make(chan struct{}),
 		digestDue: make(chan struct{}, 1),
 	}
+	n.logins = n.newLogins()
 	n.backend = serverBackend{n}
 	n.tun = newPacketTun(n.cb, n.gate, func(string) {})
 	if n.tun == nil {

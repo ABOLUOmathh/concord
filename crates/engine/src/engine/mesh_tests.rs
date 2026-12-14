@@ -4123,7 +4123,9 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
         }
     }
 
-    let (up_port, up_asked, up_srv) = udp_dns_stub(Ipv4Addr::new(192, 0, 2, 88)).await;
+    let (up_port, up_asked, up_srv) = udp_dns_stub(Ipv4Addr::LOCALHOST).await;
+    let (fb_port, fb_asked, fb_srv) = udp_dns_stub(Ipv4Addr::LOCALHOST).await;
+    let (match_port, match_hits) = closing().await;
     let starts = Arc::new(AtomicUsize::new(0));
     let (drop_a_ent_tx, drop_a_ent_rx) = std::sync::mpsc::channel();
     let (drop_a_rel_tx, drop_a_rel_rx) = std::sync::mpsc::channel();
@@ -4180,7 +4182,7 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
     let cfg_for = |hostname: &str, state_dir: &str| {
         format!(
             "port: 0\nmode: rule\n\
-             dns:\n  enable: true\n  nameserver:\n    - 127.0.0.1:{up_port}\n\
+             dns:\n  enable: true\n  ipv6: false\n  nameserver:\n    - 127.0.0.1:{up_port}\n  fallback:\n    - 127.0.0.1:{fb_port}\n  fallback-filter:\n    domain: [fallback.test]\n\
              mesh:\n  tailscale:\n    enable: true\n    hostname: {hostname}\n    state-dir: {state_dir}\n    ephemeral: true\n\
              rules:\n  - MATCH,DIRECT\n"
         )
@@ -4231,6 +4233,30 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
         "B must not start Go on timeout"
     );
 
+    let runtime = engine.runtime().unwrap();
+    let (core, _) = dialers(&engine);
+    let old_name = "only-a.corp";
+    let lookup = runtime
+        .dns
+        .lookup(old_name, IpVersion::Ipv4, Initiator::Direct)
+        .await;
+    let route = core
+        .connect(
+            RESPECT_RULES,
+            &Address::Domain(old_name.into(), match_port),
+            &Unresolved,
+        )
+        .await;
+    assert_eq!(up_asked.load(Ordering::SeqCst), 0);
+    assert_eq!(fb_asked.load(Ordering::SeqCst), 0);
+    assert_eq!(match_hits.load(Ordering::SeqCst), 0);
+    assert!(route.is_err());
+    assert_eq!(lookup.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
+    assert_eq!(
+        runtime.mesh.as_ref().unwrap().name(old_name),
+        NameClaim::Yes
+    );
+
     // (b)(c) Release A's Go stop; `stop_listeners` + `drained()` returns; B stays unstarted.
     drop_a_rel_tx.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(3), engine.stop_listeners())
@@ -4271,6 +4297,26 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
     assert_eq!(host_err.kind(), std::io::ErrorKind::Unsupported);
     assert_eq!(up_asked.load(Ordering::SeqCst), 0);
 
+    let (core, _) = dialers(&engine);
+    let ordinary = Address::Domain("ordinary.test".into(), match_port);
+    drop(
+        core.connect(RESPECT_RULES, &ordinary, &Unresolved)
+            .await
+            .unwrap(),
+    );
+    until("ordinary flow reached MATCH", || {
+        match_hits.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    assert!(up_asked.load(Ordering::SeqCst) > 0);
+
+    rt_sealed
+        .dns
+        .lookup("fallback.test", IpVersion::Ipv4, Initiator::Direct)
+        .await
+        .unwrap();
+    assert!(fb_asked.load(Ordering::SeqCst) > 0);
+
     // (e) Re-apply the SAME config B -> new slot adopts frozen claims, passes admission, starts
     //     B, and confirms cleanly.
     engine.setup(setup_request()).await.unwrap();
@@ -4301,6 +4347,7 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
 
     engine.shutdown().await;
     up_srv.abort();
+    fb_srv.abort();
 }
 
 /// §13.7 ⑤.2 (r16 #2): a request that waited on an inherited `Guarded` handover claim (`solo.a.test`)
