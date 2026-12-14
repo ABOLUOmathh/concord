@@ -7,7 +7,7 @@ use concord_common::exchange_query::ExchangeQuery;
 use concord_config::MitmDef;
 use concord_config::mitm::module::{Environment, ModuleInput};
 use concord_config::mitm::modules::AppliedModule;
-use concord_group::Fetcher;
+use concord_download::Fetcher;
 use concord_mitm::{
     Body, CaError, CertificateInfo, EVENT_NETWORK_CHANGED, Exchange, ExchangeList, Limits,
     LocalClock, Mitm, MitmEnv, ModuleView, QueryAnswer, RawConfig as MitmConfig, ScriptOutput,

@@ -15,6 +15,7 @@ doctest = false
 concord-common = { workspace = true, features = ["io"] }
 concord-config = { workspace = true }
 concord-dns = { workspace = true }
+concord-download = { workspace = true }
 concord-group = { workspace = true }
 concord-inbound = { workspace = true }
 concord-mesh = { workspace = true }

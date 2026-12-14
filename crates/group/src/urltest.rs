@@ -6,6 +6,7 @@ use ::http::Method;
 use bytes::Bytes;
 use concord_common::sync::lock;
 use concord_common::{CoreEvent, DelayResult, DialCx, Initiator, Network};
+use concord_download::http::{self, Target, TlsSettings};
 use futures_util::stream::{self, StreamExt};
 use tokio::time::Instant;
 
@@ -13,7 +14,6 @@ use crate::TestUrl;
 use crate::check::{Check, PlanRow};
 use crate::group::Touch;
 use crate::health::{History, Outcome, ProbeResult, StatusRanges};
-use crate::http::{self, Target, TlsSettings};
 use crate::node::Node;
 use crate::outbounds::{Outbounds, Resolved, dummy_flow};
 use crate::smart::answered;

@@ -2017,7 +2017,7 @@ async fn a_cancelled_setup_changes_nothing_and_a_failed_download_keeps_its_sourc
     let src_fetch = src_res
         .source()
         .expect("ResourceError::Fetch must expose FetchError as source");
-    assert!(src_fetch.is::<concord_group::FetchError>());
+    assert!(src_fetch.is::<concord_download::FetchError>());
     let src_budget = src_fetch
         .source()
         .expect("FetchError must preserve BudgetExceeded as source");

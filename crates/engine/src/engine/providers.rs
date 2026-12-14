@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use concord_group::{FetchErrorKind, Outbounds, ProviderError, ProxyProvider};
+use concord_download::FetchErrorKind;
+use concord_group::{Outbounds, ProviderError, ProxyProvider};
 use concord_rules::{Behavior, Format};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -269,7 +270,7 @@ mod tests {
     use concord_config::provider::{
         HttpSource, RuleBehavior, RuleFormat, RuleProviderDef, RuleSource,
     };
-    use concord_group::{FetchError, FetchErrorKind, FetchHead, FetchRequest, Fetcher};
+    use concord_download::{FetchError, FetchErrorKind, FetchHead, FetchRequest, Fetcher};
     use concord_platform::HomeDir;
     use concord_rules::RuleSetStore;
     use tokio::io::AsyncWriteExt as _;

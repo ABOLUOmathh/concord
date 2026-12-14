@@ -6,7 +6,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use concord_common::redirect::{MAX_REDIRECTS, is_redirect_status, strip_cross_origin};
 use concord_common::{Address, BoxStream};
-use concord_group::http::Target;
+use concord_download::http::Target;
 use concord_tls::{TlsConnector, TlsOptions};
 use futures_util::{Stream, StreamExt};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, header};

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use concord_config::mitm::modules::{
     AppliedModule, MANAGED_DIR, MANAGED_SUBDIR, MITM_DIR, RESOURCES_DIR,
 };
-use concord_group::FetchErrorKind;
+use concord_download::FetchErrorKind;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ResourceError;

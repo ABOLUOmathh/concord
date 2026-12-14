@@ -8,7 +8,7 @@ use concord_common::sync::lock;
 use concord_common::{CoreEvent, EventSink, ResourceKind, ResourcePhase};
 use concord_config::mitm::module::{ResourceDef, ResourceKind as ModResKind};
 use concord_config::mitm::modules::{AppliedModule, ModuleSpec};
-use concord_group::{FetchError, FetchHead, FetchRequest};
+use concord_download::{FetchError, FetchHead, FetchRequest};
 use concord_net::LoopbackGuard;
 use tokio::io::AsyncWriteExt as _;
 use tokio_util::sync::CancellationToken;

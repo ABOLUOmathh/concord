@@ -35,7 +35,7 @@ pub(crate) async fn on_parse_stack<T: Send + 'static>(
 }
 
 pub(crate) enum RuleSetSource {
-    Downloaded(concord_group::Spilled),
+    Downloaded(concord_download::Spilled),
     Local(Arc<HomeDir>, PathBuf),
 }
 
@@ -44,7 +44,7 @@ pub(crate) enum RuleSetSource {
 pub(crate) async fn read_rule_set<T: Send + 'static>(
     source: RuleSetSource,
     read: fn(&[u8], bool) -> Result<T, concord_rules::CompileSetError>,
-) -> Result<(Option<concord_group::Spilled>, T), Failure> {
+) -> Result<(Option<concord_download::Spilled>, T), Failure> {
     on_parse_stack(move || match source {
         RuleSetSource::Downloaded(spilled) => {
             let mapped = spilled

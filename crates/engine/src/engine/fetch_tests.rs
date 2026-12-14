@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use concord_common::sync::lock;
-use concord_group::{
+use concord_download::{
     FetchError, FetchErrorKind, FetchHead, FetchRequest, Fetcher, download_spilled,
 };
 use flate2::Compression;

@@ -12,9 +12,9 @@ use concord_common::{
     CoreEvent, EventSink, Fetch, Refresh, ResourceKind, ResourcePhase, ResourceUpdate,
 };
 use concord_config::provider::{HttpSource, RuleBehavior, RuleFormat, RuleProviderDef, RuleSource};
+use concord_download::{FetchRequest, Fetcher};
 use concord_group::{
-    CacheGate, CacheGuard, Claim, FetchRequest, Fetcher, Payload, commit_cache, is_stale,
-    warn_unusable_cache,
+    CacheGate, CacheGuard, Claim, Payload, commit_cache, is_stale, warn_unusable_cache,
 };
 use concord_platform::HomeDir;
 use concord_rules::{
@@ -701,7 +701,7 @@ mod tests {
     use concord_common::sync::lock;
     use concord_common::{CoreEvent, EventSink, ResourceKind, ResourcePhase};
     use concord_config::provider::{RuleBehavior, RuleFormat, RuleProviderDef, RuleSource};
-    use concord_group::{FetchError, FetchErrorKind, FetchHead, FetchRequest, Fetcher};
+    use concord_download::{FetchError, FetchErrorKind, FetchHead, FetchRequest, Fetcher};
     use concord_platform::HomeDir;
     use concord_rules::RuleSetStore;
     use concord_rules::geo::GeoStore;

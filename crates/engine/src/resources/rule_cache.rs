@@ -141,7 +141,7 @@ mod tests {
     use async_trait::async_trait;
     use concord_common::{EventSink, NullSink};
     use concord_config::provider::{HttpSource, RuleSource};
-    use concord_group::{FetchError, FetchErrorKind, FetchHead, FetchRequest, Fetcher};
+    use concord_download::{FetchError, FetchErrorKind, FetchHead, FetchRequest, Fetcher};
     use concord_rules::RuleSetStore;
     use concord_rules::geo::GeoStore;
     use tokio_util::sync::CancellationToken;

@@ -8,9 +8,10 @@ use concord_common::scripts::ScriptSlot;
 use concord_common::{
     BoxStream, DialCx, DialEnv, IpVersion, OutboundInfo, OutboundKind, SockOpts, Tasks, TunnelMode,
 };
+use concord_download::{FetchError, FetchErrorKind, FetchHead, FetchRequest, Fetcher};
 use concord_group::{
-    BuildFailure, Built, Builtin, FetchError, FetchErrorKind, FetchHead, FetchRequest, Fetcher,
-    GroupDeps, NoDefaults, NodeFactory, Outbounds, RouteMoved, SelectionStore,
+    BuildFailure, Built, Builtin, GroupDeps, NoDefaults, NodeFactory, Outbounds, RouteMoved,
+    SelectionStore,
 };
 use concord_platform::{HomeDir, NativePlatform, Platform};
 use concord_rules::geo::GeoStore;

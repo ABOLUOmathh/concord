@@ -13,6 +13,7 @@ use concord_common::sync::lock;
 use concord_common::{CoreEvent, Fetch, Refresh, ResourceKind, ResourcePhase, ResourceUpdate};
 use concord_config::LoadReport;
 use concord_config::provider::{ProxyProviderDef, ProxySource, parse_provider_content_bounded};
+use concord_download::{FetchRequest, download_spilled};
 use md5::{Digest, Md5};
 use serde_json::{Map, Value};
 
@@ -21,13 +22,12 @@ use nodes::Content;
 pub use nodes::ProviderNodes;
 pub(crate) use schedule::run;
 
+use crate::cache::{
+    CacheGate, CacheGuard, Payload, commit_cache, is_stale, warn_unusable_cache, with_cache_gate,
+};
 use crate::check::{Check, CheckParams, Source};
 use crate::deps::{Built, NodeFactory};
 use crate::error::{GroupError, ProviderError};
-use crate::fetch::{
-    CacheGate, CacheGuard, FetchRequest, Payload, commit_cache, download_spilled, is_stale,
-    warn_unusable_cache, with_cache_gate,
-};
 use crate::health::StatusRanges;
 use crate::node::{Ghost, Item, Leaf, Node};
 use crate::outbounds::Outbounds;
