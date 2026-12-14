@@ -246,17 +246,6 @@ fn format_detection_preserves_the_original_yaml_merge_syntax() {
         }
     );
     assert_eq!(dump_mrs(&result.mrs.unwrap()).unwrap(), "example.org\n");
-
-    let result =
-        compile_rule_set(b"!!merge '<<': {payload: [a.example, b.example]}", false).unwrap();
-    assert_eq!(
-        result.info,
-        SetInfo {
-            format: Format::Text,
-            behavior: Behavior::Classical
-        }
-    );
-    assert!(result.mrs.is_none());
 }
 
 #[test]

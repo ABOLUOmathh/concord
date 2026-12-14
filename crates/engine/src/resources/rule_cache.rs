@@ -14,7 +14,7 @@ const SUFFIX: &str = ".mrs";
 const STAGED_SUFFIX: &str = ".tmp";
 /// Raised when the stored form, or how a source is read, changes between two builds of one
 /// version.
-const REVISION: u32 = 1;
+const REVISION: u32 = 2;
 
 /// The file `source` compiles to under this declaration; `None` when nothing is kept for it.
 pub(super) fn file_name(def: &RuleProviderDef, source: &[u8; 32]) -> Option<String> {
