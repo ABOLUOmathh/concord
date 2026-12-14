@@ -63,6 +63,22 @@ async fn a_timeout_is_minus_one_and_a_failure_minus_two() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_dial_error_at_the_probe_deadline_is_a_timeout() {
+    let rig = Rig::new(CONFIG);
+    let node = rig.book.get("a");
+    node.fail.store(true, Ordering::SeqCst);
+    node.set_delay(500);
+    for (budget, expected) in [(8000, -2), (500, -1)] {
+        let result = rig
+            .out
+            .test_delay("a", key(TEST_URL), Duration::from_millis(budget))
+            .await;
+        assert_eq!(result.value, expected);
+        assert_eq!(rig.events.delays().last().unwrap().2, expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_unknown_node_fails_at_once_with_no_event() {
     let rig = Rig::new(CONFIG);
     let result = rig
