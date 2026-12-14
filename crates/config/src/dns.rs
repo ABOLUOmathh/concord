@@ -228,6 +228,33 @@ fn overlay(server: &str) -> Option<&'static str> {
     }
 }
 
+/// Gateway, first assignable address and exclusive end of a fake-IP pool.
+pub fn fake_ip_bounds(network: IpCidr) -> Result<(u128, u128, u128)> {
+    let (addr, width) = match network.addr {
+        IpAddr::V4(ip) => (u128::from(ip.to_bits()), 32u32),
+        IpAddr::V6(ip) => (ip.to_bits(), 128u32),
+    };
+    let host_bits = width.saturating_sub(u32::from(network.prefix));
+    let span = 1u128.checked_shl(host_bits).map_or(u128::MAX, |n| n - 1);
+    let gateway = (addr & !span).saturating_add(1);
+    let first = gateway.saturating_add(3);
+    let last = addr | span;
+    if first >= last {
+        return Err(ConfigError::new("ipnet don't have valid ip"));
+    }
+    Ok((gateway, first, last))
+}
+
+fn check_domain(pattern: &str, field: &str, index: usize) -> Result<()> {
+    crate::domain::check(pattern).map_err(|reason| {
+        let err = crate::domain::InvalidDomain {
+            domain: pattern.to_owned(),
+            reason,
+        };
+        ConfigError::new(format!("{field}[{index}]: {err}"))
+    })
+}
+
 fn fake_ip_range(text: &str, key: &str, v4: bool) -> Result<Option<IpCidr>> {
     if text.is_empty() {
         return Ok(None);
@@ -348,6 +375,11 @@ pub fn parse_policy(
         let servers = crate::lenient::value_to_strings(value);
         let upstreams = parse_upstreams(&servers, &format!("{what}[{key}]"), notes)?;
         let mut keys = policy_keys(key);
+        for (index, key) in keys.iter().enumerate() {
+            if let PolicyKey::Domain(pattern) = key {
+                check_domain(pattern, what, out.len() + index)?;
+            }
+        }
         if let Some(last) = keys.pop() {
             out.extend(keys.into_iter().map(|key| PolicyEntry {
                 key,
@@ -544,6 +576,43 @@ fn cidr_entry(text: &str) -> Result<IpCidr> {
 }
 
 impl DnsConfig {
+    fn read_fake_ip(&mut self, f: &mut Fields<'_>, ipv6: bool) -> Result<()> {
+        self.fake_ip_range = fake_ip_range(&f.string("fake-ip-range")?, "fake-ip-range", true)?;
+        let range6 = f.string("fake-ip-range6")?;
+        if ipv6 {
+            self.fake_ip_range6 = fake_ip_range(&range6, "fake-ip-range6", false)?;
+        }
+        self.fake_ip_filter = f.strings("fake-ip-filter")?;
+        if self.enhanced_mode == EnhancedMode::FakeIp {
+            if self.fake_ip_filter_mode == FakeIpFilterMode::Rule {
+                self.fake_ip_filter_rules = fake_ip_rules(&self.fake_ip_filter)?;
+            }
+            let (v4, v6) = self.fake_ip_ranges(ipv6)?;
+            if self.enable {
+                for (key, range) in [("fake-ip-range", v4), ("fake-ip-range6", v6)] {
+                    if let Some(range) = range {
+                        fake_ip_bounds(range)
+                            .map_err(|err| err.prefixed(&format!("dns.{key}: ")))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn fake_ip_ranges(&self, ipv6: bool) -> Result<(Option<IpCidr>, Option<IpCidr>)> {
+        // Disabled DNS still rejects two empty ranges, but builds no pool to check for usability.
+        let v6 = self
+            .fake_ip_range6
+            .filter(|_| !self.enable || (ipv6 && self.ipv6));
+        if self.fake_ip_range.is_none() && v6.is_none() {
+            return Err(ConfigError::new(
+                "disallow `fake-ip-range` and `fake-ip-range6` both empty with fake-ip mode",
+            ));
+        }
+        Ok((self.fake_ip_range, v6))
+    }
+
     /// The keys that hold a `dhcp://` upstream. The core runs it as `system://`, so the interface
     /// is not bound.
     pub fn dhcp_keys(&self) -> Vec<&'static str> {
@@ -660,22 +729,7 @@ impl DnsConfig {
                 )));
             }
         }
-        dns.fake_ip_range = fake_ip_range(&f.string("fake-ip-range")?, "fake-ip-range", true)?;
-        let range6 = f.string("fake-ip-range6")?;
-        if ipv6 {
-            dns.fake_ip_range6 = fake_ip_range(&range6, "fake-ip-range6", false)?;
-        }
-        dns.fake_ip_filter = f.strings("fake-ip-filter")?;
-        if dns.enhanced_mode == EnhancedMode::FakeIp {
-            if dns.fake_ip_filter_mode == FakeIpFilterMode::Rule {
-                dns.fake_ip_filter_rules = fake_ip_rules(&dns.fake_ip_filter)?;
-            }
-            if dns.fake_ip_range.is_none() && dns.fake_ip_range6.is_none() {
-                return Err(ConfigError::new(
-                    "disallow `fake-ip-range` and `fake-ip-range6` both empty with fake-ip mode",
-                ));
-            }
-        }
+        dns.read_fake_ip(&mut f, ipv6)?;
         if let Some(mut filter) = f
             .sub("fallback-filter")?
             .filter(|_| !dns.fallback.is_empty())
@@ -684,6 +738,9 @@ impl DnsConfig {
             dns.fallback_filter.geoip_code = filter.string("geoip-code")?;
             dns.fallback_filter.geosite = filter.strings("geosite")?;
             dns.fallback_filter.domain = filter.strings("domain")?;
+            for (index, pattern) in dns.fallback_filter.domain.iter().enumerate() {
+                check_domain(pattern, "dns.fallback-filter.domain", index)?;
+            }
             for (index, text) in filter.strings("ipcidr")?.iter().enumerate() {
                 dns.fallback_filter
                     .ipcidr
@@ -871,7 +928,7 @@ mod tests {
     fn policy_expansion_keeps_the_first_spelling_and_all_server_options() {
         let server = "https://user@dns.test/query#via&h3=true";
         let dns = dns_with(json!({"nameserver-policy": {
-            "a.test,,b.test": ["1.1.1.1", "udp://1.1.1.1:53", server],
+            "a.test,+.lan,b.test": ["1.1.1.1", "udp://1.1.1.1:53", server],
             "c.test": server
         }}))
         .unwrap();
@@ -883,11 +940,81 @@ mod tests {
         for (entry, name) in dns
             .nameserver_policy
             .iter()
-            .zip(["a.test", "", "b.test", "c.test"])
+            .zip(["a.test", "+.lan", "b.test", "c.test"])
         {
             assert_eq!(entry.key, PolicyKey::Domain(name.into()));
             let first = usize::from(name == "c.test");
             assert_eq!(entry.servers, expected[first..]);
+        }
+    }
+
+    #[test]
+    fn dns_load_checks_each_policy_domain_even_when_disabled() {
+        for field in ["nameserver-policy", "proxy-server-nameserver-policy"] {
+            for key in ["a.test,,b.test", "a.test,x.+.test", "x.+.test,a.test"] {
+                let err = dns_with(json!({
+                    "enable": false,
+                    "proxy-server-nameserver": ["1.1.1.1"],
+                    (field): {(key): "1.1.1.1"}
+                }))
+                .unwrap_err();
+                assert!(err.message().contains(field), "{err}");
+                assert!(err.message().contains("invalid domain"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn dns_load_checks_only_active_fallback_domains() {
+        let mut patch = json!({"fallback-filter": {"domain": ["+.test", "a.+.test"]}});
+        assert!(dns_with(patch.clone()).is_ok());
+        patch["fallback"] = json!(["1.1.1.1"]);
+        let err = dns_with(patch).unwrap_err();
+        assert!(err.message().contains("fallback-filter.domain[1]"), "{err}");
+    }
+
+    #[test]
+    fn dns_load_checks_only_active_fake_ip_pools() {
+        assert!(
+            dns_with(json!({"enhanced-mode":"redir-host","fake-ip-range":"192.0.2.1/30"})).is_ok()
+        );
+        assert!(
+            dns_with(
+                json!({"enable":false,"enhanced-mode":"fake-ip","fake-ip-range":"192.0.2.1/30"})
+            )
+            .is_ok()
+        );
+        for (field, small, enough) in [
+            ("fake-ip-range", "192.0.2.1/30", "192.0.2.1/29"),
+            (
+                "fake-ip-range6",
+                "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/126",
+                "fd00::1/125",
+            ),
+        ] {
+            let mut patch =
+                json!({"enable": true, "ipv6":true, "enhanced-mode":"fake-ip", (field):small});
+            let err = dns_with(patch.clone()).unwrap_err();
+            assert!(err.message().contains(field), "{err}");
+            patch[field] = json!(enough);
+            assert!(dns_with(patch).is_ok());
+        }
+        assert!(dns_with(json!({"enable":true,"ipv6":false,"enhanced-mode":"fake-ip","fake-ip-range6":"fd00::/126"})).is_ok());
+    }
+
+    #[test]
+    fn dns_load_needs_both_ipv6_switches_for_a_v6_only_pool() {
+        let mut map = dns_defaults();
+        map.insert("enhanced-mode".into(), "fake-ip".into());
+        map.insert("fake-ip-range".into(), "".into());
+        map.insert("fake-ip-range6".into(), "fd00::/125".into());
+        assert!(DnsConfig::from_map(&map, true).is_ok());
+        map.insert("enable".into(), true.into());
+        for global in [true, false] {
+            for local in [true, false] {
+                map.insert("ipv6".into(), local.into());
+                assert_eq!(DnsConfig::from_map(&map, global).is_ok(), global && local);
+            }
         }
     }
 

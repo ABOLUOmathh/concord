@@ -469,12 +469,14 @@ impl PreparedCandidate {
             &mut newly_compiled,
             &mut |key, index, text, origin, read| {
                 if let Some(err) = read.error {
-                    let line = format!("{key} {}: {err}", quote(text));
+                    let quoted = quote(text);
                     errors.push(LineIssue {
                         error: SectionError {
                             text: match origin {
-                                Some(module) => format!("module {module}: {line}"),
-                                None => line,
+                                Some(module) => {
+                                    format!("module {module} line {index}: {key} {quoted}: {err}")
+                                }
+                                None => format!("{key}[{index}] {quoted}: {err}"),
                             },
                             message: err.message.clone(),
                             module: origin.map(Arc::from),
@@ -662,7 +664,7 @@ mod tests {
         let (_, errors) = parse_candidate(raw, &env);
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert!(
-            errors[0].contains("url-rewrite \"broken\""),
+            errors[0].contains("url-rewrite[3] \"broken\""),
             "{}",
             errors[0]
         );
@@ -682,9 +684,58 @@ mod tests {
         let candidate = PreparedCandidate::prepare(def, &env, &std::collections::HashMap::new());
         let errors = candidate.compiled.applied.errors(false);
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].starts_with("map-local"), "{}", errors[0]);
+        assert!(errors[0].starts_with("map-local[0] "), "{}", errors[0]);
         let (_, errors) = parse_candidate(raw, &env);
         assert_eq!(errors.len(), 2, "{errors:?}");
+    }
+
+    #[test]
+    fn module_errors_name_their_source_lines_and_missing_files() {
+        use concord_config::mitm::module::{Environment, ModuleInput, read_module};
+
+        let (_home, env) = env();
+        let text = r#"[Map Local]
+^https://a\.test/ data-type=file data="https://alice:secret@cdn.test:8443/private?key=value#fragment"
+# same host, different file
+^https://a\.test/ data-type=file data="https://cdn.test:8443/other""#;
+        let mut def = read_module(
+            text,
+            &ModuleInput {
+                arguments: &BTreeMap::new(),
+                attachments: &BTreeMap::new(),
+                environment: &Environment {
+                    system: String::new(),
+                    language: String::new(),
+                },
+            },
+        )
+        .section(text);
+        def.mark_origin(&"Sample".into());
+        let candidate = PreparedCandidate::prepare(def, &env, &std::collections::HashMap::new());
+        let errors = candidate.compiled.applied.section_errors();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        let files = [
+            "https://alice:secret@cdn.test:8443/private?key=value#fragment",
+            "https://cdn.test:8443/other",
+        ];
+        for ((error, number), file) in errors.iter().zip([2, 4]).zip(files) {
+            assert_eq!(error.line, number);
+            assert!(
+                error
+                    .text
+                    .starts_with(&format!("module Sample line {number}: map-local")),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.message,
+                format!(r#"data "{file}" has not been downloaded"#)
+            );
+            assert!(error.text.contains(&error.message), "{error:?}");
+        }
+        assert_eq!(
+            candidate.validation.issues["map-local"][0].message,
+            errors[0].message
+        );
     }
 
     #[test]
@@ -696,12 +747,13 @@ mod tests {
             ..RawConfig::default()
         };
         let mut def = MitmDef::read(&raw);
+        def.map_local[0].index = 12;
         def.mark_origin(&"Sample (7)".into());
         let candidate = PreparedCandidate::prepare(def, &env, &std::collections::HashMap::new());
         let errors = candidate.compiled.applied.errors(false);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(
-            errors[0].starts_with("module Sample (7): map-local"),
+            errors[0].starts_with("module Sample (7) line 12: map-local"),
             "{}",
             errors[0]
         );

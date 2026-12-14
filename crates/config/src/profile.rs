@@ -521,7 +521,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let (general, general_notes) = General::read(&raw.general)?;
     let (dns, dns_notes) =
         DnsConfig::read(&raw.dns, general.ipv6).map_err(|err| err.within("dns"))?;
-    let tun = crate::tun::load(&raw.tun, &mut report).map_err(|err| err.within("tun"))?;
+    let tun = crate::tun::load(&raw, &mut report).map_err(|err| err.within("tun"))?;
     let sniffer = SnifferConfig::from_map(&raw.sniffer).map_err(|err| err.within("sniffer"))?;
     let (ntp, ntp_notes) = NtpConfig::read(&raw.ntp)?;
     let notes = [general_notes, dns_notes, ntp_notes].concat();
@@ -586,7 +586,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
                 "can not defined a provider called `{RESERVED_PROVIDER}`"
             )));
         }
-        let mut provider = read_proxy_provider(&name, map)
+        let mut provider = read_proxy_provider(&name, map, &mut report)
             .map_err(|err| err.prefixed(&format!("parse proxy provider {name} error: ")))?;
         // The expressions can set `dialer-proxy` or `skip-cert-verify`, so its nodes must not run
         // without them.
@@ -1346,7 +1346,8 @@ proxy-groups:
             ))
             .unwrap();
             let map = raw.proxy_providers.get("p").unwrap();
-            let expected = read_proxy_provider("p", map.clone()).unwrap();
+            let expected =
+                read_proxy_provider("p", map.clone(), &mut LoadReport::default()).unwrap();
             let original = map["payload"].as_array().unwrap().as_ptr();
             let profile = load_raw(raw, &LoadOptions::default()).unwrap();
             let got = &profile.proxy_providers[0];

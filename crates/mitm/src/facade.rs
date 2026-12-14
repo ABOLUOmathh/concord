@@ -352,12 +352,12 @@ impl Mitm {
         let current = lock(&self.state)
             .applied
             .as_ref()
-            .map(|applied| applied.errors(true))
+            .map(|applied| applied.section_errors())
             .unwrap_or_default();
         prepared
             .errors()
             .into_iter()
-            .filter(|error| !current.contains(&error.text))
+            .filter(|error| !current.contains(error))
             .collect()
     }
 

@@ -1724,6 +1724,10 @@ async fn capabilities_report_ss_plugins_and_congestion_controllers() {
     let rig = Rig::new();
     let capabilities = rig.engine.capabilities();
     assert_eq!(
+        capabilities.transports,
+        ["ws", "grpc", "h2", "http", "xhttp", "httpupgrade"]
+    );
+    assert_eq!(
         capabilities.ss_plugins,
         ["obfs", "v2ray-plugin", "shadow-tls", "jls", "gost-plugin"]
     );

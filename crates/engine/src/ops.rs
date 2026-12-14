@@ -302,13 +302,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dns_load_errors_reach_validate_and_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.yaml");
+        for dns in [
+            "nameserver-policy: {'a.test,x.+.test': 1.1.1.1}",
+            "enable: true, enhanced-mode: fake-ip, fake-ip-range: 192.0.2.1/30",
+        ] {
+            std::fs::write(&file, format!("dns: {{{dns}}}")).unwrap();
+            let file = file.to_string_lossy().into_owned();
+            let issue = validate_config(
+                CallerScope::Standalone,
+                file.clone(),
+                LoadContext::default(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let err = check_config(CallerScope::Standalone, file, LoadContext::default())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, Failure::Config(e) if e.to_string() == issue));
+        }
+    }
+
+    #[tokio::test]
     async fn a_check_reports_the_load_and_the_engine_warnings() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
         std::fs::write(
             &path,
             "inbound-tfo: true\ntun: {enable: true, congestion-controller: bbr3}\n\
-             proxy-providers:\n  p:\n    type: inline\n    payload:\n      \
+             proxy-providers:\n  p:\n    type: inline\n    filte: typo\n    payload:\n      \
              - {name: n, type: vmess, server: a.test, port: 1, uuid: u, cipher: auto, \
              network: ws, ws-path: /p}\n",
         )
@@ -329,6 +354,7 @@ mod tests {
             .await
             .unwrap(),
         );
+        assert!(desktop.contains(&("proxy-providers.p.filte".into(), "unknown_key")));
         assert!(desktop.contains(&("inbound-tfo".into(), "unsupported_key")));
         assert!(desktop.contains(&("tun.congestion-controller".into(), "not_applied")));
         assert!(desktop.contains(&("proxy-providers.p[0]".into(), "proxy_option")));

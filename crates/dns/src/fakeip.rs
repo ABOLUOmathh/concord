@@ -71,21 +71,8 @@ impl FakeIpPool {
 
     pub fn with_size(network: IpCidr, size: usize) -> Result<Self, DnsError> {
         let v6 = !network.is_ipv4();
-        let width: u32 = if v6 { 128 } else { 32 };
-        let prefix = u32::from(network.prefix).min(width);
-        let host_bits = width - prefix;
-        let span = if host_bits >= 128 {
-            u128::MAX
-        } else {
-            (1u128 << host_bits) - 1
-        };
-        let base = to_bits(network.addr) & !span;
-        let gateway = base.saturating_add(1);
-        let first = gateway.saturating_add(3);
-        let last = base | span;
-        if first >= last {
-            return Err(DnsError::config("ipnet don't have valid ip"));
-        }
+        let (gateway, first, last) = concord_config::dns::fake_ip_bounds(network)
+            .map_err(|err| DnsError::config(err.to_string()))?;
         Ok(FakeIpPool {
             v6,
             network,

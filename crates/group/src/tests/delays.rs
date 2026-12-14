@@ -110,6 +110,31 @@ async fn unified_delay_times_the_second_request_on_the_same_connection() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_failed_second_probe_reports_the_configured_url() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let url = "http://user:secret@probe.test:8080/token?key=value#fragment";
+    let rig = Rig::new(&url_test("").replace(TEST_URL, url));
+    rig.defaults.unified.store(true, Ordering::SeqCst);
+    // Switching protocols ends HTTP on this connection after the first response.
+    rig.book.get("a").status.store(101, Ordering::SeqCst);
+    let configured = rig.out.group("u").unwrap().url().clone();
+    let warnings = super::providers::WarnCapture::default();
+    let result = rig
+        .out
+        .test_delay("a", configured, Duration::from_secs(5))
+        .with_subscriber(warnings.clone())
+        .await;
+    assert_eq!(result.url, url);
+    assert!(result.value > 0);
+    let log = warnings.messages().join("\n");
+    assert!(
+        log.contains(&format!("second response from {url}:")),
+        "{log}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_unexpected_status_leaves_the_node_dead_for_that_url_only() {
     let rig = Rig::new(CONFIG);
     rig.book.get("a").status.store(500, Ordering::SeqCst);

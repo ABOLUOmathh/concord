@@ -184,7 +184,7 @@ fn read_smart(def: &mut GroupDef, f: &mut Fields<'_>) -> Result<()> {
 }
 
 pub fn parse_with_filter(map: &Map) -> Result<(GroupDef, Option<CompiledFilter>)> {
-    let mut f = Fields::new(map, "", false);
+    let mut f = Fields::tracked(map, false);
     let name = f.string("name").map_err(|_| format_error())?;
     let type_name = f.string("type").map_err(|_| format_error())?;
     if name.is_empty() || type_name.is_empty() {
@@ -293,6 +293,7 @@ pub fn parse_with_filter(map: &Map) -> Result<(GroupDef, Option<CompiledFilter>)
     for key in ["routing-mark", "interface-name", "dialer-proxy"] {
         f.ignore(key, "a group does not dial");
     }
+    f.note_unknown(|key| crate::keys::GROUP.of(key).is_some());
     def.ignored = f.take_ignored();
     Ok((def, include))
 }

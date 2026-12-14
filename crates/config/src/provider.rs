@@ -169,6 +169,10 @@ pub struct RuleProviderDef {
     pub raw: Map,
 }
 
+fn http_key(key: &str) -> bool {
+    matches!(key, "url" | "path" | "proxy" | "header" | "size-limit")
+}
+
 fn http_source(f: &mut Fields<'_>) -> Result<HttpSource> {
     Ok(HttpSource {
         url: f.string("url")?,
@@ -234,8 +238,12 @@ fn parse_override(f: &mut Fields<'_>) -> Result<OverrideDef> {
     Ok(def)
 }
 
-pub(crate) fn read_proxy_provider(name: &str, map: Map) -> Result<ProxyProviderDef> {
-    let mut f = Fields::new(&map, "", false);
+pub(crate) fn read_proxy_provider(
+    name: &str,
+    map: Map,
+    report: &mut LoadReport,
+) -> Result<ProxyProviderDef> {
+    let mut f = Fields::tracked(&map, false);
     f.require("type");
     let type_name = f.string("type")?;
     let health_check = match f.sub("health-check")? {
@@ -295,6 +303,8 @@ pub(crate) fn read_proxy_provider(name: &str, map: Map) -> Result<ProxyProviderD
             return Err(ConfigError::new(format!("unsupport vehicle type: {other}")));
         }
     };
+    f.note_unknown(http_key);
+    report.report_ignored(&format!("proxy-providers.{name}."), &f.take_ignored());
     f.finish()?;
     let filters = ProviderFilters::compile(include, exclude)?;
     if !age_secret_key.is_empty() {
@@ -446,8 +456,8 @@ impl ProxyProviderDef {
     }
 }
 
-fn read_rule_provider(name: &str, map: Map) -> Result<RuleProviderDef> {
-    let mut f = Fields::new(&map, "", false);
+fn read_rule_provider(name: &str, map: Map, report: &mut LoadReport) -> Result<RuleProviderDef> {
+    let mut f = Fields::tracked(&map, false);
     f.require("type");
     let type_name = f.string("type")?;
     let behavior_text = f.string("behavior")?;
@@ -504,6 +514,8 @@ fn read_rule_provider(name: &str, map: Map) -> Result<RuleProviderDef> {
         fallback = f.strings("payload")?;
         fallback.retain(|entry| !entry.is_empty());
     }
+    f.note_unknown(http_key);
+    report.report_ignored(&format!("rule-providers.{name}."), &f.take_ignored());
     f.finish()?;
     Ok(RuleProviderDef {
         name: name.to_string(),
@@ -530,7 +542,7 @@ pub(crate) fn take_rule_providers(
 ) -> Result<Vec<RuleProviderDef>> {
     let mut providers = Vec::with_capacity(maps.len());
     for (name, map) in maps {
-        let provider = read_rule_provider(name, std::mem::take(map))
+        let provider = read_rule_provider(name, std::mem::take(map), report)
             .map_err(|err| err.prefixed(&format!("parse rule provider {name} error: ")))?;
         if !provider.path_in_bundle.is_empty()
             && !matches!(provider.source, RuleSource::Inline { .. })
@@ -587,6 +599,14 @@ pub fn parse_provider_content_bounded(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn read_proxy_provider(name: &str, map: Map) -> Result<ProxyProviderDef> {
+        super::read_proxy_provider(name, map, &mut LoadReport::default())
+    }
+
+    fn read_rule_provider(name: &str, map: Map) -> Result<RuleProviderDef> {
+        super::read_rule_provider(name, map, &mut LoadReport::default())
+    }
 
     fn map(value: Value) -> Map {
         match value {

@@ -704,10 +704,10 @@ async fn unconfigured_proxy_provider_enforces_default_64_mib_keeps_disk_emits_fa
 }
 
 #[derive(Clone, Default)]
-struct WarnCapture(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+pub(super) struct WarnCapture(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
 
 impl WarnCapture {
-    fn messages(&self) -> Vec<String> {
+    pub(super) fn messages(&self) -> Vec<String> {
         lock(&self.0).clone()
     }
 }

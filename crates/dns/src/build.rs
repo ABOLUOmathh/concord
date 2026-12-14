@@ -278,15 +278,11 @@ fn enhancer(
             enhancer.fake_ttl = config.fake_ip_ttl.max(1);
             let old4 = previous.and_then(|old| old.enhancer.pool4.as_ref());
             let old6 = previous.and_then(|old| old.enhancer.pool6.as_ref());
-            enhancer.pool4 = config.fake_ip_range.map(|r| pool(r, old4)).transpose()?;
-            if ipv6 {
-                enhancer.pool6 = config.fake_ip_range6.map(|r| pool(r, old6)).transpose()?;
-            }
-            if enhancer.pool4.is_none() && enhancer.pool6.is_none() {
-                return Err(DnsError::config(
-                    "disallow `fake-ip-range` and `fake-ip-range6` both empty with fake-ip mode",
-                ));
-            }
+            let (v4, v6) = config
+                .fake_ip_ranges(ipv6)
+                .map_err(|err| DnsError::config(err.to_string()))?;
+            enhancer.pool4 = v4.map(|r| pool(r, old4)).transpose()?;
+            enhancer.pool6 = v6.map(|r| pool(r, old6)).transpose()?;
         }
     }
     Ok(enhancer.with_mapping())
