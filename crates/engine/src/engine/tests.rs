@@ -2522,3 +2522,44 @@ async fn inspecting_a_rule_set_names_its_type_and_compiles_nothing() {
     assert!(!rules.join("ips.mrs").exists());
     assert!(engine.inspect_rule_set("../ips", "").await.is_err());
 }
+
+#[tokio::test]
+async fn provider_definition_follows_the_live_winner_and_its_published_content() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = bare_engine();
+    let config = "proxies: [{name: same, type: direct}]
+proxy-providers:
+  p:
+    type: file
+    path: p.yaml
+    override: {proxy-name: [{pattern: '^n-.+$', target: same}]}
+proxy-groups: [{name: g, type: select, use: [p]}]
+";
+    let body = "proxies:
+  - {name: n-a, type: easytier}
+  - {name: n-b, type: socks5, server: 192.0.2.1, port: 1080}
+";
+    let file = home.path().join("p.yaml");
+    std::fs::write(home.path().join("config.yaml"), config).unwrap();
+    std::fs::write(&file, body).unwrap();
+    engine
+        .init_async(home.path().to_str().unwrap(), 0)
+        .await
+        .unwrap();
+    engine.setup(setup_request()).await.unwrap();
+    let out = engine.outbounds().unwrap();
+    let provider = out.provider("p").unwrap();
+    provider.initial().await.unwrap();
+    let winner = out.node("same").unwrap();
+    assert_eq!(winner.provider().map(AsRef::as_ref), Some("p"));
+    let definition = || engine.proxy_definition("same".into());
+    assert_eq!(definition().await.unwrap().unwrap()["server"], "192.0.2.1");
+    let changed = body.replace("192.0.2.1", "192.0.2.2");
+    std::fs::write(&file, &changed).unwrap();
+    assert!(definition().await.unwrap().is_none());
+    provider.side_load(changed.into_bytes()).await.unwrap();
+    assert_eq!(definition().await.unwrap().unwrap()["server"], "192.0.2.2");
+    std::fs::remove_file(file).unwrap();
+    assert!(definition().await.unwrap().is_none());
+    engine.shutdown().await;
+}

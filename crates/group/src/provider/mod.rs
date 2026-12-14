@@ -68,9 +68,7 @@ enum Vehicle {
         headers: Vec<(String, String)>,
         limit: u64,
     },
-    Inline {
-        payload: Vec<Map<String, Value>>,
-    },
+    Inline,
 }
 
 #[derive(Default)]
@@ -91,7 +89,7 @@ pub struct ProviderView {
 
 pub struct ProxyProvider {
     name: Arc<str>,
-    def: ProxyProviderDef,
+    def: Arc<ProxyProviderDef>,
     vehicle: Vehicle,
     nodes: ArcSwap<ProviderNodes>,
     state: Mutex<State>,
@@ -178,6 +176,13 @@ fn parse_provider_source(
         .map_err(ProviderError::from_io)?
 }
 
+fn initial_payload(def: &ProxyProviderDef) -> &[Map<String, Value>] {
+    match &def.source {
+        ProxySource::Inline { payload } => payload,
+        _ => &def.fallback,
+    }
+}
+
 impl ProxyProvider {
     pub(crate) fn new(
         def: &ProxyProviderDef,
@@ -218,19 +223,14 @@ impl ProxyProvider {
                     limit: http.limit().unwrap_or(DEFAULT_RESOURCE_LIMIT),
                 }
             }
-            ProxySource::Inline { payload } => Vehicle::Inline {
-                payload: payload.clone(),
-            },
+            ProxySource::Inline { .. } => Vehicle::Inline,
         };
-        let payload = match &vehicle {
-            Vehicle::Inline { payload } => payload,
-            _ => &def.fallback,
-        };
+        let payload = initial_payload(def);
         let initial = if def.override_.expr || payload.is_empty() {
             // Loading emptied an inline one with a warning: its nodes must not run without the expressions.
             Content::default()
         } else {
-            items_from_maps(def, shared.factory.as_ref(), &name, payload.clone()).map_err(fail)?
+            items_from_maps(def, shared.factory.as_ref(), &name, payload.to_vec()).map_err(fail)?
         };
         let health = &def.health_check;
         let params = CheckParams {
@@ -243,7 +243,7 @@ impl ProxyProvider {
         Ok(Arc::new_cyclic(|weak: &Weak<ProxyProvider>| {
             ProxyProvider {
                 name,
-                def: def.clone(),
+                def: Arc::new(def.clone()),
                 vehicle,
                 nodes: ArcSwap::from_pointee(ProviderNodes::new(0, initial)),
                 state: Mutex::new(State {
@@ -267,7 +267,7 @@ impl ProxyProvider {
         match self.vehicle {
             Vehicle::File { .. } => VehicleType::File,
             Vehicle::Http { .. } => VehicleType::Http,
-            Vehicle::Inline { .. } => VehicleType::Inline,
+            Vehicle::Inline => VehicleType::Inline,
         }
     }
 
@@ -313,7 +313,7 @@ impl ProxyProvider {
             Vehicle::File { path } | Vehicle::Http { path, .. } => {
                 path.to_string_lossy().into_owned()
             }
-            Vehicle::Inline { .. } => String::new(),
+            Vehicle::Inline => String::new(),
         }
     }
 
@@ -343,14 +343,14 @@ impl ProxyProvider {
     fn file_path(&self) -> Option<&PathBuf> {
         match &self.vehicle {
             Vehicle::File { path } | Vehicle::Http { path, .. } => Some(path),
-            Vehicle::Inline { .. } => None,
+            Vehicle::Inline => None,
         }
     }
 
     fn limit(&self) -> u64 {
         match &self.vehicle {
             Vehicle::Http { limit, .. } => *limit,
-            Vehicle::File { .. } | Vehicle::Inline { .. } => DEFAULT_RESOURCE_LIMIT,
+            Vehicle::File { .. } | Vehicle::Inline => DEFAULT_RESOURCE_LIMIT,
         }
     }
 
@@ -563,7 +563,7 @@ impl ProxyProvider {
     /// Loads what is on disk, then the network if there is nothing usable.
     /// True means the file is older than the update interval.
     pub async fn initial(&self) -> Result<bool, ProviderError> {
-        if matches!(self.vehicle, Vehicle::Inline { .. }) {
+        if matches!(self.vehicle, Vehicle::Inline) {
             return Ok(false);
         }
         let outcome = self.initial_once().await;
@@ -579,7 +579,7 @@ impl ProxyProvider {
     pub async fn update(&self) -> Result<(), ProviderError> {
         let _claim = self.claim()?;
         self.reported(async {
-            if let Vehicle::Inline { .. } = self.vehicle {
+            if let Vehicle::Inline = self.vehicle {
                 self.state().updated_at = Some(SystemTime::now());
                 return Ok(Refresh::Unchanged);
             }
@@ -641,44 +641,59 @@ impl ProxyProvider {
         Claim::take(&self.updating).ok_or(ProviderError::Updating)
     }
 
-    /// The mapping a node of this provider was built from, with the provider's
-    /// `dialer-proxy` and `override` applied. Reads the content again, because
-    /// positions are not kept.
     pub async fn definition(
         &self,
         name: &str,
     ) -> Result<Option<Map<String, Value>>, ProviderError> {
-        let def = self.def.clone();
-        let wanted = name.to_string();
-        let limit = self.limit();
-        let source = match &self.vehicle {
-            Vehicle::Inline { payload } => Err(payload.clone()),
-            Vehicle::File { path } | Vehicle::Http { path, .. } => {
-                let (home, path) = (self.shared.home.clone(), path.clone());
-                match blocking(move || home.read_bounded(&path, limit)).await? {
-                    Ok(bytes) => Ok(bytes),
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        Err(self.def.fallback.clone())
-                    }
-                    Err(err) => return Err(ProviderError::from_io(err)),
-                }
-            }
+        let snapshot = self.nodes();
+        let Some(index) = snapshot.winner(name) else {
+            return Ok(None);
         };
+        self.definition_at(snapshot, index).await.map(Some)
+    }
+
+    pub(crate) async fn definition_at(
+        &self,
+        snapshot: Arc<ProviderNodes>,
+        index: usize,
+    ) -> Result<Map<String, Value>, ProviderError> {
+        let digest = {
+            let gate = self.gate.lock().await;
+            if !Arc::ptr_eq(&snapshot, &self.current_nodes()) {
+                return Err(ProviderError::Updating);
+            }
+            *gate
+        };
+        let item = snapshot.items().get(index).ok_or(ProviderError::NotFound)?;
+        let wanted = item.name().clone();
+        let def = self.def.clone();
+        let limit = self.limit();
+        let home = self.shared.home.clone();
+        let path = self.file_path().cloned();
         blocking(move || {
-            let maps = match source {
-                Ok(bytes) => {
-                    let key = Some(def.age_secret_key.as_str()).filter(|key| !key.is_empty());
-                    parse_provider_content_bounded(&bytes, key, limit)
-                        .map_err(ProviderError::Config)?
+            let maps = if let Some(digest) = digest {
+                let path = path.ok_or(ProviderError::NotFound)?;
+                let source = Payload::Read(
+                    home.read_bounded(&path, limit)
+                        .map_err(ProviderError::from_io)?,
+                );
+                if source.sha256() != digest {
+                    return Err(ProviderError::Updating);
                 }
-                Err(payload) => payload,
+                let key = Some(def.age_secret_key.as_str()).filter(|key| !key.is_empty());
+                source
+                    .with_bytes(limit, |bytes| {
+                        parse_provider_content_bounded(bytes, key, limit)
+                    })
+                    .map_err(ProviderError::from_io)??
+            } else {
+                initial_payload(&def).to_vec()
             };
-            let Ok(selected) = def.select_proxies(maps) else {
-                return Ok(None);
-            };
-            Ok(selected
+            def.select_proxies(maps)?
                 .into_iter()
-                .find(|map| map.get("name").and_then(Value::as_str) == Some(wanted.as_str())))
+                .nth(index)
+                .filter(|map| map.get("name").and_then(Value::as_str) == Some(&wanted))
+                .ok_or(ProviderError::NotFound)
         })
         .await?
     }

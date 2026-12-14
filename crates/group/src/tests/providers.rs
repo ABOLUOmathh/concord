@@ -512,7 +512,7 @@ proxy-groups:
   - {name: g, type: select, use: [p]}
 ",
     );
-    let map = rig.out.definition("n1").await.unwrap();
+    let map = rig.out.definition("n1").await.unwrap().unwrap();
     assert_eq!(map.get("name").and_then(|name| name.as_str()), Some("n1"));
     assert!(rig.out.definition("own").await.is_none());
     assert!(rig.out.definition("g").await.is_none());
@@ -1337,4 +1337,35 @@ proxy-groups:
             .unwrap();
         assert_eq!(provider.failure_count(), 0, "Unchanged must clear failures");
     });
+}
+
+#[tokio::test]
+async fn an_inline_definition_applies_the_same_selection_as_the_initial_nodes() {
+    let profile = profile(
+        "proxy-providers:
+  p:
+    type: inline
+    filter: '^keep'
+    override: {additional-prefix: 'edge-'}
+    payload:
+      - {name: skip, type: direct}
+      - {name: keep, type: direct}
+proxy-groups:
+  - {name: g, type: select, use: [p]}
+",
+    );
+    let def = &profile.proxy_providers[0];
+    let concord_config::provider::ProxySource::Inline { payload } = &def.source else {
+        panic!("expected inline source");
+    };
+    let expected = def.select_proxies(payload.clone()).unwrap();
+    let rig = Rig::with(&profile, Arc::new(SelectionStore::new()), None);
+    drop(profile);
+    let provider = rig.out.provider("p").unwrap();
+    assert_eq!(names(&rig, "g"), ["edge-keep"]);
+    assert_eq!(
+        provider.definition("edge-keep").await.unwrap().as_ref(),
+        expected.first()
+    );
+    assert_eq!(provider.definition("edge-skip").await.unwrap(), None);
 }
