@@ -450,7 +450,7 @@ impl MitmEngine {
             tracing::debug!("[MITM] {server_name} offers no protocol served here, relayed as is");
             return declined(peeker);
         }
-        let Some(_slot) = core.enter_session() else {
+        let Some(slot) = core.enter_session() else {
             return declined(peeker);
         };
         let session = Session::new(
@@ -502,7 +502,11 @@ impl MitmEngine {
             Ok(Ok(tls)) => {
                 session.decrypted();
                 let h2 = tls.get_ref().1.alpn_protocol() == Some(ALPN_H2.as_bytes());
-                session.serve_until_retired(tls, h2, ca.retired()).await;
+                let retired = ca.retired().clone();
+                return Offer::Serve(Box::pin(async move {
+                    let _slot = slot;
+                    session.serve_until_retired(tls, h2, &retired).await;
+                }));
             }
             Ok(Err(err)) if refused_certificate(&err) => {
                 session.refused();
@@ -617,12 +621,15 @@ impl ConnInterceptor for MitmEngine {
             Sniffed::Other => return declined(peeker),
             Sniffed::Http => {}
         }
-        let Some(_slot) = core.enter_session() else {
+        let Some(slot) = core.enter_session() else {
             return declined(peeker);
         };
         let session = Session::new(core.clone(), Scheme::Http, host_of(flow), flow.clone());
-        session.serve(peeker.into_replay(), false).await;
-        Offer::Taken
+        let io = peeker.into_replay();
+        Offer::Serve(Box::pin(async move {
+            let _slot = slot;
+            session.serve(io, false).await;
+        }))
     }
 
     fn drop_quic(&self, flow: &InterceptFlow) -> bool {

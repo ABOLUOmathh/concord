@@ -74,7 +74,13 @@ The control crates take what they need below `api` from the crate that owns it: 
    stack moves bytes itself with no relay task. After one side's EOF the relay shuts the other's write side and runs
    until the open direction ends on its own, with no timer.
 
-A config apply builds a new `tunnel::Runtime` and swaps it in; flows already running keep the old one.
+A config apply builds a new `tunnel::Runtime` and swaps it in. A TCP flow routes, dials and retries with its original
+runtime. After setting up the smart group tap, if any, the flow releases the runtime before relaying. DNS
+messages, dynamic ECH lookups and new XHTTP uploads that need a dial use the current runtime. Internal flows
+keep a weak reference to their original restricted resolver. When MITM takes
+over, the flow releases its runtime before driving the session in the same task. The session keeps the section's
+`Core`, so a replaced `MitmEngine` can drop before the session ends. An upstream route holds its own runtime
+while it can still dial, including a possible retry on a reused connection.
 
 ## UDP
 

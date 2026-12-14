@@ -142,7 +142,7 @@ impl Outbound for WireGuard {
         let session = session::open(
             tunnel.clone(),
             shared.clone(),
-            cx.env.resolver.clone(),
+            cx.env.session_resolver().clone(),
             cx.initiator,
         )?;
         if let Address::Domain(host, _) = hint {

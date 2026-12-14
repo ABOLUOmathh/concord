@@ -377,6 +377,11 @@ pub trait HostResolver: Send + Sync {
             "this resolver does not look up ECH configs",
         ))
     }
+    /// The resolver to use after the dial, if subsequent queries follow configuration changes.
+    fn for_session(&self) -> Option<&Arc<dyn HostResolver>> {
+        None
+    }
+
     /// The core's own DNS server answers, mihomo's `resolver.ServeMsg`, for the `dns` outbound.
     fn dns_server(&self) -> Option<&dyn DnsHijack> {
         None
@@ -411,6 +416,10 @@ pub struct DialEnv {
 }
 
 impl DialEnv {
+    pub fn session_resolver(&self) -> &Arc<dyn HostResolver> {
+        self.resolver.for_session().unwrap_or(&self.resolver)
+    }
+
     /// The policy that carries `peer` when the joined network holds it: no socket of the
     /// device's own reaches it. `None` for every other peer, and when no network is joined.
     pub fn mesh_policy(&self, peer: &Address) -> Option<&'static str> {

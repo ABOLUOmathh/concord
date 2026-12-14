@@ -17,8 +17,8 @@ use crate::script::{
 };
 use crate::task::ScriptRunError;
 use crate::testing::{
-    Client, Handler, Reply, Rig, TestServer, echo, flow, header_value, leave_free, offer_on,
-    rig_dialing, rig_for, start_server,
+    Client, Handler, Reply, Rig, TestServer, echo, finish_offer, flow, header_value, leave_free,
+    offer_on, rig_dialing, rig_for, start_server,
 };
 use concord_test_support::eventually;
 
@@ -74,7 +74,7 @@ async fn wire_exchange(rig: &Rig, request: impl Into<Vec<u8>>) -> Vec<u8> {
             request.into(),
         )
         .await;
-    assert!(matches!(offer, Offer::Taken));
+    assert!(matches!(finish_offer(offer).await, Offer::Taken));
     let mut wire = Vec::new();
     client.read_to_end(&mut wire).await.unwrap();
     wire
@@ -348,7 +348,7 @@ async fn pressure_sheds_scripts_then_bodies_then_the_relay() {
         .unwrap()
     {
         Offer::Declined { .. } => {}
-        Offer::Taken => panic!("a relay level takes no new connection"),
+        Offer::Taken | Offer::Serve(_) => panic!("a relay level takes no new connection"),
     }
 }
 
@@ -3771,7 +3771,7 @@ async fn wire_overflow_bypasses_noop_scripts_and_preserves_h1_h2_framing_trailer
             .interceptor()
             .offer(&flow("example.test", 80), Box::new(mitm_side), req.to_vec())
             .await;
-        assert!(matches!(offer, Offer::Taken));
+        assert!(matches!(finish_offer(offer).await, Offer::Taken));
         let mut wire = Vec::new();
         client.read_to_end(&mut wire).await.unwrap();
         let text = String::from_utf8_lossy(&wire);
@@ -3812,7 +3812,7 @@ async fn wire_overflow_bypasses_noop_scripts_and_preserves_h1_h2_framing_trailer
             .interceptor()
             .offer(&flow("example.test", 80), Box::new(mitm_side), req)
             .await;
-        assert!(matches!(offer, Offer::Taken));
+        assert!(matches!(finish_offer(offer).await, Offer::Taken));
         let mut wire = Vec::new();
         client.read_to_end(&mut wire).await.unwrap();
         assert!(String::from_utf8_lossy(&wire).contains("200 OK"));
@@ -3840,7 +3840,7 @@ async fn wire_overflow_bypasses_noop_scripts_and_preserves_h1_h2_framing_trailer
             let offer = interceptor
                 .offer(&flow("h2origin.test", 443), Box::new(mitm_io), Vec::new())
                 .await;
-            assert!(matches!(offer, Offer::Taken));
+            assert!(matches!(finish_offer(offer).await, Offer::Taken));
         });
         let mut roots = rustls::RootCertStore::empty();
         roots.add(root_cert.clone()).unwrap();
@@ -3888,7 +3888,7 @@ async fn wire_overflow_bypasses_noop_scripts_and_preserves_h1_h2_framing_trailer
             let offer = interceptor
                 .offer(&flow("h2origin.test", 443), Box::new(mitm_io), Vec::new())
                 .await;
-            assert!(matches!(offer, Offer::Taken));
+            assert!(matches!(finish_offer(offer).await, Offer::Taken));
         });
         let mut roots = rustls::RootCertStore::empty();
         roots.add(root_cert).unwrap();
@@ -4628,7 +4628,7 @@ async fn rest_topup_across_reload_shrink_does_not_wait_and_rising_pressure_stops
                     .to_vec(),
             )
             .await;
-        assert!(matches!(offer1, Offer::Taken));
+        assert!(matches!(finish_offer(offer1).await, Offer::Taken));
     });
     assert!(eventually(|| engine1.core.shared.bodies.used() == 64).await);
     apply_cfg(96).await;
@@ -4658,7 +4658,7 @@ async fn rest_topup_across_reload_shrink_does_not_wait_and_rising_pressure_stops
                     .to_vec(),
             )
             .await;
-        assert!(matches!(offer2, Offer::Taken));
+        assert!(matches!(finish_offer(offer2).await, Offer::Taken));
     });
     chunk1_sent_p.notified().await;
     assert!(eventually(|| engine1.core.shared.bodies.used() == 64).await);

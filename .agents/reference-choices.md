@@ -839,6 +839,16 @@ Concord already takes these from the references; keep them unless the reference 
   (`a_reality_block_mihomo_would_not_build_skips_its_listener`). `serve.rs`, `fallback.rs` and `limit.rs` hold it;
   `crates/tls/src/tests/reality_probe.rs` sends both servers the same inputs.
 
+- [language-neutral] **ShadowTLS handshake permits.** mihomo Alpha `3c0d10a5` starts each handshake without a
+  quota (`listener/shadowtls/listener.go:64-70`, `common/net/listener.go:20-44`) and can relay a fallback until
+  the connection ends (`transport/shadowtls/server.go:158-179`, `:218-230`, `:252-260`). Concord applies the same
+  admission rule as for REALITY to limit concurrent handshakes without charging long-lived relays. The listener
+  holds a permit until authentication succeeds, v1 finishes its handshake, the server chooses fallback or the
+  handshake fails. After 15 s the listener releases the permit and leaves the connection running
+  (`shadow_tls_releases_the_only_permit_on_fallback_or_timeout`). Closing it then would let a prober distinguish
+  Concord from mihomo. Undecided connections can therefore outnumber the permits. The separate v2/v3
+  ClientHello read deadline still applies.
+
 - [language-neutral] **HTTP proxy authentication and raw-byte credential matching** follow mihomo Alpha
   `3c0d10a5` (`listener/http/server.go:137-147`, `listener/http/proxy.go:45-47,59-68,86-97,131-148,153-178`,
   where `proxy.go` delegates `Proxy-Authorization` parsing/verification to its Basic-auth helper): open

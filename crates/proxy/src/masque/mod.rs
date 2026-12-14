@@ -157,7 +157,7 @@ impl Outbound for Masque {
         let session = session::open(
             tunnel,
             self.shared.clone(),
-            cx.env.resolver.clone(),
+            cx.env.session_resolver().clone(),
             cx.initiator,
         )?;
         if let Address::Domain(host, _) = hint {

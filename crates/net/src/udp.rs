@@ -125,7 +125,7 @@ impl DirectPacketSession {
         let ticket = loopback.map(|guard| guard.track_udp(&socket));
         let mut session = Self::new(
             socket,
-            Arc::clone(&cx.env.resolver),
+            cx.env.session_resolver().clone(),
             cx.initiator,
             version,
             cx.env.ipv6,

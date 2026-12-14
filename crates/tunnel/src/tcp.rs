@@ -56,12 +56,13 @@ pub(crate) async fn handle(inner: Arc<Inner>, meta: FlowMeta, stream: BoxStream)
         return;
     };
     let Some(Some(SetUp {
+        runtime,
         flow,
         stream,
         head,
         remote,
         decision,
-    })) = set_up(&inner, &runtime, meta, stream, accepted)
+    })) = set_up(&inner, runtime, meta, stream, accepted)
         .with_cancellation_token(&closing)
         .await
     else {
@@ -78,6 +79,7 @@ pub(crate) async fn handle(inner: Arc<Inner>, meta: FlowMeta, stream: BoxStream)
     };
     let tracked = registration.tracked();
     let tap = smart::tap(&runtime, &flow, &decision, &head);
+    drop(runtime);
     let local: BoxStream = if head.is_empty() {
         stream
     } else {
@@ -112,6 +114,7 @@ fn end_of(outcome: &RelayOutcome) -> ConnEnd {
 }
 
 struct SetUp {
+    runtime: Arc<Runtime>,
     flow: FlowState,
     stream: BoxStream,
     head: Bytes,
@@ -121,7 +124,7 @@ struct SetUp {
 
 async fn set_up(
     inner: &Arc<Inner>,
-    runtime: &Arc<Runtime>,
+    runtime: Arc<Runtime>,
     meta: FlowMeta,
     mut stream: BoxStream,
     accepted: Instant,
@@ -162,23 +165,26 @@ async fn set_up(
         return None;
     }
 
-    let mut head = match inner.interceptor.load_full() {
-        Some(slot) => match slot.0.offer(&flow.intercept(), stream, head).await {
+    let (mut stream, mut head) = if let Some(slot) = inner.interceptor.load_full() {
+        let offer = slot.0.offer(&flow.intercept(), stream, head).await;
+        drop(slot);
+        match offer {
             Offer::Taken => return None,
-            Offer::Declined {
-                stream: declined,
-                head,
-            } => {
-                stream = declined;
-                head
+            Offer::Serve(session) => {
+                drop(runtime);
+                drop(flow);
+                session.await;
+                return None;
             }
-        },
-        None => Bytes::from(head),
+            Offer::Declined { stream, head } => (stream, head),
+        }
+    } else {
+        (stream, Bytes::from(head))
     };
 
     let dialed = dial_reading_first_bytes(
         inner,
-        runtime,
+        &runtime,
         &mut flow,
         &mut stream,
         &mut head,
@@ -199,6 +205,7 @@ async fn set_up(
         Err(_) => return None,
     };
     Some(SetUp {
+        runtime,
         flow,
         stream,
         head,
@@ -824,7 +831,7 @@ mod tests {
 
         let setting_up = size_of_val(&set_up(
             &inner,
-            &runtime,
+            runtime.clone(),
             for_set_up,
             stream(),
             Instant::now(),
