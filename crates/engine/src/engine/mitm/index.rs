@@ -149,8 +149,7 @@ impl Index {
 }
 
 /// Where one remote file stands for `mitm.moduleStatus`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResourceState {
     Ok,
     Fetching,

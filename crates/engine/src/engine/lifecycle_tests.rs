@@ -2163,7 +2163,11 @@ async fn setup_cancelled_before_handover_preserves_old_services_options_and_even
         async fn wait_fifo(&self, engine: &Engine) {
             {
                 let mut seq = engine.intent.lock().await;
-                engine.publish_change(&mut seq, Origin::Host, Change::General(Default::default()));
+                let fence = Change::Selected {
+                    group: String::new(),
+                    proxy: String::new(),
+                };
+                engine.publish_change(&mut seq, Origin::Host, fence);
             }
             timeout(PATIENCE, self.drained.notified())
                 .await
@@ -2182,7 +2186,7 @@ async fn setup_cancelled_before_handover_preserves_old_services_options_and_even
                     Change::Applied => {
                         self.applied.fetch_add(1, Ordering::SeqCst);
                     }
-                    Change::General(change) if change.is_empty() => self.drained.notify_one(),
+                    Change::Selected { group, .. } if group.is_empty() => self.drained.notify_one(),
                     _ => {}
                 }
             }

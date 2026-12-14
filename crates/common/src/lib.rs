@@ -91,9 +91,9 @@ pub use conn::{ConnEnd, ConnFailure, ConnMeta, ConnRecord, EndReason, FailureKin
 pub use error::{CoreError, Joined, io_error, is_refused, no_retry, shared};
 #[cfg(feature = "io")]
 pub use event::{
-    Change, CoreEvent, DelayResult, DnsRecord, EventSink, Fetch, GeneralChange, Initiator,
-    LogRecord, NullSink, Origin, Refresh, ResourceKind, ResourcePhase, ResourceUpdate, RouteStamp,
-    RouteView, SUPERSEDED, ScriptNotification, StateChange, TrafficDelta,
+    Change, CoreEvent, DelayResult, DnsRecord, EventSink, Fetch, GeneralView, Initiator, LogRecord,
+    NullSink, Origin, Refresh, ResourceKind, ResourcePhase, ResourceUpdate, RouteStamp, RouteView,
+    SUPERSEDED, ScriptNotification, StateChange, TrafficDelta, TunView,
 };
 #[cfg(feature = "io")]
 pub use flow::{

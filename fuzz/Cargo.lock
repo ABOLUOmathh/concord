@@ -737,7 +737,6 @@ dependencies = [
  "futures-util",
  "hyper",
  "pin-project-lite",
- "serde",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",

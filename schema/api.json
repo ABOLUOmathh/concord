@@ -807,17 +807,6 @@
       }
     },
     {
-      "name": "route.check",
-      "kind": "unary",
-      "exec": "concurrent",
-      "params": {
-        "$ref": "#/$defs/RouteCheckParams"
-      },
-      "result": {
-        "$ref": "#/$defs/RouteCheckResult"
-      }
-    },
-    {
       "name": "probe.outboundIp",
       "kind": "unary",
       "exec": "concurrent",
@@ -2292,15 +2281,23 @@
           "maximum": 65535
         },
         "findProcessMode": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FindProcessMode"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "mode": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TunnelMode"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "logLevel": {
@@ -2426,6 +2423,22 @@
         "enable"
       ]
     },
+    "FindProcessMode": {
+      "type": "string",
+      "enum": [
+        "always",
+        "strict",
+        "off"
+      ]
+    },
+    "TunnelMode": {
+      "type": "string",
+      "enum": [
+        "rule",
+        "global",
+        "direct"
+      ]
+    },
     "LogLevel": {
       "type": "string",
       "enum": [
@@ -2520,7 +2533,7 @@
           }
         },
         "mode": {
-          "type": "string"
+          "$ref": "#/$defs/TunnelMode"
         },
         "logLevel": {
           "$ref": "#/$defs/LogLevel"
@@ -2535,7 +2548,7 @@
           "type": "boolean"
         },
         "findProcessMode": {
-          "type": "string"
+          "$ref": "#/$defs/FindProcessMode"
         },
         "interfaceName": {
           "type": "string"
@@ -5191,7 +5204,7 @@
           "description": "An empty `proxy` clears the pick."
         },
         {
-          "$ref": "#/$defs/GeneralChange",
+          "$ref": "#/$defs/GeneralState",
           "type": "object",
           "properties": {
             "type": {
@@ -5201,7 +5214,8 @@
           },
           "required": [
             "type"
-          ]
+          ],
+          "description": "The settings in force once the change took effect, numbered as the change is."
         },
         {
           "type": "object",
@@ -5217,119 +5231,6 @@
           "description": "A config apply replaced the picks with the ones it was given."
         }
       ]
-    },
-    "GeneralChange": {
-      "type": "object",
-      "properties": {
-        "mode": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "logLevel": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LogLevel"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "allowLan": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "ipv6": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "mixedPort": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint16",
-          "minimum": 0,
-          "maximum": 65535
-        },
-        "tcpConcurrent": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "findProcessMode": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "unifiedDelay": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "authentication": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "type": "string"
-          },
-          "description": "User names only."
-        },
-        "geoAutoUpdate": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "geoUpdateInterval": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
-        "geoxUrl": {
-          "type": [
-            "object",
-            "null"
-          ],
-          "additionalProperties": {
-            "type": "string"
-          },
-          "description": "Keyed `mmdb`, `asn` and `geosite`."
-        },
-        "tunEnable": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "tunDevice": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "tunAutoRoute": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        }
-      },
-      "description": "The fields of a general patch that changed, with their new values."
     },
     "EngineStateParams": {
       "type": "object",
@@ -5789,68 +5690,6 @@
       ],
       "description": "How a ping reached its peer."
     },
-    "RouteCheckParams": {
-      "type": "object",
-      "properties": {
-        "routes": {
-          "type": "array",
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/RouteHit"
-            }
-          }
-        }
-      },
-      "required": [
-        "routes"
-      ]
-    },
-    "RouteHit": {
-      "type": "object",
-      "properties": {
-        "host": {
-          "type": "string"
-        },
-        "proxy": {
-          "type": "string"
-        },
-        "exit": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "host",
-        "exit"
-      ]
-    },
-    "RouteCheckResult": {
-      "type": "object",
-      "properties": {
-        "epoch": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "version": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "held": {
-          "type": "array",
-          "items": {
-            "type": "boolean"
-          }
-        }
-      },
-      "required": [
-        "epoch",
-        "version",
-        "held"
-      ],
-      "description": "`held[i]` says route `i` still leaves where it did; `epoch` and `version`\nare the stamp the answers were checked against."
-    },
     "OutboundIpParams": {
       "type": "object",
       "properties": {
@@ -5912,18 +5751,6 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
-        },
-        "hits": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RouteHit"
-          }
-        },
-        "nodeHits": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RouteHit"
-          }
         }
       },
       "required": [
@@ -5932,8 +5759,7 @@
         "delay",
         "chains",
         "epoch",
-        "version",
-        "hits"
+        "version"
       ]
     },
     "ServicesParams": {
@@ -6016,12 +5842,6 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
-        },
-        "hits": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RouteHit"
-          }
         }
       },
       "required": [

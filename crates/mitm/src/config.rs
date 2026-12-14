@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 pub use concord_config::mitm::MitmSection as RawConfig;
 use concord_config::mitm::text::quote;
-use concord_config::mitm::{
-    HostEntryDef, IssueKind, Items, LineError, MitmDef, MitmLine, Read, ScriptDef,
+use concord_config::mitm::{HostEntryDef, Items, LineError, MitmDef, MitmLine, Read, ScriptDef};
+use concord_proto::types::MitmIssueKind;
+pub use concord_proto::types::{
+    MitmIssue as Issue, MitmLineEntry as LineEntry, MitmValidateResult as Validation,
 };
-use serde::Serialize;
 
 use crate::hostlist::{HostList, hosts_view};
 use crate::limits::{Limits, script_slot_bytes};
@@ -18,13 +19,6 @@ use crate::rules::{
 use crate::script::{CheckedScript, NewPrograms, ScriptHost};
 use crate::sources::SourceList;
 use crate::view::{LineView, SourcesView};
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Issue {
-    pub index: usize,
-    pub kind: IssueKind,
-    pub message: String,
-}
 
 pub struct ParseEnv {
     pub resources: ResourceDir,
@@ -438,7 +432,10 @@ impl PreparedCandidate {
         env: &ParseEnv,
         prepared: &PreparedResources,
     ) -> Self {
-        let mut validation = Validation::default();
+        let mut validation = Validation {
+            issues: BTreeMap::new(),
+            views: BTreeMap::new(),
+        };
         let limits = match resolved {
             Ok(limits) => limits,
             Err(err) => {
@@ -448,7 +445,7 @@ impl PreparedCandidate {
                     .or_default()
                     .push(Issue {
                         index: 0,
-                        kind: IssueKind::Syntax,
+                        kind: MitmIssueKind::Syntax,
                         message: err.to_string(),
                     });
                 Limits::defaults()
@@ -468,6 +465,7 @@ impl PreparedCandidate {
             prepared,
             &mut newly_compiled,
             &mut |key, index, text, origin, read| {
+                let wire_index = u32::try_from(index).unwrap_or(u32::MAX);
                 if let Some(err) = read.error {
                     let quoted = quote(text);
                     errors.push(LineIssue {
@@ -489,8 +487,8 @@ impl PreparedCandidate {
                         .entry(key.to_string())
                         .or_default()
                         .push(Issue {
-                            index,
-                            kind: err.kind,
+                            index: wire_index,
+                            kind: crate::view::issue_kind(err.kind),
                             message: err.message,
                         });
                 }
@@ -499,7 +497,10 @@ impl PreparedCandidate {
                         .views
                         .entry(key.to_string())
                         .or_default()
-                        .push(LineEntry { index, view });
+                        .push(LineEntry {
+                            index: wire_index,
+                            view,
+                        });
                 }
             },
         ));
@@ -524,20 +525,6 @@ impl PreparedCandidate {
             validation,
         }
     }
-}
-
-/// By list, the lines that cannot be read, and how each line in force reads; a line some of
-/// whose items apply is in both.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct Validation {
-    pub issues: BTreeMap<String, Vec<Issue>>,
-    pub views: BTreeMap<String, Vec<LineEntry>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct LineEntry {
-    pub index: usize,
-    pub view: LineView,
 }
 
 #[cfg(test)]
@@ -589,7 +576,7 @@ mod tests {
         let issues = check(&raw, &env).issues;
         let want = vec![Issue {
             index: 1,
-            kind: IssueKind::Invalid,
+            kind: MitmIssueKind::Invalid,
             message: "\"bad host\": unsupported character U+0020".to_string(),
         }];
         assert_eq!(issues, BTreeMap::from([("hostname".to_string(), want)]));

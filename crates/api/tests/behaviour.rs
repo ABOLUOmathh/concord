@@ -1289,7 +1289,7 @@ async fn a_patch_that_moves_the_mode_moves_the_route_stamp() {
 
     rig.control
         .config_patch(ConfigPatchParams {
-            mode: Some("global".into()),
+            mode: Some(TunnelMode::Global),
             ..ConfigPatchParams::default()
         })
         .await
@@ -2919,6 +2919,92 @@ async fn mitm_validate_answers_each_line_with_its_view_or_its_issue() {
         view("script", 0),
         Some(MitmLineView::Script(MitmScript { kind: MitmScriptKind::Cron, ref name, .. })) if name == "daily"
     ));
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mitm_validation_serializes_partial_lines_and_effective_script_limits() {
+    let rig = Rig::new().await;
+    let dir = rig.home.join("mitm/resources");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.js"), "$done({})").unwrap();
+    let config = json!({
+        "hostname": ["# note", "", "a.test, bad host"],
+        "script": [
+            "a = type=http-request,pattern=^a,script-path=a.js,max-size=-1,timeout=90",
+            "b = type=generic,script-path=a.js,timeout=7200",
+        ],
+        "limits": {"script-memory": 1, "script-concurrency": 2}
+    });
+    let read = rig
+        .control
+        .mitm_validate(MitmValidateParams { config })
+        .await
+        .unwrap();
+    let value = json!(read);
+    assert_eq!(value["issues"]["limits"][0]["index"], 0);
+    assert_eq!(value["issues"]["limits"][0]["kind"], "syntax");
+    assert_eq!(value["issues"]["hostname"][0]["index"], 2);
+    assert_eq!(
+        value["views"]["hostname"],
+        json!([{"index":2, "view":{
+            "type":"hosts", "entries":[{"host":"a.test","exclude":false},
+                {"host":"bad host","exclude":false,"reason":"unsupported character U+0020"}]
+        }}])
+    );
+    assert_eq!(
+        value["views"]["script"],
+        json!([
+            {"index":0, "view":{"type":"script","name":"a","kind":"httpRequest","path":"a.js",
+                "pattern":"^a","requiresBody":false,"binaryBody":false,"timeoutMs":60000}},
+            {"index":1, "view":{"type":"script","name":"b","kind":"generic","path":"a.js",
+                "requiresBody":false,"binaryBody":false,"timeoutMs":3600000}}
+        ])
+    );
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_that_started_returns_its_logs_even_on_failure() {
+    let rig = Rig::new().await;
+    let dir = rig.home.join("mitm/resources");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.js"),
+        "console.log('one');console.log('two');$done({ok:true})",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b.js"),
+        "console.log('oops');throw new Error('broken')",
+    )
+    .unwrap();
+    rig.write_config(
+        "mitm:
+  enable: true
+  script:
+    - A = type=generic,script-path=a.js
+    - B = type=generic,script-path=b.js
+rules:
+  - MATCH,DIRECT
+",
+    );
+    rig.apply().await.unwrap();
+    let run = |name: &str| {
+        rig.control
+            .mitm_run_script(MitmScriptParams { name: name.into() })
+    };
+    let ok = run("A").await.unwrap();
+    assert_eq!(
+        json!(ok),
+        json!({"result":{"logs":["one","two"],"result":r#"{"ok":true}"#}})
+    );
+    let failed = run("B").await.unwrap();
+    assert_eq!(
+        json!(failed),
+        json!({"result":{"logs":["oops"],"error":"Error: broken"}})
+    );
+    assert_eq!(run("missing").await.unwrap_err().data, ErrorData::Internal);
     rig.finish().await;
 }
 

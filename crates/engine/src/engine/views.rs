@@ -1,16 +1,16 @@
 use std::sync::Arc;
 
 use concord_common::PacketBuf;
+use concord_common::RouteView;
 use concord_common::stream_buffer::StreamBuffer;
 use concord_common::sync::lock;
-use concord_common::{RouteStamp, RouteView};
 use concord_tun::Congestion;
 
 use super::{Applied, Engine};
 use crate::apply;
 use crate::faults::ServiceFault;
 use crate::lan;
-use crate::probe::{OutboundIpResult, RouteHit, ServiceItem};
+use crate::probe::{OutboundIpResult, ServiceItem};
 use crate::views::{
     Capabilities, Features, GeneralView, MemoryDetail, MemoryStats, RuleView, TunView, WarningView,
 };
@@ -108,10 +108,23 @@ impl Engine {
     }
 
     pub(super) fn general_view(&self, applied: &Applied, seq: u64) -> GeneralView {
+        GeneralView {
+            seq,
+            selections: self
+                .outbounds()
+                .map(|outbounds| outbounds.selections())
+                .unwrap_or_default(),
+            ..self.settings(applied)
+        }
+    }
+
+    /// The settings alone, for telling whether a patch moved one: no `seq` and no picks, which
+    /// change without it.
+    pub(super) fn settings(&self, applied: &Applied) -> GeneralView {
         let general = &applied.general;
         let urls = self.shared.geo.urls.load();
         GeneralView {
-            seq,
+            seq: 0,
             port: general.port,
             socks_port: general.socks_port,
             redir_port: general.redir_port,
@@ -154,10 +167,7 @@ impl Engine {
                 dns_hijack: applied.tun.dns_hijack.clone(),
                 mtu: applied.tun.mtu,
             },
-            selections: self
-                .outbounds()
-                .map(|outbounds| outbounds.selections())
-                .unwrap_or_default(),
+            selections: Vec::new(),
             fell_back: applied.fell_back,
         }
     }
@@ -222,10 +232,6 @@ impl Engine {
 
     pub fn tun_fault(&self) -> Option<ServiceFault> {
         self.faults.tun()
-    }
-
-    pub async fn check_routes(&self, routes: Vec<Vec<RouteHit>>) -> (RouteStamp, Vec<bool>) {
-        self.prober.check_routes(&routes).await
     }
 
     pub async fn probe_outbound_ip(

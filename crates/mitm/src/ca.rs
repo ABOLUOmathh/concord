@@ -20,7 +20,6 @@ use rustls::crypto::aws_lc_rs;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 use tokio::sync::watch;
@@ -64,14 +63,12 @@ fn read_error(err: io::Error) -> CaError {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct CertificateInfo {
     pub pem: String,
     pub fingerprint: String,
     pub subject: String,
-    #[serde(rename = "not-before", with = "time::serde::rfc3339")]
     pub not_before: OffsetDateTime,
-    #[serde(rename = "not-after", with = "time::serde::rfc3339")]
     pub not_after: OffsetDateTime,
 }
 

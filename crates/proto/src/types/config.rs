@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use super::{EngineStatus, Issue, Json, LogLevel, Output, ProfileRef, Warning};
+use super::{
+    EngineStatus, FindProcessMode, Issue, Json, LogLevel, Output, ProfileRef, TunnelMode, Warning,
+};
 
 dto! {
     pub struct ClientInfo {
@@ -208,9 +210,9 @@ dto! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub mixed_port: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub find_process_mode: Option<String>,
+        pub find_process_mode: Option<FindProcessMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub mode: Option<String>,
+        pub mode: Option<TunnelMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub log_level: Option<LogLevel>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

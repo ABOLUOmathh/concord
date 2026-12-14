@@ -11,9 +11,7 @@ use std::time::Duration;
 
 use concord_common::sync::lock;
 use concord_common::{CoreEvent, CoreOptions, EventSink, ResourcePhase, ResourceUpdate};
-use concord_engine::{
-    Engine, EngineConfig, Failure, ProxyView, RouteHit, SetupRequest, UpdateRequest,
-};
+use concord_engine::{Engine, EngineConfig, Failure, ProxyView, SetupRequest, UpdateRequest};
 use concord_platform::{NativePlatform, Platform};
 use concord_test_support::{eventually, notified_until, port_to_bind_later, tcp_echo, udp_echo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1335,7 +1333,7 @@ async fn delay_tests_read_the_node_and_name_what_failed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_probe_reports_where_it_left_and_the_route_can_be_rechecked() {
+async fn a_probe_through_a_group_names_the_node_it_left_by() {
     let (server, _) = http_server(HashMap::from([("/ip", "203.0.113.7".to_string())])).await;
     let (upstream, _) = upstream_socks().await;
     let rig = Rig::new();
@@ -1353,15 +1351,6 @@ async fn a_probe_reports_where_it_left_and_the_route_can_be_rechecked() {
         .await;
     assert_eq!(answer.body, "203.0.113.7", "{answer:?}");
     assert_eq!(answer.chains, ["up", "G"], "{answer:?}");
-    let [hit] = <[RouteHit; 1]>::try_from(answer.hits).unwrap();
-    assert!(hit.exit.starts_with("\"up\" Socks5 "), "{}", hit.exit);
-
-    let (_, held) = rig.engine.check_routes(vec![vec![hit.clone()]]).await;
-    assert_eq!(held, [true]);
-
-    rig.engine.select("G", "DIRECT").await.unwrap();
-    let (_, held) = rig.engine.check_routes(vec![vec![hit]]).await;
-    assert_eq!(held, [false], "the selection moved the exit");
     rig.engine.shutdown().await;
 }
 

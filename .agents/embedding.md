@@ -103,8 +103,8 @@ cross-origin request, which a profile cannot ask for. The profile's `external-co
 `external-controller-cors` are ignored while a host drives the core (`host_owned_key`, at `info`).
 
 A dashboard may change what the host keeps: a group's pick (`PUT /proxies/:name`, `DELETE` to clear a fixed pick)
-and the general settings `PATCH /configs` reaches (`mode`, `log-level`, `ipv6`, `allow-lan`, `mixed-port`,
-`tcp-concurrent`, `find-process-mode`). It may not replace the profile (`PUT /configs` answers 405) or touch `tun`.
+and the general settings `PATCH /configs` reaches (`mode`, `log-level`, `ipv6`, `allow-lan`, `bind-address`,
+`lan-allowed-ips`, `lan-disallowed-ips`, `mixed-port`, `tcp-concurrent`, `find-process-mode`). It may not replace the profile (`PUT /configs` answers 405) or touch `tun`.
 Every such change, from either side, is numbered by one counter in the engine in the order it took effect. A host
 that lets a dashboard in keeps its own copy in step:
 
@@ -113,9 +113,10 @@ that lets a dashboard in keeps its own copy in step:
    When `fellBack` is `true`, the built-in empty fallback is in force after a rejected apply: still advance the seen
    `seq` to drop stale events, but do not adopt the fallback's general settings or selections over the host's own.
 2. Apply every later `stateChanged` in order, whatever its `origin`: a `selected` sets or clears one pick, a
-   `general` sets the fields it carries, an `applied` means a `config.apply` replaced the picks with its `selection`.
-   Changes the host made itself come back too, with `origin: host`. A fallback group that drops a pick because
-   its node died sends `selected` with an empty `proxy` and `origin: core`, once, as mihomo forgets such a pick.
+   `general` carries every general setting as it stands after the change, in the shape `config.general` answers
+   and under step 1's `fellBack` rule, an `applied` means a `config.apply` replaced the picks with its `selection`.
+   Changes the host made itself come back too, with `origin: host`. A fallback group that drops a pick because its
+   node died sends `selected` with an empty `proxy` and `origin: core`, once, as mihomo forgets such a pick.
 3. On `Resync`, start again from step 1.
 4. Build the next `config.apply` (`selection`) and `config.patch` from that copy; otherwise they undo the dashboard.
 

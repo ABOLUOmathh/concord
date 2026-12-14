@@ -501,7 +501,7 @@ async fn a_patch_changes_what_concord_changes_live_and_refuses_the_rest_whole() 
     let (origin, change) = next_change(&mut events).await;
     assert_eq!(origin, ChangeOrigin::Controller);
     assert!(
-        matches!(change, StateChangeKind::General(GeneralChange { mode: Some(ref mode), .. }) if mode == "global")
+        matches!(change, StateChangeKind::General(ref general) if general.mode == TunnelMode::Global)
     );
     assert_eq!(
         rig.call("GET", "/configs", None).await.json()["mode"],
@@ -1975,35 +1975,7 @@ async fn embedded_controller_allows_patch_rules_disable() {
     assert_eq!(rules["rules"][0]["extra"]["disabled"], true);
     assert_eq!(rules["rules"][1]["extra"]["hitCount"], 1);
 
-    // Non-PATCH methods on /rules/disable return 405; route.check respects disabled rules
-    // without incrementing hit/miss counters.
     assert_eq!(rig.call("GET", "/rules/disable", None).await.status, 405);
-    let direct_hit = concord_engine::RouteHit {
-        host: format!("127.0.0.1:{target_port}"),
-        proxy: String::new(),
-        exit: "\"DIRECT\" Direct ".to_string(),
-    };
-    let (_, held) = rig
-        .control
-        .engine()
-        .check_routes(vec![vec![direct_hit.clone()]])
-        .await;
-    assert_eq!(held, [true]);
-    assert_eq!(
-        rig.call("PATCH", "/rules/disable", Some(json!({ "0": false })))
-            .await
-            .status,
-        204
-    );
-    let (_, held) = rig
-        .control
-        .engine()
-        .check_routes(vec![vec![direct_hit]])
-        .await;
-    assert_eq!(held, [false]);
-    let after_check = rig.call("GET", "/rules", None).await.json();
-    assert_eq!(after_check["rules"][0]["extra"]["hitCount"], 0);
-    assert_eq!(after_check["rules"][1]["extra"]["hitCount"], 1);
 
     rig.control.shutdown().await;
 }
