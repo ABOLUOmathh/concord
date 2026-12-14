@@ -242,7 +242,7 @@ impl Cache {
 type Outcome = (Result<Arc<Message>, Arc<io::Error>>, Option<u64>);
 type Flight = watch::Receiver<Option<Outcome>>;
 /// A question, whether a node asks it, and the nodes it is asked through.
-type FlightKey = (String, bool, Arc<[Arc<str>]>);
+type FlightKey = (String, bool, Arc<[concord_common::dial::DnsHop]>);
 
 enum Retry {
     Once,
@@ -343,7 +343,8 @@ impl Group {
         }
     }
 
-    async fn run_query(&self, req: &Message, query: &Query, cx: Cx) -> io::Result<Batch> {
+    pub(crate) async fn run_query(&self, asked: &Asked<'_>, cx: Cx) -> io::Result<Batch> {
+        let (req, query) = (asked.message(), asked.query());
         let ip = msg::is_ip_request(query);
         let domain = msg::query_domain(query);
         let domain = (!domain.is_empty()).then_some(domain.as_str());
@@ -374,9 +375,9 @@ impl Group {
     ) {
         let group = Arc::clone(self);
         dialer::spawn(&self.parts.tasks, async move {
-            let (request, query) = (&*asked.0, asked.query());
+            let query = asked.query();
             let trace = Trace::new(query, initiator);
-            let result = group.run_query(request, query, Cx::new(initiator)).await;
+            let result = group.run_query(&asked, Cx::new(initiator)).await;
             let cached = result
                 .as_ref()
                 .ok()

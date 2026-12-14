@@ -336,6 +336,7 @@ pub(crate) struct Shared {
     pub fetcher: Arc<TunnelFetcher>,
     /// Those of the config in force; the next config starts its rule sets from them.
     pub rule_providers: ArcSwapOption<RuleProviders>,
+    pub dns_endpoint: Arc<ArcSwapOption<std::net::SocketAddr>>,
     pub fake_ip_store: Arc<FakeIpStore>,
     pub android: bool,
     pub proxy_tasks: Arc<crate::proxy_tasks::ProxyTasks>,
@@ -621,7 +622,9 @@ async fn build_dns(
             own_dialer: own.clone(),
         };
         let old = shareable.map(|dns| &**dns);
-        match Resolver::replacing(&profile.dns, &profile.hosts, deps, old) {
+        let endpoint = shared.dns_endpoint.clone();
+        let bound = Arc::new(move || endpoint.load().as_deref().copied());
+        match Resolver::replacing(&profile.dns, &profile.hosts, deps, old, Some(bound)) {
             Ok(resolver) => break resolver,
             Err(err) => match GeoProblem::in_dns(&err) {
                 Some(problem) if fetched.insert(problem) => {

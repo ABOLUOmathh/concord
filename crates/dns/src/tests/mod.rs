@@ -862,8 +862,8 @@ fn a_replacing_resolver_shares_a_pool_only_where_it_allocates_alike() {
     let replace = |cfg: &concord_config::dns::DnsConfig, stored: bool| {
         let mut deps = deps(&sink);
         deps.store_fake_ip = stored;
-        let new =
-            crate::Resolver::replacing(cfg, &HostsConfig::default(), deps, Some(&old)).unwrap();
+        let new = crate::Resolver::replacing(cfg, &HostsConfig::default(), deps, Some(&old), None)
+            .unwrap();
         let cold = new.patch_from(&old).len();
         (new, cold)
     };

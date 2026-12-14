@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Waker};
 
-use concord_common::{IpVersion, SockOpts, Tasks};
+use concord_common::{SockOpts, Tasks};
 use concord_proxy::stack::DirectRx;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -420,7 +420,6 @@ fn stub_launch(tasks: &Tasks) -> (Attempt, Arc<Launch>, std::sync::mpsc::Sender<
         attempt: attempt.clone(),
         exit: Arc::new(Mutex::new(Some(exit))),
         platform: test_platform(),
-        version: IpVersion::Dual,
     };
     let (launch, _bridge) = Launch::spawn_with(start, &node_tasks, |_| {
         Ok(ManagedNode::Stub {
@@ -508,7 +507,6 @@ fn stub_tunnel(tasks: &Tasks, stop: &CancellationToken) -> Arc<Tunnel> {
         attempt,
         exit: Arc::new(Mutex::new(Some(exit))),
         platform: test_platform(),
-        version: IpVersion::Dual,
     };
     let (bridge, _desired) = Bridge::new(start, &node_tasks);
     let node = NodeSlot::new_for_test(ManagedNode::Stub {
@@ -2092,7 +2090,6 @@ async fn dns_verdict_needs_login_rev_drift_and_drain_barrier_v5_8() {
             attempt: attempt.clone(),
             exit: Arc::new(Mutex::new(Some(exit))),
             platform: test_platform(),
-            version: IpVersion::Dual,
         };
         let (bridge, _) = Bridge::new(start, node_tasks);
         let handler: crate::launch::StubDnsHandler = Arc::new(move |id, query, bridge| {
@@ -2563,7 +2560,6 @@ async fn stop_drained_and_next_admit_wait_for_via_pump_and_driver_after_go_stopp
         attempt: attempt_b.clone(),
         exit: Arc::new(Mutex::new(Some(exit_b))),
         platform: test_platform(),
-        version: IpVersion::Dual,
     };
     let mock_state = Arc::new(crate::launch::tests::MockState::default());
     let (launch_b, bridge_b) = Launch::spawn_with_grace(
@@ -2703,7 +2699,6 @@ async fn bridge_fail_before_ready_blocks_confirm_and_preserves_handover_sealed_v
             attempt: b_attempt.clone(),
             exit: Arc::new(Mutex::new(Some(exit_b))),
             platform: test_platform(),
-            version: IpVersion::Dual,
         },
         &node_tasks_b,
     );

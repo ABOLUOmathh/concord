@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use concord_common::dial::{MUX_DIALS, POOL_DIALS, THROUGH};
+use concord_common::dial::{DnsHop, MUX_DIALS, POOL_DIALS, THROUGH};
 use concord_common::query_trail::{note_query, traced};
 use concord_common::sync::lock;
 use concord_common::{Address, BoxStream, Tasks};
@@ -221,7 +221,7 @@ async fn h2mux_releases_cancelled_waiter_after_dial() {
 
 async fn in_chain<F: Future>(name: &str, task: F) -> F::Output {
     let chain = vec![Arc::<str>::from(name)];
-    let task = THROUGH.scope(chain.clone().into(), task);
+    let task = THROUGH.scope(Arc::from([DnsHop::Outbound(Arc::from(name))]), task);
     let task = MUX_DIALS.scope(chain.clone(), task);
     POOL_DIALS.scope(chain, task).await
 }
@@ -236,7 +236,8 @@ async fn a_shared_dial_keeps_its_creators_chain_and_query_trail() {
                 let expected: Vec<Arc<str>> = creator.into_iter().map(Arc::from).collect();
                 POOL_DIALS.with(|v| assert_eq!(v, &expected));
                 MUX_DIALS.with(|v| assert_eq!(v, &expected));
-                THROUGH.with(|v| assert_eq!(&**v, expected));
+                let hops: Vec<_> = expected.into_iter().map(DnsHop::Outbound).collect();
+                THROUGH.with(|v| assert_eq!(&**v, hops));
                 Err(io::ErrorKind::ConnectionRefused.into())
             })
         });

@@ -2934,7 +2934,6 @@ mod tests {
             attempt: attempt.clone(),
             exit: Arc::new(Mutex::new(Some(exit))),
             platform: test_platform(),
-            version: concord_common::IpVersion::Dual,
         };
         let node = TestNode {
             drop_entered: Some(drop_entered.clone()),

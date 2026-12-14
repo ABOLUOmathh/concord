@@ -1,12 +1,19 @@
 use std::sync::Arc;
 
+/// One step in the resolution path inherited by nested dials.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum DnsHop {
+    Outbound(Arc<str>),
+    Listener(Arc<str>),
+}
+
 tokio::task_local! {
     /// A pooled dial starts a fresh `DialCx`, so loops across pools need the enclosing nodes.
     pub static POOL_DIALS: Vec<Arc<str>>;
     /// Nodes whose mux sessions the current dial is establishing.
     pub static MUX_DIALS: Vec<Arc<str>>;
-    /// Outbounds a DNS query passes through, across the node's own lookups.
-    pub static THROUGH: Arc<[Arc<str>]>;
+    /// The DNS path across a node’s own lookups.
+    pub static THROUGH: Arc<[DnsHop]>;
 }
 
 /// Capture before publishing a shared dial. Any waiter can poll it, including the first poll.

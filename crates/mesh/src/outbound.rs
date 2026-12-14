@@ -679,7 +679,6 @@ mod tests {
             attempt: attempt.clone(),
             exit: Arc::new(Mutex::new(Some(exit))),
             platform: test_platform(),
-            version: IpVersion::Dual,
         };
         let (bridge, _) = Bridge::new(start, node_tasks);
         if let Some(resolver) = resolver {
@@ -1810,7 +1809,6 @@ mod tests {
             attempt: attempt.clone(),
             exit: Arc::new(Mutex::new(Some(exit))),
             platform: test_platform(),
-            version: IpVersion::Dual,
         };
         Bridge::new(start, node_tasks).0
     }
@@ -3075,7 +3073,6 @@ mod tests {
                 attempt: attempt.clone(),
                 exit: Arc::new(std::sync::Mutex::new(None)),
                 platform: test_platform(),
-                version: IpVersion::Dual,
             },
             &node_tasks,
         );
@@ -3362,7 +3359,6 @@ mod tests {
                 attempt: attempt.clone(),
                 exit: Arc::new(std::sync::Mutex::new(None)),
                 platform: test_platform(),
-                version: IpVersion::Dual,
             },
             &node_tasks,
         );

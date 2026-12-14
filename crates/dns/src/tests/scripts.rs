@@ -399,3 +399,40 @@ async fn scripted_answers_and_replies_are_bounded_at_4096_distinct_domains() {
     assert_eq!(answers, 4096);
     assert_eq!(replies, 4096);
 }
+
+#[tokio::test]
+async fn ordinary_script_selected_listener_still_receives_the_query() {
+    let listener = serve_udp(answer_with(Ipv4Addr::new(198, 18, 0, 4)), Duration::ZERO).await;
+    let main = serve_udp(answer_with(Ipv4Addr::new(192, 0, 2, 10)), Duration::ZERO).await;
+    let hooks = Arc::new(Answers {
+        runs: AtomicUsize::new(0),
+        answer: DnsScriptAnswer::Servers(vec![listener.addr]),
+        generation: AtomicU64::new(0),
+    });
+    let hosts = HostsConfig {
+        entries: vec![HostEntry {
+            domain: "picked.test".into(),
+            value: HostValue::Script("pick".into()),
+        }],
+    };
+    let mut deps = deps(&Arc::new(Sink::default()));
+    deps.scripts = hooks.clone();
+    let mut config = super::fake_ip_config(main.udp_url());
+    config.use_hosts = true;
+    let addr = listener.addr;
+    let resolver = Resolver::replacing(
+        &config,
+        &hosts,
+        deps,
+        None,
+        Some(Arc::new(move || Some(addr))),
+    )
+    .unwrap();
+    assert_eq!(
+        crate::msg::answer_ips(&ask_a(&resolver, "picked.test").await),
+        [ip("198.18.0.4")]
+    );
+    assert_eq!(hooks.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(listener.hits(), 1);
+    assert_eq!(main.hits(), 0);
+}

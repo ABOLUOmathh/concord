@@ -318,6 +318,7 @@ impl Engine {
             events,
             fetcher,
             rule_providers: ArcSwapOption::empty(),
+            dns_endpoint: Arc::default(),
             fake_ip_store: Arc::default(),
             android: config.android,
             proxy_tasks,

@@ -550,9 +550,11 @@ mod tests {
             async fn dial_via(
                 &self,
                 name: &str,
-                _: &DialCx<'_>,
+                cx: &DialCx<'_>,
                 dst: &Address,
             ) -> io::Result<BoxStream> {
+                assert_eq!(cx.barred(), Some("TAILSCALE"));
+                assert_eq!(cx.initiator, concord_common::Initiator::Proxy);
                 assert_eq!(name, "hop");
                 assert_eq!(dst.to_string(), "192.0.2.1:443");
                 Ok(Box::new(lock(&self.0).take().unwrap()))
@@ -561,9 +563,11 @@ mod tests {
             async fn associate_via(
                 &self,
                 name: &str,
-                _: &DialCx<'_>,
+                cx: &DialCx<'_>,
                 _: &Address,
             ) -> io::Result<Arc<dyn PacketSession>> {
+                assert_eq!(cx.barred(), Some("TAILSCALE"));
+                assert_eq!(cx.initiator, concord_common::Initiator::Proxy);
                 Err(concord_common::CoreError::UdpUnsupported(name.to_owned()).into())
             }
         }
