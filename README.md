@@ -62,7 +62,8 @@ phone's link-bound rates are left out. Figures, method and
 
 From [Releases](https://github.com/concord-net/concord/releases), download `SHA256SUMS` and the archive for your
 system and CPU (x86_64 or aarch64). Linux builds require glibc. The binaries are unsigned and macOS builds are
-not notarized.
+not notarized. A rebuild number in the release tag uses a dot in the archive name. For example, the Linux x86_64
+archive for `v0.1.0+1` is `concord-v0.1.0.1-x86_64-unknown-linux-gnu.tar.gz`.
 
 On Linux or macOS, run `shasum -a 256 <archive>` and compare the digest with the line for that filename in
 `SHA256SUMS`. On Windows, use `Get-FileHash <archive> -Algorithm SHA256` in PowerShell. Extract the archive only
