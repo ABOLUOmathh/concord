@@ -24,8 +24,9 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-          - os: macos-26-intel
+          - os: macos-latest
             target: x86_64-apple-darwin
+            host: aarch64-apple-darwin
           - os: macos-latest
             target: aarch64-apple-darwin
           - os: windows-latest
@@ -85,11 +86,13 @@ jobs:
           Get-Command ($tools + 'link.exe' + 'cl.exe' + 'cargo' + 'rustc' + 'go') | Select-Object -ExpandProperty Source
           cargo run --locked -p xtask -- dist --target "$env:TARGET" --out dist
 
-      - name: Build native release on Unix
+      - name: Build release on Unix
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          RUST_HOST: ${{ matrix.host || matrix.target }}
         run: |
-          rustc -vV | tr -d '\r' | grep -Fx "host: $TARGET"
+          rustc -vV | tr -d '\r' | grep -Fx "host: $RUST_HOST"
           cargo run --locked -p xtask -- dist --target "$TARGET" --out dist
 
       - name: Package
