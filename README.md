@@ -58,6 +58,16 @@ phone's link-bound rates are left out. Figures, method and
 | Windows | arm64, x86_64 | Executable `concord.exe` |
 | Android | arm64, armv7, x86_64 | Library `libconcord.so` |
 
+## Download And Verify
+
+From [Releases](https://github.com/concord-net/concord/releases), download `SHA256SUMS` and the archive for your
+system and CPU (x86_64 or aarch64). Linux builds require glibc. The binaries are unsigned and macOS builds are
+not notarized.
+
+On Linux or macOS, run `shasum -a 256 <archive>` and compare the digest with the line for that filename in
+`SHA256SUMS`. On Windows, use `Get-FileHash <archive> -Algorithm SHA256` in PowerShell. Extract the archive only
+if the digests match. Keep the Tailscale library beside the executable, which checks the library's hash.
+
 ## Build And Run
 
 ```sh
