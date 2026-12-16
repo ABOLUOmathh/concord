@@ -41,6 +41,27 @@ import (
 // supports a global HTTPClientDefault.
 var upnpHTTPClientKey = ctxkey.New[*http.Client]("portmapper.upnpHTTPClient", nil)
 
+// Concord: upnpGatewayKey is the gateway a UPnP request is made to.
+var upnpGatewayKey = ctxkey.New[netip.Addr]("portmapper.upnpGateway", netip.Addr{})
+
+// Concord: gatewayOnlyTransport refuses a request before it is dialed, resolved or given a
+// pooled connection unless its host is the gateway's IP address: the description a gateway
+// serves, and its redirects, choose the URLs of the requests that follow.
+type gatewayOnlyTransport struct {
+	next http.RoundTripper
+}
+
+func (t gatewayOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	gw := upnpGatewayKey.Value(req.Context())
+	if ip, err := netip.ParseAddr(req.URL.Hostname()); err != nil || !gw.IsValid() || ip.Unmap() != gw.Unmap() {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, fmt.Errorf("UPnP request to %q refused: the gateway is %v", req.URL.Host, gw)
+	}
+	return t.next.RoundTrip(req)
+}
+
 // delegatingRoundTripper implements http.RoundTripper by delegating to
 // the HTTP client stored in the request's context. This allows us to use
 // per-request HTTP client configuration with the upstream goupnp library.
@@ -111,6 +132,11 @@ func (u *upnpMapping) MappingDebug() string {
 		u.loc)
 }
 func (u *upnpMapping) Release(ctx context.Context) {
+	// Concord: closing the client waits for this request, so a gateway that never answers it
+	// would hold the node open. The budget is createMapping's.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ctx = upnpGatewayKey.WithValue(ctx, u.gw) // Concord
 	u.client.DeletePortMappingCtx(ctx, "", u.external.Port(), upnpProtocolUDP)
 }
 
@@ -331,11 +357,17 @@ func selectBestService(ctx context.Context, logf logger.Logf, root *goupnp.RootD
 	legacyClients, _ := goupnp.NewServiceClientsFromRootDevice(root, loc, urn_LegacyWANPPPConnection_1)
 	metricUPnPSelectLegacy.Add(int64(len(legacyClients)))
 	for _, client := range legacyClients {
+		if upnpGatewayKey.Value(ctx).IsValid() { // Concord: set only under DialOnlyGateway
+			setUPnPHTTPClient(ctx, client.SOAPClient)
+		}
 		clients = append(clients, &legacyWANPPPConnection1{client})
 	}
 	legacyClients, _ = goupnp.NewServiceClientsFromRootDevice(root, loc, urn_LegacyWANIPConnection_1)
 	metricUPnPSelectLegacy.Add(int64(len(legacyClients)))
 	for _, client := range legacyClients {
+		if upnpGatewayKey.Value(ctx).IsValid() { // Concord: set only under DialOnlyGateway
+			setUPnPHTTPClient(ctx, client.SOAPClient)
+		}
 		clients = append(clients, &legacyWANIPConnection1{client})
 	}
 
@@ -455,12 +487,14 @@ func (c *Client) upnpHTTPClientLocked() *http.Client {
 		if dial == nil {
 			dial = netns.NewDialer(c.logf, c.netMon).DialContext
 		}
-		c.uPnPHTTPClient = &http.Client{
-			Transport: &http.Transport{
-				DialContext:     dial,
-				IdleConnTimeout: 2 * time.Second, // LAN is cheap
-			},
+		var transport http.RoundTripper = &http.Transport{
+			DialContext:     dial,
+			IdleConnTimeout: 2 * time.Second, // LAN is cheap
 		}
+		if c.gatewayOnly { // Concord
+			transport = gatewayOnlyTransport{transport}
+		}
+		c.uPnPHTTPClient = &http.Client{Transport: transport}
 		if c.debug.LogHTTP {
 			c.uPnPHTTPClient = requestLogger(c.logf, c.uPnPHTTPClient)
 		}
@@ -502,6 +536,9 @@ func (c *Client) getUPnPPortMapping(
 	oldMapping, ok := c.mapping.(*upnpMapping)
 	metas := c.uPnPMetas
 	ctx = upnpHTTPClientKey.WithValue(ctx, c.upnpHTTPClientLocked())
+	if c.gatewayOnly { // Concord
+		ctx = upnpGatewayKey.WithValue(ctx, gw)
+	}
 	c.mu.Unlock()
 
 	// Wrapper for a uPnPDiscoResponse with an optional existing root

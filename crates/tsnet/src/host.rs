@@ -55,7 +55,7 @@ pub trait Host: Send + Sync + 'static {
 /// Where a connection the node asks for goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Through {
-    /// Control, DERP and WireGuard's UDP, which the node's dialer-proxy carries.
+    /// Control and DERP, which the node's dialer-proxy carries. Streams only.
     DialerProxy,
     /// An address in the tailnet (a split DNS resolver, a peer's `PeerAPI`), reached from the
     /// node's own addresses.

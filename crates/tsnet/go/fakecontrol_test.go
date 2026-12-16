@@ -34,6 +34,8 @@ type fakeControl struct {
 	key    key.MachinePrivate
 	server *httptest.Server
 	done   chan struct{}
+	// derp is the map every netmap carries; set before a node connects.
+	derp *tailcfg.DERPMap
 
 	mu      sync.Mutex
 	accepts []string
@@ -184,6 +186,7 @@ func (f *fakeControl) netmap(w http.ResponseWriter, r *http.Request, req *tailcf
 		}
 		text, err := json.Marshal(tailcfg.MapResponse{
 			Node:         self,
+			DERPMap:      f.derp,
 			Domain:       "fake.test",
 			UserProfiles: []tailcfg.UserProfile{{ID: 1, LoginName: fakeUser}},
 		})

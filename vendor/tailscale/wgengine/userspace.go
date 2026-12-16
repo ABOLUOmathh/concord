@@ -434,6 +434,7 @@ func NewUserspaceEngine(logf logger.Logf, conf Config) (_ Engine, reterr error) 
 		IdleFunc:       e.tundev.IdleDuration,
 		NetMon:         e.netMon,
 		SystemDialer:   conf.Dialer.SystemDial,
+		PortMapDialer:  conf.Dialer.PortMapDialer, // Concord: see tsdial.Dialer.PortMapDialer
 		PacketListener: conf.Dialer.SystemPacketListen,
 		HealthTracker:  e.health,
 		ExtraRootCAs:   conf.ExtraRootCAs,

@@ -124,6 +124,7 @@ type Client struct {
 	debug        DebugKnobs
 	testPxPPort  uint16 // if non-zero, pxpPort to use for tests
 	testUPnPPort uint16 // if non-zero, uPnPPort to use for tests
+	gatewayOnly  bool   // Concord: see DialOnlyGateway
 
 	mu syncs.Mutex // guards following, and all fields thereof
 
@@ -297,6 +298,13 @@ func NewClient(c Config) *Client {
 // If not called, interfaces.LikelyHomeRouterIP is used.
 func (c *Client) SetGatewayLookupFunc(f func() (gw, myIP netip.Addr, ok bool)) {
 	c.ipAndGateway = f
+}
+
+// DialOnlyGateway limits UPnP HTTP requests, redirects included, to the gateway's IP address,
+// for a host whose port mapper dials from the device while its other connections go through a
+// proxy. Concord: it must be called before the client is used.
+func (c *Client) DialOnlyGateway() {
+	c.gatewayOnly = true
 }
 
 // NoteNetworkDown should be called when the network has transitioned to a down state.

@@ -491,6 +491,9 @@ type Options struct {
 	// non-Tailscale infrastructure.
 	PacketListener netx.ListenPacketFunc
 
+	// Concord: PortMapDialer, when set, replaces SystemDialer for the port mapper.
+	PortMapDialer netx.DialFunc
+
 	// NetMon is the network monitor to use.
 	// It must be non-nil.
 	NetMon *netmon.Monitor
@@ -714,7 +717,15 @@ func NewConn(opts Options) (*Conn, error) {
 		}
 		newPortMapper, ok := portmappertype.HookNewPortMapper.GetOk()
 		if ok {
-			c.portMapper = newPortMapper(portmapperLogf, opts.EventBus, opts.NetMon, opts.SystemDialer, opts.PacketListener, disableUPnP, c.onlyTCP443.Load)
+			// Concord: see Options.PortMapDialer.
+			portMapDialer := opts.SystemDialer
+			if opts.PortMapDialer != nil {
+				portMapDialer = opts.PortMapDialer
+			}
+			c.portMapper = newPortMapper(portmapperLogf, opts.EventBus, opts.NetMon, portMapDialer, opts.PacketListener, disableUPnP, c.onlyTCP443.Load)
+			if opts.PortMapDialer != nil {
+				c.portMapper.(interface{ DialOnlyGateway() }).DialOnlyGateway()
+			}
 		}
 		// If !ok, the HookNewPortMapper hook is not set (so feature/portmapper
 		// isn't linked), but the build tag to explicitly omit the portmapper

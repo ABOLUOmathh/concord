@@ -1237,7 +1237,6 @@ dependencies = [
  "concord-tsnet",
  "gotatun",
  "hickory-proto",
- "rand",
  "serde",
  "serde_json",
  "time",

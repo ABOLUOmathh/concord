@@ -311,6 +311,10 @@ type Server struct {
 	// for non-Tailscale infrastructure such as STUN and peer paths.
 	SystemPacketListener netx.ListenPacketFunc
 
+	// Concord: PortMapDialer, when set, dials the port mapper's gateway in place of
+	// SystemDialer, for a host whose SystemDialer goes through a proxy.
+	PortMapDialer netx.DialFunc
+
 	// ExtraRootCAs optionally specifies additional trusted root CAs for
 	// Tailscale control and DERP connections.
 	ExtraRootCAs *x509.CertPool
@@ -910,6 +914,7 @@ func (s *Server) start() (reterr error) {
 	s.dialer = &tsdial.Dialer{Logf: tsLogf} // mutated below (before used)
 	s.dialer.SystemDialer = s.SystemDialer
 	s.dialer.SystemPacketListener = s.SystemPacketListener
+	s.dialer.PortMapDialer = s.PortMapDialer // Concord
 	s.dialer.LookupHook = s.LookupHook
 	s.dialer.SetBus(sys.Bus.Get())
 	eng, err := wgengine.NewUserspaceEngine(tsLogf, wgengine.Config{

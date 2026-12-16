@@ -32,7 +32,7 @@ pub use test_support::{
     StubFfiHooks, clear_stub_library_hooks, install_stub_library, take_wakes, test_waker, wait_wake,
 };
 
-const ABI_VERSION: i32 = 12;
+const ABI_VERSION: i32 = 13;
 /// The most packets one `Node::send_gso` or RX ring slot carries (`CTS_BATCH`).
 pub const BATCH: usize = 128;
 const EVENT_STATE: i32 = 1;
@@ -986,16 +986,40 @@ mod tests {
     unsafe extern "C" fn stub_ready(_: i64, _: i32) {}
 
     #[test]
+    fn neither_side_of_the_dialer_proxy_udp_change_binds_the_other() {
+        const WITH_PROXY_UDP: i32 = 12;
+        unsafe extern "C" fn with_proxy_udp() -> i32 {
+            WITH_PROXY_UDP
+        }
+        let older_library = Library::bind_with(|name| {
+            assert_eq!(name, "cts_abi_version");
+            Ok(with_proxy_udp as *const c_void)
+        });
+        assert!(matches!(
+            older_library,
+            Err(LoadError::Version {
+                found: WITH_PROXY_UDP
+            })
+        ));
+        let define = format!("#define CTS_ABI_VERSION {WITH_PROXY_UDP}");
+        let header = include_str!("../go/cts.h");
+        assert!(
+            !header.lines().any(|line| line == define),
+            "a core from before the change would bind this library"
+        );
+    }
+
+    #[test]
     fn lookup_abi_mismatch_is_rejected_before_loading_other_symbols() {
         unsafe extern "C" fn previous() -> i32 {
-            11
+            ABI_VERSION - 1
         }
         unsafe extern "C" fn newer() -> i32 {
-            13
+            ABI_VERSION + 1
         }
         for (expected, version) in [
-            (11, previous as *const c_void),
-            (13, newer as *const c_void),
+            (ABI_VERSION - 1, previous as *const c_void),
+            (ABI_VERSION + 1, newer as *const c_void),
         ] {
             let result = Library::bind_with(|name| {
                 assert_eq!(name, "cts_abi_version");

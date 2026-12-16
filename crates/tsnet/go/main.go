@@ -47,8 +47,8 @@ type nodeConfig struct {
 	// ExtraRootCAs are DER certificates Concord trusts beyond the system's, as mihomo passes
 	// its custom certificates.
 	ExtraRootCAs [][]byte `json:"extra_root_cas"`
-	// Via sends the node's own traffic through Concord, which dials it through the node's
-	// dialer-proxy.
+	// Via sends the node's own TCP through Concord, which dials it through the node's
+	// dialer-proxy. Its UDP sockets stay the device's own.
 	Via bool `json:"via"`
 }
 
@@ -536,9 +536,10 @@ func cts_start(config *C.char, length C.size_t, cb *C.cts_callbacks, why *C.char
 		return refuse("allocating RX ring failed", why, whyLen)
 	}
 	n.via = newVia(cb, g)
-	dial, listenPacket := n.dial, n.listenPacket
+	dial := n.dial
+	var portMapDial func(context.Context, string, string) (net.Conn, error)
 	if cfg.Via {
-		dial, listenPacket = n.via.dial, n.via.listenPacket
+		dial, portMapDial = n.via.dial, n.dial
 	}
 	n.logins = n.newLogins()
 	n.server = &tsnet.Server{
@@ -550,7 +551,8 @@ func cts_start(config *C.char, length C.size_t, cb *C.cts_callbacks, why *C.char
 		Ephemeral:            cfg.Ephemeral,
 		Tun:                  n.tun,
 		SystemDialer:         dial,
-		SystemPacketListener: listenPacket,
+		SystemPacketListener: n.listenPacket,
+		PortMapDialer:        portMapDial,
 		TailnetDial:          n.via.dialTailnet,
 		WithholdAuthKey:      n.withholdAuthKey,
 		ExtraRootCAs:         roots,

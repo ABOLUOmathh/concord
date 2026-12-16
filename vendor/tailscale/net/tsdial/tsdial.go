@@ -87,6 +87,10 @@ type Dialer struct {
 	// are opened.
 	SystemPacketListener netx.ListenPacketFunc
 
+	// Concord: PortMapDialer, when set, replaces SystemDialer for the port mapper, whose
+	// connections go to this network's gateway.
+	PortMapDialer netx.DialFunc
+
 	peerClientOnce sync.Once
 	peerClient     *http.Client
 
