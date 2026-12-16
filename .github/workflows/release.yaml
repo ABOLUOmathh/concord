@@ -107,14 +107,17 @@ jobs:
             fi
             version+=".$rebuild"
           fi
+          core=$(jq -er '.core.file' dist/dist.json | tr -d '\r')
           cp LICENSE THIRD_PARTY_NOTICES.md dist/
           mkdir archives
           cd dist
-          archive="../archives/concord-v$version-$TARGET"
+          asset="../archives/concord-v$version-$TARGET"
           if [[ "$RUNNER_OS" == Windows ]]; then
-            python -m zipfile -c "$archive.zip" ./*
+            python -m zipfile -c "$asset.zip" ./*
+            cp "$core" "$asset.exe"
           else
-            COPYFILE_DISABLE=1 tar -czf "$archive.tar.gz" ./*
+            COPYFILE_DISABLE=1 tar -czf "$asset.tar.gz" ./*
+            cp "$core" "$asset"
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -133,8 +136,10 @@ jobs:
           merge-multiple: true
       - name: Generate checksums
         run: |
-          set -- concord-*.tar.gz concord-*.zip
-          test "$#" -eq 6
+          tars=(concord-*.tar.gz) zips=(concord-*.zip) all=(concord-*)
+          set -- "${tars[@]}" "${tars[@]%.tar.gz}" "${zips[@]}" "${zips[@]/%.zip/.exe}"
+          test "$#" -eq 12
+          test "${#all[@]}" -eq 12
           sha256sum "$@" > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -156,9 +161,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -- concord-*.tar.gz concord-*.zip
-          test "$#" -eq 6
+          tars=(concord-*.tar.gz) zips=(concord-*.zip) all=(concord-*)
+          set -- "${tars[@]}" "${tars[@]%.tar.gz}" "${zips[@]}" "${zips[@]/%.zip/.exe}"
+          test "$#" -eq 12
+          test "${#all[@]}" -eq 12
           sha256sum "$@" | cmp - SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "$GITHUB_REF_NAME" --notes "Unsigned binaries. macOS builds are not notarized." \
+            --title "${GITHUB_REF_NAME%%+*}" --notes "Unsigned binaries. macOS builds are not notarized." \
             "$@" SHA256SUMS
