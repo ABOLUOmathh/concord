@@ -1620,6 +1620,7 @@ dependencies = [
  "concord-group",
  "concord-net",
  "concord-platform",
+ "concord-proxy",
  "concord-rules",
  "concord-test-support",
  "concord-tls",

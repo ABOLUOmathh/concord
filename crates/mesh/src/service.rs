@@ -14,7 +14,6 @@ use concord_common::mesh::{MeshClaims, MeshState, NameClaim};
 use concord_common::mesh::{MeshControl, MeshPing, MeshStatus, TAILSCALE};
 use concord_common::sync::lock;
 use concord_common::{IpVersion, Outbound, OutboundInfo, OutboundKind, Tasks};
-#[cfg(test)]
 use concord_config::mesh::TailscaleMesh;
 use concord_platform::Platform;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, watch};
@@ -569,9 +568,11 @@ impl Mesh {
         self.drained().await;
     }
 
-    fn outbound_for(&self, slot: TailnetSlot) -> Arc<dyn Outbound> {
+    fn outbound_for(&self, slot: TailnetSlot, config: &TailscaleMesh) -> Arc<dyn Outbound> {
         Arc::new(TailscaleOutbound {
             slot,
+            dialer_proxy: (!config.dialer_proxy.is_empty())
+                .then(|| Arc::from(config.dialer_proxy.as_str())),
             platform: self.platform.clone(),
             info: OutboundInfo {
                 name: Arc::from(TAILSCALE),
@@ -738,6 +739,27 @@ mod tests {
             .await
             .unwrap();
         staged.token.into_spec(test_env(), SockOpts::default())
+    }
+
+    #[tokio::test]
+    async fn the_outbound_names_what_carries_the_node() {
+        use concord_common::outbound::Underlay;
+
+        let mesh = Mesh::new(
+            test_platform(),
+            Tasks::current(Default::default(), Default::default()),
+        );
+        for (dialer_proxy, underlay) in [("", Underlay::Device), ("hop", Underlay::Policy("hop"))] {
+            let config = TailscaleMesh {
+                dialer_proxy: dialer_proxy.into(),
+                ..base_config(true)
+            };
+            let staged = mesh
+                .stage(&config, Path::new("/tmp/ts-state"), &[], None)
+                .await
+                .unwrap();
+            assert_eq!(staged.outbound.underlay(), underlay);
+        }
     }
 
     async fn sample_spec(mesh: &Arc<Mesh>, ephemeral: bool) -> TailscaleSpec {

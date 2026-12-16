@@ -137,6 +137,7 @@ pub struct Group {
     fast: Mutex<FastState>,
     fail: Mutex<FailState>,
     smart: Option<Owner>,
+    only_direct: bool,
 }
 
 impl Group {
@@ -160,8 +161,12 @@ impl Group {
             fast: Mutex::new(FastState::default()),
             fail: Mutex::new(FailState::default()),
             smart,
+            only_direct: false,
         };
-        group.members.store(Arc::new(group.compute()));
+        let members = Arc::new(group.compute());
+        group.only_direct =
+            group.parts.uses.is_empty() && members.only_direct(&group.parts.empty_fallback);
+        group.members.store(members);
         if group.parts.uses.is_empty() {
             // `is_current` follows provider versions alone; another reason to recompute needs `own`.
             group.parts.own = Vec::new();
@@ -171,6 +176,10 @@ impl Group {
 
     pub fn name(&self) -> &Arc<str> {
         &self.parts.name
+    }
+
+    pub(crate) fn only_direct(&self) -> bool {
+        self.only_direct
     }
 
     pub fn policy(&self) -> &Policy {

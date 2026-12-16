@@ -146,6 +146,16 @@ pub struct Rematch {
     pub sub_rule: Option<Arc<str>>,
 }
 
+/// What a node is configured to have the device send its traffic through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Underlay<'a> {
+    /// The node itself, so its kind says whether that is direct.
+    Own,
+    Device,
+    /// A policy by name.
+    Policy(&'a str),
+}
+
 pub struct ProbeRoute<'a> {
     pub config: u64,
     pub server: Option<&'a Address>,
@@ -163,6 +173,10 @@ pub trait Outbound: Send + Sync + 'static {
 
     fn rematch(&self) -> Option<&Rematch> {
         None
+    }
+
+    fn underlay(&self) -> Underlay<'_> {
+        Underlay::Own
     }
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream>;
@@ -500,6 +514,9 @@ pub struct DialCx<'a> {
     /// Where the attempt's target was reached, told by the dialer that reached it; a remote
     /// resolution leaves it unset. A dial on its way through another node does not see it.
     pub reached: Option<&'a OnceLock<IpAddr>>,
+    /// When a dialer hands the attempt to another node, whoever resolves that node says here
+    /// whether what it dials counts as direct.
+    pub carrier: Option<&'a OnceLock<bool>>,
 }
 
 impl<'a> DialCx<'a> {
@@ -517,6 +534,7 @@ impl<'a> DialCx<'a> {
             mesh_name: None,
             inbound: None,
             reached: None,
+            carrier: None,
         }
     }
 
@@ -618,6 +636,7 @@ impl<'a> DialCx<'a> {
             mesh_name: self.mesh_name,
             inbound: None,
             reached: None,
+            carrier: None,
         })
     }
 

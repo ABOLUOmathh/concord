@@ -165,6 +165,7 @@ impl FlowState {
         let mut cx = DialCx::new(env, Initiator::Other, Some(deadline))
             .with_mesh_name(decision.claimed_name());
         cx.inbound = Some((self.meta.src, self.meta.arrived_at()));
+        cx.carrier = Some(&decision.carried);
         self.mesh_use.admit(cx, &decision.leaf.info().name)
     }
 

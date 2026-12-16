@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use concord_common::sync::lock;
 use concord_common::{
     Address, BoxStream, CoreError, DialCx, DialEnv, FlowMeta, InboundInfo, InboundKind, Network,
-    NodeDialer, Outbound, OutboundKind, PacketSession,
+    NodeDialer, Outbound, OutboundKind, PacketSession, Underlay,
 };
 use futures_util::future::join_all;
 use serde_json::{Map, Value};
@@ -305,6 +305,20 @@ impl Outbounds {
     /// that only asks what a name leads to.
     pub fn preview(&self, name: &str, flow: &FlowMeta, host: Option<&str>) -> Resolved {
         self.resolve_with(name, flow, host, Touch::No, Chains::Skip)
+    }
+
+    pub fn counts_direct(&self, leaf: &dyn Outbound) -> bool {
+        match leaf.underlay() {
+            Underlay::Own => leaf.info().kind.is_direct(),
+            Underlay::Device => true,
+            Underlay::Policy(name) => self.node(name).is_some_and(|node| node.only_direct()),
+        }
+    }
+
+    fn tell_carrier(&self, cx: &DialCx<'_>, leaf: &dyn Outbound) {
+        if let Some(carrier) = cx.carrier {
+            let _ = carrier.set(self.counts_direct(leaf));
+        }
     }
 
     fn resolve_with(
@@ -748,6 +762,7 @@ impl Outbounds {
 impl NodeDialer for Outbounds {
     async fn dial_via(&self, name: &str, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let (leaf, chain, _) = self.dial_target(name, cx, dst, Network::Tcp)?;
+        self.tell_carrier(cx, leaf.as_ref());
         let kind = leaf.info().kind;
         match leaf.connect(cx, dst).await {
             Ok(stream) => Ok(self.watch_first_write(&chain, kind, stream)),
@@ -769,6 +784,7 @@ impl NodeDialer for Outbounds {
         if !udp {
             return Err(CoreError::UdpUnsupported(name.to_string()).into());
         }
+        self.tell_carrier(cx, leaf.as_ref());
         let result = leaf.associate(cx, hint).await;
         if let Err(err) = &result {
             self.report_if_loop(err);

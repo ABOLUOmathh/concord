@@ -438,7 +438,7 @@ pub(crate) fn new_record(
         decision.provider_chain.clone(),
         rule,
         payload,
-        decision.leaf.info().kind.is_direct(),
+        decision.counts_direct(),
         0,
     );
     record.rule_index = decision.rule.as_ref().and_then(|rule| rule.index);

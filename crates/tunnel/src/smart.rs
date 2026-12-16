@@ -303,6 +303,8 @@ pub(crate) async fn dial(
                 before,
             });
         }
+        decision.direct = runtime.outbounds.counts_direct(leaf.as_ref());
+        decision.carried.take();
         decision.leaf = leaf;
         decision.chain = chain;
         decision.provider_chain = provider_chain;

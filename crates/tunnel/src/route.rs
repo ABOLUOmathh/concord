@@ -1,6 +1,6 @@
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -83,6 +83,9 @@ pub(crate) enum MeshClaim {
 pub(crate) struct Decision {
     pub target: String,
     pub leaf: Arc<dyn Outbound>,
+    pub direct: bool,
+    /// `direct` of the node the leaf handed the attempt to, once one was dialed.
+    pub carried: OnceLock<bool>,
     pub chain: Box<[Arc<str>]>,
     pub provider_chain: Box<[Arc<str>]>,
     pub exit_group: Option<Arc<str>>,
@@ -95,6 +98,10 @@ pub(crate) struct Decision {
 }
 
 impl Decision {
+    pub(crate) fn counts_direct(&self) -> bool {
+        self.carried.get().copied().unwrap_or(self.direct)
+    }
+
     /// Where an attempt for `flow` is aimed once the lookups it already holds are applied.
     pub(crate) fn aim(&self, flow: &FlowState) -> Address {
         self.claimed_target(flow)
@@ -144,6 +151,8 @@ impl Decision {
             } => Ok(Decision {
                 target: target.to_string(),
                 smart: outbounds.has_smart(&chain),
+                direct: outbounds.counts_direct(leaf.as_ref()),
+                carried: OnceLock::new(),
                 leaf,
                 chain,
                 provider_chain,
@@ -159,6 +168,8 @@ impl Decision {
                 Ok(Decision {
                     target: target.to_string(),
                     provider_chain: Box::new([provider]),
+                    direct: outbounds.counts_direct(leaf.as_ref()),
+                    carried: OnceLock::new(),
                     leaf,
                     chain,
                     exit_group: None,
