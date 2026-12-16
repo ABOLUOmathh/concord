@@ -338,6 +338,7 @@ pub const MESH_TAILSCALE_KEYS: &[&str] = &[
     "dialer-proxy",
     "interface-name",
     "routing-mark",
+    "inbound",
 ];
 
 pub const NTP_KEYS: &[&str] = &[

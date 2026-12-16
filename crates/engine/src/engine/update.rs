@@ -97,7 +97,28 @@ impl Engine {
         Ok(())
     }
 
-    #[cfg(test)]
+    /// Stops the next setup after its peer ports are checked, still holding the config guard.
+    /// The receiver resolves once it is there, and the sender lets it go on.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pause_next_setup(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered_tx, entered) = tokio::sync::oneshot::channel();
+        let (resume, resume_rx) = tokio::sync::oneshot::channel();
+        *lock(&self.pause_after_setup_read_before_prepare) = Some((entered_tx, resume_rx));
+        (entered, resume)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn peer_ports_in_force(&self) -> Option<concord_common::mesh::InboundPorts> {
+        let state = self.state.lock().await;
+        state.as_ref().map(|applied| applied.peer_ports.clone())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) async fn pause_after_setup_read(&self) {
         let hook = lock(&self.pause_after_setup_read_before_prepare).take();
         if let Some((entered_tx, resume_rx)) = hook {
@@ -331,6 +352,7 @@ impl Engine {
         if let Some(on_committed) = on_committed {
             on_committed(Outcome::Installed {
                 general: &applied.general,
+                controller: None,
             });
         }
         *seq
@@ -399,6 +421,7 @@ impl Engine {
         save: Option<Vec<u8>>,
         host_credential: Option<String>,
         on_committed: Option<super::OnCommitted>,
+        controller: String,
     ) -> Result<(), Failure> {
         let crate::apply::Built {
             runtime,
@@ -415,7 +438,7 @@ impl Engine {
         let mut on_committed = on_committed;
         let committed = async {
             let mesh = self
-                .plan_mesh_for_setup(applied.mesh.clone())
+                .plan_mesh_for_setup(&applied)
                 .await
                 .map_err(|concord_mesh::Stale| Failure::core("mesh candidate is stale"))?;
             let next_watchdog = self
@@ -464,6 +487,7 @@ impl Engine {
                 } else {
                     Outcome::Installed {
                         general: &applied_ref.general,
+                        controller: Some(&controller),
                     }
                 });
             }

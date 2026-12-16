@@ -27,7 +27,8 @@ mod tun;
 mod usage;
 mod views;
 
-pub use concord_config::general::ControllerCors;
+pub use concord_config::general::{ControllerCors, General};
+pub use concord_config::mesh::inbound_table;
 pub use concord_config::net::IpCidr;
 pub use concord_dns::{QueryError, QueryView, QuestionView, RecordView};
 pub use concord_group::{
@@ -36,8 +37,8 @@ pub use concord_group::{
 };
 pub use concord_platform::{CallerScope, HomeDir};
 pub use engine::{
-    Engine, EngineConfig, LifeTicket, MitmService, OnCommitted, Outcome, ProfileFile,
-    ProfileSource, Providers, SetupRequest, TunPatch, UpdateRequest,
+    Engine, EngineConfig, LifeTicket, MitmService, OnCommitted, Outcome, PeerAdmission,
+    ProfileFile, ProfileSource, Providers, SetupRequest, TunPatch, UpdateRequest,
 };
 pub use error::Failure;
 pub use faults::{Service, ServiceFault};

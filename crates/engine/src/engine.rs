@@ -38,6 +38,7 @@ use crate::route::RouteCounters;
 use crate::trust::TrustCache;
 use crate::views::*;
 
+mod candidate;
 mod commit;
 #[cfg(test)]
 pub(crate) mod commit_tests;
@@ -53,6 +54,7 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod mesh_tests;
 mod mitm;
+mod peer_ports;
 mod providers;
 mod proxies;
 mod reconcile;
@@ -66,6 +68,8 @@ mod tun_tests;
 use tun::TunSlot;
 mod update;
 mod views;
+
+pub use peer_ports::PeerAdmission;
 
 pub use commit::LifeTicket;
 pub(crate) use commit::{Claim, Lifetime};
@@ -112,15 +116,6 @@ pub struct SetupRequest {
     pub options: CoreOptions,
 }
 
-/// What an apply installs: the profile its request asked for, or the built-in default in place
-/// of one it rejected.
-struct Candidate {
-    built: apply::Built,
-    limits: concord_mitm::Limits,
-    save: Option<Vec<u8>>,
-    rejected: Option<Failure>,
-}
-
 type LifecycleObserver = Arc<dyn Fn() + Send + Sync>;
 
 /// How a commit a request handed over ended.
@@ -128,6 +123,9 @@ pub enum Outcome<'a> {
     /// The request's own profile or patch is in force, as `general`.
     Installed {
         general: &'a concord_config::general::General,
+        /// The controller address a setup's peer ports were checked against. An update
+        /// checks none.
+        controller: Option<&'a str>,
     },
     /// The built-in default is in force in place of the request's rejected profile.
     InstalledDefault { log_level: concord_common::LogLevel },
@@ -178,7 +176,7 @@ pub struct Engine {
     pub(crate) pressure: Arc<PressureArbiter>,
     pub(crate) watchdog: MemoryWatchdog,
     pub(super) cli_watchdog: ArcSwap<CoreOptions>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) pause_after_setup_read_before_prepare: StdMutex<
         Option<(
             tokio::sync::oneshot::Sender<()>,
@@ -306,6 +304,7 @@ impl Engine {
             platform: config.platform,
             sockets,
             loopback,
+            peer_handler: Arc::new(tunnel.clone()),
             tunnel,
             route: route.clone(),
             options: Arc::new(Options {
@@ -349,7 +348,7 @@ impl Engine {
             pressure,
             watchdog,
             cli_watchdog: ArcSwap::from_pointee(CoreOptions::default()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             pause_after_setup_read_before_prepare: StdMutex::new(None),
             own,
             prober,
@@ -532,6 +531,28 @@ impl Engine {
         host_credential: Option<String>,
         on_committed: Option<OnCommitted>,
     ) -> Result<Vec<crate::views::WarningView>, Failure> {
+        let admission = PeerAdmission::default();
+        self.setup_admitting(
+            ticket,
+            origin,
+            request,
+            host_credential,
+            on_committed,
+            admission,
+        )
+        .await
+    }
+
+    /// As [`Engine::setup_with`], for a request that also says what tailnet peers may reach.
+    pub async fn setup_admitting(
+        self: &Arc<Self>,
+        ticket: LifeTicket,
+        origin: Origin,
+        request: SetupRequest,
+        host_credential: Option<String>,
+        on_committed: Option<OnCommitted>,
+        admission: PeerAdmission,
+    ) -> Result<Vec<crate::views::WarningView>, Failure> {
         let (source, read_in) = self.read_source(ticket, request.source).await?;
         let state = self.admitted(ticket).await?;
         let mitm_term = self.mitm.snapshot_active()?;
@@ -545,15 +566,15 @@ impl Engine {
             selections.replace_all(request.selected);
         }
         let options = self.merge_options(&request.options);
-        let keep_running = standalone && state.is_some();
         let previous = state.as_ref();
-        let Candidate {
+        let ports = peer_ports::Source::of(standalone, &admission.host_ports);
+        let candidate::Candidate {
             mut built,
             limits: mitm_limits,
             save,
             rejected,
         } = self
-            .candidate(&home, source, &selections, &options, previous, keep_running)
+            .candidate(&home, source, &ports, &selections, &options, previous)
             .await?;
         built.restore_selections &= standalone;
         let host_credential = host_credential.filter(|_| rejected.is_none());
@@ -562,7 +583,9 @@ impl Engine {
             let settled = &mut built.warnings.settled;
             crate::views::host_owns_controller(&mut built.applied.general, settled);
         }
-        #[cfg(test)]
+        let controller = (admission.controller)(&built.applied.general);
+        peer_ports::refuse_own_ports(&built, &controller)?;
+        #[cfg(any(test, feature = "test-support"))]
         self.pause_after_setup_read().await;
         let prepared_mitm = self
             .mitm
@@ -591,6 +614,7 @@ impl Engine {
                     save,
                     host_credential,
                     on_committed,
+                    controller,
                 )
                 .await;
             engine.lifecycle_changed();
@@ -598,57 +622,6 @@ impl Engine {
         })
         .await?;
         rejected.map_or(Ok(returned), Err)
-    }
-
-    /// Reads and builds the request's profile in `home`. A core that owns its profile keeps the config it runs over a rejected one, as
-    /// mihomo does; a host, or a core running nothing, gets the built-in default.
-    async fn candidate(
-        &self,
-        home: &Arc<HomeDir>,
-        source: apply::Source,
-        selections: &Arc<SelectionStore>,
-        options: &CoreOptions,
-        previous: Option<&Applied>,
-        keep_running: bool,
-    ) -> Result<Candidate, Failure> {
-        let loaded = match apply::read_profile(&self.shared, home, source).await? {
-            Ok((profile, save)) => Ok((self.mitm.resolve_limits(&profile.mitm)?, profile, save)),
-            Err(err) => Err(err),
-        };
-        self.ensure_bootstrap(home).await?;
-        let build =
-            |profile| apply::build(&self.shared, previous, home, profile, selections, options);
-        let err = match loaded {
-            Ok((limits, profile, save)) => match build(profile).await {
-                Ok(built) => {
-                    return Ok(Candidate {
-                        built,
-                        limits,
-                        save,
-                        rejected: None,
-                    });
-                }
-                Err(err) => err,
-            },
-            Err(err) => err,
-        };
-        if keep_running {
-            return Err(Failure::config_kept(err));
-        }
-        tracing::error!(
-            "config apply failed, falling back to the built-in default - no proxies will be available: {err}"
-        );
-        let Ok(mut built) = build(Profile::rejected_empty()).await else {
-            return Err(Failure::config_rejected(err));
-        };
-        built.applied.fell_back = true;
-        built.restore_selections = false;
-        Ok(Candidate {
-            built,
-            limits: concord_mitm::Limits::defaults(),
-            save: None,
-            rejected: Some(Failure::config_rejected(err)),
-        })
     }
 
     /// Where work the host starts for the engine runs, such as a delay run; shutdown stops it.

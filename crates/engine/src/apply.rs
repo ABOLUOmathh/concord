@@ -259,6 +259,8 @@ pub(crate) struct Applied {
     pub inbounds: crate::inbounds::Inbounds,
     pub inbound_tls: Option<Arc<dyn concord_inbound::TlsDialer>>,
     pub mesh: Option<concord_mesh::TailscaleSpec>,
+    /// The ports of the node's addresses that lead to the device's loopback.
+    pub peer_ports: concord_common::mesh::InboundPorts,
     pub stop: CancellationToken,
     /// What the listeners' servers keep across reloads; the next config builds from it.
     pub carried: crate::inbounds::Carried,
@@ -327,6 +329,8 @@ pub(crate) struct Shared {
     pub sockets: Arc<Sockets>,
     pub loopback: Option<Arc<LoopbackGuard>>,
     pub tunnel: Tunnel,
+    /// Takes what a node's peer ports admit. A mesh slot holds it weakly.
+    pub peer_handler: Arc<dyn concord_common::FlowHandler>,
     pub route: Arc<RouteCounters>,
     pub options: Arc<Options>,
     pub trust: TrustCache,
@@ -533,6 +537,7 @@ pub(crate) async fn build(
         ntp: profile.ntp,
         general: profile.general,
         mesh: mesh_spec,
+        peer_ports: Default::default(),
         stop: CancellationToken::new(),
         carried,
     };

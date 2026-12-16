@@ -35,7 +35,7 @@ use crate::service_start::{StartTask, run_start, tsnet_starter};
 #[cfg(test)]
 use crate::service_start::{load_library_with, node_config};
 use crate::slot::{
-    ApplyResult, ClosingTarget, CommitTarget, DirReceipts, ExitReason, GenerationEnv,
+    ApplyResult, ClosingTarget, CommitTarget, DirReceipts, ExitReason, GenerationEnv, Inbound,
     SameSlotDecision, SlotDeferred, SlotEvent, StartLease, StartRequest, TailnetSlot,
     TeardownEvent,
 };
@@ -135,6 +135,7 @@ enum CommitPrep {
 pub struct MeshPlan {
     mesh: Arc<Mesh>,
     goal: ReconcileGoal,
+    inbound: Option<Inbound>,
     _right: OwnedMutexGuard<()>,
 }
 
@@ -143,14 +144,25 @@ pub struct MeshPlan {
 pub struct Stale;
 
 impl MeshPlan {
+    /// The port table the goal's node admits once applied. Without one the node keeps the
+    /// table its slot has, which for a new slot is none.
+    #[must_use]
+    pub fn with_inbound(mut self, inbound: Inbound) -> Self {
+        self.inbound = Some(inbound);
+        self
+    }
+
     pub fn apply(self) -> Committed {
+        let inbound = self.inbound;
         match self.goal {
             ReconcileGoal::Clear => self.mesh.clear(),
             ReconcileGoal::ConfigureStopped(spec) => {
-                self.mesh.commit_candidate(spec, CommitTarget::Stopped)
+                self.mesh
+                    .commit_candidate(spec, CommitTarget::Stopped, inbound)
             }
             ReconcileGoal::EnsureRunning(spec) => {
-                self.mesh.commit_candidate(spec, CommitTarget::Running)
+                self.mesh
+                    .commit_candidate(spec, CommitTarget::Running, inbound)
             }
             ReconcileGoal::StartCurrent => self.mesh.start_current(),
         }
@@ -229,6 +241,7 @@ impl Mesh {
         Ok(MeshPlan {
             mesh: Arc::clone(self),
             goal,
+            inbound: None,
             _right: right,
         })
     }
@@ -307,7 +320,12 @@ impl Mesh {
     }
 
     /// Either reuse the current slot or declare teardown for its active attempt.
-    fn prepare_candidate_commit(&self, spec: &TailscaleSpec, target: CommitTarget) -> CommitPrep {
+    fn prepare_candidate_commit(
+        &self,
+        spec: &TailscaleSpec,
+        target: CommitTarget,
+        inbound: Option<&Inbound>,
+    ) -> CommitPrep {
         let current = self.lock_current();
         let Some(prev) = current.spec.as_ref() else {
             return CommitPrep::KeepSlot(None);
@@ -331,6 +349,9 @@ impl Mesh {
                 unreachable!("only a commit retires a slot, and the plan holds the commit right")
             }
             SameSlotDecision::Kept => {
+                if let Some(inbound) = inbound {
+                    spec.slot().set_inbound(Some(inbound.clone()));
+                }
                 self.commit_active(current, Some(spec.clone()), []);
                 CommitPrep::Applied
             }
@@ -339,8 +360,13 @@ impl Mesh {
         }
     }
 
-    fn commit_candidate(self: &Arc<Self>, spec: TailscaleSpec, target: CommitTarget) -> Committed {
-        let prepared = self.prepare_candidate_commit(&spec, target);
+    fn commit_candidate(
+        self: &Arc<Self>,
+        spec: TailscaleSpec,
+        target: CommitTarget,
+        inbound: Option<Inbound>,
+    ) -> Committed {
+        let prepared = self.prepare_candidate_commit(&spec, target, inbound.as_ref());
         match &prepared {
             CommitPrep::Applied => return Committed::Applied,
             CommitPrep::RetireSlot { attempt, .. } | CommitPrep::KeepSlot(attempt) => {
@@ -351,6 +377,9 @@ impl Mesh {
         }
 
         let current = self.lock_current();
+        if let Some(inbound) = inbound {
+            spec.slot().set_inbound(Some(inbound));
+        }
         let mut deferreds = Vec::new();
         if let CommitPrep::RetireSlot { slot, .. } = &prepared {
             let (frozen, deferred) = slot.retire_deferred();
@@ -614,12 +643,29 @@ impl MeshControl for Mesh {
             .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::BrokenPipe)))
     }
 
+    /// The commit right stays with a task of its own until the node has answered or is gone,
+    /// however long the caller waits: a plan admitted before that would open ports for the
+    /// login that is going away.
     async fn logout(&self) -> io::Result<()> {
-        let (_, launch) = self.inner.active.load().controllable()?;
-        launch
-            .control(&self.tasks, crate::control::LOGOUT.into())
-            .await?;
-        Ok(())
+        let right = Arc::clone(&self.inner.commit_right).lock_owned().await;
+        let slot = self.inner.active.load_full();
+        let (_, launch) = slot.controllable()?;
+        slot.set_inbound(None);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tasks = self.tasks.clone();
+        self.tasks.spawn_detached(async move {
+            let _right = right;
+            let res = launch.logout(&tasks).await;
+            if res.is_ok() {
+                launch.leave_run();
+            }
+            let _ = tx.send(res);
+        });
+        match tokio::time::timeout(concord_common::mesh::CONTROL_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+            Err(_) => Err(io::Error::from(io::ErrorKind::TimedOut)),
+        }
     }
 
     async fn login(&self) -> io::Result<()> {
@@ -660,6 +706,8 @@ mod tests {
     use crate::slot::{AddrVerdict, Authority, FrozenClaims, PublishedView};
     use crate::slot_view::{ClaimsState, ExitReason, NameVerdict};
     use crate::testing::{login_ready, test_env, test_platform};
+
+    mod inbound;
 
     fn base_config(ephemeral: bool) -> TailscaleMesh {
         TailscaleMesh {
@@ -4641,9 +4689,10 @@ mod tests {
         assert_eq!(launch.pending_control_count(), 0);
 
         {
-            let mut fut = std::pin::pin!(mesh.logout());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            let mut fut = std::pin::pin!(mesh.ping(Ipv4Addr::LOCALHOST.into(), deadline));
             tokio::select! {
-                _ = &mut fut => panic!("logout stub never replies"),
+                _ = &mut fut => panic!("ping stub never replies"),
                 _ = entered.notified() => {}
             }
             assert_eq!(launch.pending_control_count(), 1);

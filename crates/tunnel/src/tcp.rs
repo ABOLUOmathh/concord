@@ -36,7 +36,7 @@ pub(crate) const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 const FIRST_BYTES_WINDOW: Duration = Duration::from_millis(200);
 const FIRST_BYTES_MAX: usize = 4 * 1024;
 
-struct TrackedMeter<'a>(&'a Arc<Tracked>);
+pub(crate) struct TrackedMeter<'a>(pub(crate) &'a Arc<Tracked>);
 
 impl Meter for TrackedMeter<'_> {
     fn on_upload(&self, bytes: u64) {
@@ -100,7 +100,7 @@ pub(crate) async fn handle(inner: Arc<Inner>, meta: FlowMeta, stream: BoxStream)
     tracked.record.set_end(end_of(&outcome));
 }
 
-fn end_of(outcome: &RelayOutcome) -> ConnEnd {
+pub(crate) fn end_of(outcome: &RelayOutcome) -> ConnEnd {
     match &outcome.end {
         RelayEnd::Eof => ConnEnd::new(match outcome.first_finished {
             Some(Direction::Upload) => EndReason::Local,

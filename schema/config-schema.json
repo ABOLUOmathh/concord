@@ -414,7 +414,8 @@
       "exit-node-allow-lan-access",
       "dialer-proxy",
       "interface-name",
-      "routing-mark"
+      "routing-mark",
+      "inbound"
     ],
     "t2": [],
     "inert": [],

@@ -305,6 +305,10 @@ const SAMPLES: &[(&str, &str)] = &[
         "mesh: {tailscale: {enable: true, interface-name: en9}}",
     ),
     (
+        "mesh.tailscale.inbound",
+        "mesh: {tailscale: {enable: true, inbound: {tcp: [22]}}}",
+    ),
+    (
         "mesh.tailscale.routing-mark",
         "mesh: {tailscale: {enable: true, routing-mark: 6666}}",
     ),

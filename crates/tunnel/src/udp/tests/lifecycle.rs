@@ -432,7 +432,7 @@ fn waiting_quic_flow(deadline: Instant) -> Arc<Flow> {
 
 pub(crate) struct GateOutbound {
     info: OutboundInfo,
-    pub(super) dials: AtomicUsize,
+    pub(crate) dials: AtomicUsize,
     pub(crate) targets: Mutex<Vec<Address>>,
     entered: Notify,
     pub(super) release: Notify,
@@ -629,12 +629,41 @@ pub(crate) fn test_runtime_with_profile(
     test_runtime_joined(tunnel, inner, outbound, sniffer, profile, None)
 }
 
+pub(crate) fn test_runtime_over(
+    tunnel: &Tunnel,
+    outbound: Arc<dyn Outbound>,
+    sockets: Option<Arc<dyn concord_common::SocketFactory>>,
+    mesh: Option<Arc<dyn MeshClaims>>,
+) -> Arc<Runtime> {
+    test_runtime_built(
+        tunnel,
+        tunnel.inner(),
+        outbound,
+        Dispatcher::new(DispatcherConfig::default()),
+        concord_config::Profile::rejected_empty(),
+        sockets,
+        mesh,
+    )
+}
+
 fn test_runtime_joined(
     tunnel: &Tunnel,
     inner: &Arc<Inner>,
     outbound: Arc<dyn Outbound>,
     sniffer: Dispatcher,
+    profile: concord_config::Profile,
+    mesh: Option<Arc<dyn MeshClaims>>,
+) -> Arc<Runtime> {
+    test_runtime_built(tunnel, inner, outbound, sniffer, profile, None, mesh)
+}
+
+fn test_runtime_built(
+    tunnel: &Tunnel,
+    inner: &Arc<Inner>,
+    outbound: Arc<dyn Outbound>,
+    sniffer: Dispatcher,
     mut profile: concord_config::Profile,
+    sockets: Option<Arc<dyn concord_common::SocketFactory>>,
     mesh: Option<Arc<dyn MeshClaims>>,
 ) -> Arc<Runtime> {
     let extra_builtins: Vec<Arc<dyn Outbound>> = mesh
@@ -642,8 +671,7 @@ fn test_runtime_joined(
         .map(|_| GateOutbound::node(TAILSCALE, false) as Arc<dyn Outbound>)
         .collect();
     let platform: Arc<dyn Platform> = Arc::new(NativePlatform::new());
-    let sockets: Arc<dyn concord_common::SocketFactory> =
-        Arc::new(concord_net::Sockets::new(platform.clone()));
+    let sockets = sockets.unwrap_or_else(|| Arc::new(concord_net::Sockets::new(platform.clone())));
     let trust = concord_tls::TrustStore::new(&[], Vec::new());
     let scripts: Arc<dyn concord_common::scripts::ScriptHooks> = Arc::new(ScriptSlot::default());
     let upstreams = DnsUpstreams::new(inner);

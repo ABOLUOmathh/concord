@@ -989,9 +989,9 @@ fn in_type_matches_every_inbound_kind_by_its_rule_name() {
     use concord_common::InboundKind;
     let kit = Kit::new();
     for kind in InboundKind::ALL {
-        // `hysteria2-realm` is an HTTP rendezvous API that emits no proxy flows, and
-        // mihomo's `constant.ParseType` does not define a rule name for it.
-        if kind == InboundKind::Hysteria2Realm {
+        // mihomo's `constant.ParseType` names neither: `hysteria2-realm` emits no proxy flows, and
+        // flows from tailscale peer ports are fixed to loopback without consulting rules.
+        if matches!(kind, InboundKind::Hysteria2Realm | InboundKind::Tailscale) {
             continue;
         }
         let rule = format!("IN-TYPE,{},HIT", kind.rule_name().to_lowercase());

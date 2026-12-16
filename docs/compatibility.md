@@ -479,8 +479,30 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   local socket, for TCP and UDP alike, and UDP through `DIRECT` as another proxy's `dialer-proxy` is sent from the
   device; in both cases, route the target to `TAILSCALE` with a rule or set `dialer-proxy: TAILSCALE` on the node. A WireGuard outbound whose peers
   mix tailnet and non-tailnet endpoints is rejected when built. Outbound ICMP ping and non-TCP/UDP protocols into the
-  tailnet, inbound tailnet connections, subnet or exit-node advertisement, ACL tags, SSH, Taildrop, `system_interface`,
+  tailnet, inbound tailnet connections other than to listed ports (below), subnet or exit-node advertisement, ACL tags, SSH, Taildrop, `system_interface`,
   relay/DERP serving and certificates are not supported.
+- **Tailscale inbound ports:** tailnet peers reach nothing on the device by default. `mesh.tailscale.inbound` lists the
+  ports of the node's own tailnet addresses that lead to the same port of the device's loopback, TCP and UDP
+  separately:
+
+  ```yaml
+  mesh:
+    tailscale:
+      enable: true
+      inbound:
+        tcp: [22, 3389]
+        udp: [3389]
+  ```
+
+  A peer's connection to the node's IPv4 address is relayed to `127.0.0.1` and one to its IPv6 address to `::1`, as
+  `DIRECT`, without rules, `mode`, `hosts`, sniffing or MITM. Only the node's own addresses are served, never a subnet
+  route, and the tailnet's ACL still decides which peers get that far. A service sees the connection coming from
+  loopback. A port outside 1–65535, a port listed twice and TCP port 1 (the node's PeerAPI) reject the profile, and so
+  does a port that the profile's own listeners, `dns.listen` or `external-controller` hold. Removing a port, stopping
+  the node and `mesh.logout` close what is open through it; after a `mesh.logout` that failed, the ports stay closed
+  until the next apply. A core that a host drives ignores this key, with a warning, and takes the ports from
+  `tailscaleInbound: {tcp, udp}` on each `config.apply`: an apply without the field opens none. mihomo has no
+  equivalent; sing-box forwards every port and passes the connections through its router.
 - **mieru:** both transports work against mihomo's mieru listener; the UDP transport with a `dialer-proxy` is
   rejected when the node is built, and padding statistics are approximated. The listener does not remember which
   users a source address authenticated: unless `user-hint-is-mandatory` is set, a connection that no hinted user

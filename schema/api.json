@@ -2089,6 +2089,17 @@
             }
           ],
           "description": "Applied with the profile, so a core a host started without patching it holds them\nfrom its first connection on. Absent keeps what is in force, as a patch does."
+        },
+        "tailscaleInbound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TailscaleInbound"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The ports tailnet peers may reach on this device's loopback, whole: absent opens\nnone. A core a host drives takes them from here only, never from the profile."
         }
       }
     },
@@ -2221,6 +2232,28 @@
         }
       },
       "description": "Which browser origins may call the external controller. An absent field takes mihomo's\ndefault: every origin, and private-network preflights allowed. No origin refuses them all."
+    },
+    "TailscaleInbound": {
+      "type": "object",
+      "properties": {
+        "tcp": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "default": []
+        },
+        "udp": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "default": []
+        }
+      },
+      "description": "Ports of the node's own tailnet addresses, each leading to the same port of loopback."
     },
     "ConfigApplyResult": {
       "type": "object",
