@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::pin::pin;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use concord_common::FlowMeta;
@@ -137,10 +137,8 @@ impl<'a> CandidateView<'a> {
     }
 }
 
-/// What a smart group holds besides its policy: the state, and the way back to the `Outbounds` that probes run on.
 pub(crate) struct Owner {
     state: Arc<SmartState>,
-    outbounds: OnceLock<Weak<Outbounds>>,
     table: Mutex<Option<Table>>,
 }
 
@@ -170,21 +168,12 @@ impl Owner {
                 },
                 probe_timeout,
             }),
-            outbounds: OnceLock::new(),
             table: Mutex::new(None),
         }
     }
 
-    pub fn bind(&self, outbounds: Weak<Outbounds>) {
-        let _ = self.outbounds.set(outbounds);
-    }
-
     pub fn state(&self) -> &Arc<SmartState> {
         &self.state
-    }
-
-    fn outbounds(&self) -> Option<Arc<Outbounds>> {
-        self.outbounds.get()?.upgrade()
     }
 
     /// The index in `members` of the node a flow to `host` takes; read-only unless `touch` is `Yes`.
@@ -289,7 +278,7 @@ pub(crate) fn run(group: &Arc<Group>, actions: Actions) {
     if actions == Actions::default() {
         return;
     }
-    let Some(outbounds) = group.smart().and_then(Owner::outbounds) else {
+    let Some(outbounds) = group.shared().outbounds() else {
         return;
     };
     let shared = group.shared();

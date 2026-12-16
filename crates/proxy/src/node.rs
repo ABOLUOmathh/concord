@@ -75,6 +75,16 @@ impl Egress {
         }
     }
 
+    pub(crate) fn tcp_options(&self) -> impl std::hash::Hash + '_ {
+        (
+            self.version,
+            &self.interface,
+            self.routing_mark,
+            self.tfo,
+            self.mptcp,
+        )
+    }
+
     pub(crate) fn version(&self) -> IpVersion {
         self.version
     }

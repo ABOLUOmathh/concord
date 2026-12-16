@@ -418,6 +418,11 @@ impl ProxyProvider {
         let version = self.nodes.load().version().wrapping_add(1);
         self.nodes
             .store(Arc::new(ProviderNodes::new(version, content)));
+        if let Some(owner) = self.shared.outbounds() {
+            for group in owner.groups() {
+                group.refresh_provider(self);
+            }
+        }
         if self.check.period().is_some() {
             self.check.kick();
         }

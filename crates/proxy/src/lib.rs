@@ -21,6 +21,7 @@ mod mieru;
 mod naive;
 mod node;
 mod openvpn;
+mod probe_route;
 mod quic;
 mod reject;
 mod rematch;

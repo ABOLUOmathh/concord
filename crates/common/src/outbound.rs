@@ -143,9 +143,20 @@ pub struct Rematch {
     pub sub_rule: Option<Arc<str>>,
 }
 
+pub struct ProbeRoute<'a> {
+    pub config: u64,
+    pub server: Option<&'a Address>,
+    pub dialer: Option<&'a str>,
+}
+
 #[async_trait]
 pub trait Outbound: Send + Sync + 'static {
     fn info(&self) -> &OutboundInfo;
+
+    /// None when the current configuration cannot describe the actual TCP carrier.
+    fn probe_route(&self) -> Option<ProbeRoute<'_>> {
+        None
+    }
 
     fn rematch(&self) -> Option<&Rematch> {
         None

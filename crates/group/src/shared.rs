@@ -1,6 +1,7 @@
+use crate::Outbounds;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use concord_common::sync::lock;
@@ -29,6 +30,7 @@ pub(crate) struct Shared {
     pub tasks: concord_common::Tasks,
     pub platform: concord_config::Platform,
     pub refresh: Notify,
+    pub owner: OnceLock<Weak<Outbounds>>,
     loop_reports: Mutex<HashMap<Arc<str>, Instant>>,
     pub missing_reported: AtomicBool,
 }
@@ -48,6 +50,7 @@ impl Shared {
             tasks: deps.tasks.clone(),
             platform,
             refresh: Notify::new(),
+            owner: OnceLock::new(),
             loop_reports: Mutex::new(HashMap::new()),
             missing_reported: AtomicBool::new(false),
         })
@@ -79,6 +82,10 @@ impl Shared {
             reports.insert(name.clone(), now);
         }
         self.emit(|| CoreEvent::DialerLoop(name.clone()));
+    }
+
+    pub fn outbounds(&self) -> Option<Arc<Outbounds>> {
+        self.owner.get()?.upgrade()
     }
 
     pub fn request_refresh(&self) {

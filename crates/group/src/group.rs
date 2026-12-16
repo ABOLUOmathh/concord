@@ -1,3 +1,5 @@
+mod published;
+
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io;
@@ -222,11 +224,6 @@ impl Group {
         self.smart.is_some()
     }
 
-    pub(crate) fn current_members_id_if_fresh(&self) -> Option<u64> {
-        let members = self.members.load();
-        self.is_current(&members).then(|| members.id())
-    }
-
     /// Select, url-test, smart and fallback take a manual pick.
     pub fn is_selectable(&self) -> bool {
         matches!(
@@ -335,17 +332,6 @@ impl Group {
 
     pub(crate) fn cancel_pending_pick(&self) {
         *lock(&self.rebuild) = None;
-    }
-
-    fn is_current(&self, members: &Members) -> bool {
-        let versions = members.versions();
-        self.parts.uses.len() == versions.len()
-            && self
-                .parts
-                .uses
-                .iter()
-                .zip(versions)
-                .all(|(provider, version)| provider.version() == *version)
     }
 
     fn compute(&self) -> Members {

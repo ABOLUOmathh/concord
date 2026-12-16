@@ -256,6 +256,58 @@ pub(crate) async fn lookup_process(flow: &mut FlowState, runtime: &Runtime) {
         .put(key, flow.process.clone(), Instant::now());
 }
 
+impl Runtime {
+    pub fn hash_probe_route(
+        &self,
+        target: &Address,
+        proxy: &str,
+        hash: &mut std::hash::DefaultHasher,
+    ) -> Option<()> {
+        use std::hash::Hash;
+        let live = self.live();
+        live.mode.hash(hash);
+        if self.mesh.is_some() {
+            return None;
+        }
+        let hash_address = |addr: &Address, hash: &mut std::hash::DefaultHasher| match addr.domain()
+        {
+            Some(host) => self.dns.hash_probe_domain(host, hash),
+            None => (!self.dns.mapping_enabled()).then_some(()),
+        };
+        hash_address(target, hash)?;
+        let flow = crate::tcp::inner_flow(target, Network::Tcp, None);
+        let name = if !proxy.is_empty() {
+            proxy
+        } else {
+            match live.mode {
+                TunnelMode::Direct => "DIRECT",
+                TunnelMode::Global => "GLOBAL",
+                TunnelMode::Rule => {
+                    let state = flow.route_state();
+                    let ctx = MatchCtx {
+                        geo: &self.geo,
+                        dscp: flow.dscp,
+                    };
+                    let mut run = self.program.start_uncounted();
+                    match run.step(&flow.meta, &state, &ctx) {
+                        Step::Candidate { target, rule } => {
+                            if run.in_sub_rule() {
+                                return None;
+                            }
+                            rule.hash(hash);
+                            target
+                        }
+                        Step::Done => "DIRECT",
+                        Step::NeedIp | Step::NeedProcess | Step::NeedScript { .. } => return None,
+                    }
+                }
+            }
+        };
+        self.outbounds
+            .hash_static_route(name, &flow.meta, hash, hash_address)
+    }
+}
+
 pub(crate) async fn route(
     flow: &mut FlowState,
     runtime: &Runtime,

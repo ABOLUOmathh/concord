@@ -807,6 +807,17 @@
       }
     },
     {
+      "name": "probe.routeStamps",
+      "kind": "unary",
+      "exec": "concurrent",
+      "params": {
+        "$ref": "#/$defs/RouteTargets"
+      },
+      "result": {
+        "$ref": "#/$defs/TargetRouteStamps"
+      }
+    },
+    {
       "name": "probe.outboundIp",
       "kind": "unary",
       "exec": "concurrent",
@@ -5690,6 +5701,52 @@
       ],
       "description": "How a ping reached its peer."
     },
+    "RouteTargets": {
+      "type": "object",
+      "properties": {
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RouteTarget"
+          }
+        }
+      },
+      "required": [
+        "targets"
+      ]
+    },
+    "RouteTarget": {
+      "type": "object",
+      "properties": {
+        "proxy": {
+          "type": "string"
+        },
+        "urls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "proxy",
+        "urls"
+      ]
+    },
+    "TargetRouteStamps": {
+      "type": "object",
+      "properties": {
+        "stamps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "stamps"
+      ]
+    },
     "OutboundIpParams": {
       "type": "object",
       "properties": {
@@ -5720,6 +5777,10 @@
     "OutboundIp": {
       "type": "object",
       "properties": {
+        "targetRouteStamp": {
+          "type": "string",
+          "default": ""
+        },
         "url": {
           "type": "string"
         },

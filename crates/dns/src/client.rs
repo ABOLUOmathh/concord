@@ -21,6 +21,10 @@ pub(crate) trait Client: Send + Sync {
 
     fn address(&self) -> String;
 
+    fn hash_probe_dns(&self, _hash: &mut std::hash::DefaultHasher) -> Option<()> {
+        None
+    }
+
     fn reset(&self) {}
 
     fn is_rcode(&self) -> bool {

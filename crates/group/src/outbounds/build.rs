@@ -377,11 +377,7 @@ impl Outbounds {
                 background: AtomicBool::new(false),
             }
         });
-        for group in &outbounds.groups {
-            if let Some(owner) = group.smart() {
-                owner.bind(Arc::downgrade(&outbounds));
-            }
-        }
+        let _ = outbounds.shared.owner.set(Arc::downgrade(&outbounds));
         outbounds.seed_picks();
         Ok(outbounds)
     }

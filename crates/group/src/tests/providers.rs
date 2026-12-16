@@ -1393,3 +1393,52 @@ proxy-groups:
     );
     assert_eq!(provider.definition("edge-skip").await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn provider_restores_pending_selection_before_moved() {
+    let rig = Rig::new(FILE_PROVIDER);
+    let group = rig.out.group("g").unwrap();
+    assert!(!group.restore_pick("n2"));
+    let store = rig.store.clone();
+    *lock(&rig.moved.1) = Some(Box::new(move || {
+        assert!(group.current_members_id_if_fresh().is_some());
+        assert_eq!(store.get("g").as_deref(), Some("n2"));
+    }));
+    write_file(&rig, &list(&["n1", "n2"]));
+    rig.out.provider("p").unwrap().initial().await.unwrap();
+    assert_eq!(rig.leaf("g"), "n2");
+}
+
+#[tokio::test]
+async fn an_unselected_subscription_node_keeps_the_stamp_at_notification() {
+    use std::hash::{DefaultHasher, Hasher};
+    let rig = Rig::with_factory(HTTP_PROVIDER, |_| {
+        Arc::new(crate::ProxyFactory::new(
+            concord_proxy::BuildCtx::new(TrustStore::new(b"", Vec::new()), test_tasks()),
+            Capabilities::full(),
+        ))
+    });
+    let provider = rig.out.provider("p").unwrap();
+    let body = |port| {
+        format!(
+            "proxies:
+  - {{name: one, type: ss, server: edge.test, port: 443, cipher: aes-128-gcm, password: secret}}
+  - {{name: two, type: socks5, server: 192.0.2.2, port: {port}}}
+"
+        )
+    };
+    provider.side_load(body(1080).as_bytes()).await.unwrap();
+    assert_eq!(rig.leaf("g"), "one");
+    let owner = rig.out.clone();
+    let stamp = move || {
+        let mut hash = DefaultHasher::new();
+        owner.hash_static_route("g", &Rig::flow("a.test"), &mut hash, |_, _| Some(()))?;
+        Some(hash.finish())
+    };
+    let before = stamp().unwrap();
+    let moved = rig.moved.count();
+    *lock(&rig.moved.1) = Some(Box::new(move || assert_eq!(stamp(), Some(before))));
+    provider.side_load(body(1081).as_bytes()).await.unwrap();
+    *lock(&rig.moved.1) = None;
+    assert!(rig.moved.count() > moved);
+}

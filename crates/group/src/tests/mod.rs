@@ -279,10 +279,13 @@ impl Events {
 }
 
 #[derive(Default)]
-pub struct Moves(pub AtomicUsize);
+pub struct Moves(pub AtomicUsize, Mutex<Option<Box<dyn Fn() + Send>>>);
 
 impl RouteMoved for Moves {
     fn moved(&self) {
+        if let Some(hook) = lock(&self.1).as_ref() {
+            hook();
+        }
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
