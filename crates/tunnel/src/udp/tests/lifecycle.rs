@@ -498,6 +498,10 @@ impl Outbound for GateOutbound {
         self.local
     }
 
+    async fn exchange_dns(&self, cx: &DialCx<'_>, _query: &[u8]) -> Option<io::Result<Vec<u8>>> {
+        Some(Ok(cx.barred().unwrap_or_default().into()))
+    }
+
     /// The network's node takes no name here, so a target left as one shows; a name the route
     /// claimed for the node is refused, as the node refuses one it no longer holds.
     async fn resolve_udp(
@@ -585,7 +589,7 @@ impl NodeFactory for StaticFactory {
     fn build_map(
         &self,
         _map: &serde_json::Map<String, serde_json::Value>,
-        _parsed: &mut dyn FnMut(&concord_config::proxy::ProxyDef),
+        _parsed: &mut dyn FnMut(&mut concord_config::proxy::ProxyDef),
     ) -> Result<Built, String> {
         Ok(Built::Node(self.0.clone()))
     }

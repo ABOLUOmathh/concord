@@ -204,14 +204,14 @@ impl NodeFactory for FakeFactory {
     fn build_map(
         &self,
         map: &Map<String, Value>,
-        parsed: &mut dyn FnMut(&ProxyDef),
+        parsed: &mut dyn FnMut(&mut ProxyDef),
     ) -> Result<Built, String> {
         match parse_proxy(map, &Capabilities::full()).map_err(|err| err.to_string())? {
             ProxyParse::Quarantined { name, kind, reason } => {
                 Ok(Built::Quarantined { name, kind, reason })
             }
-            ProxyParse::Ok(def) => {
-                parsed(&def);
+            ProxyParse::Ok(mut def) => {
+                parsed(&mut def);
                 Ok(Built::Node(
                     self.build_def(&def).map_err(|err| err.message)?,
                 ))

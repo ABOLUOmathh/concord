@@ -746,7 +746,7 @@ rules:
         let text = "\
 proxies:
   - {name: a, type: socks5, server: 127.0.0.1, port: 1080}
-  - {name: ts, type: easytier}
+  - {name: ts, type: zerotier}
   - {name: kcp, type: vmess, server: x, port: 1, uuid: u, cipher: auto, network: mkcp}
 proxy-groups:
   - {name: mixed, type: select, proxies: [a, ts]}
@@ -848,14 +848,12 @@ rules:
 
     #[test]
     fn a_dns_server_of_a_node_set_aside_is_skipped_and_a_list_of_only_those_answers_refused() {
-        for (first, second) in [("et", "easytier"), ("ts", "tailscale")] {
-            a_node_dns_server_is_skipped(first, second);
-        }
+        a_node_dns_server_is_skipped("ts", "tailscale");
     }
 
     #[test]
     fn a_default_nameserver_of_a_node_set_aside_is_skipped_and_the_rest_must_be_addresses() {
-        for scheme in ["ts", "tailscale", "et"] {
+        for scheme in ["ts", "tailscale"] {
             let dns =
                 |servers: &str| load_text(&format!("dns:\n  default-nameserver: [{servers}]\n"));
             let mixed = dns(&format!("'{scheme}://192.0.2.1', 'udp://192.0.2.53'")).unwrap();
@@ -1149,7 +1147,7 @@ proxy-groups:
     #[test]
     fn an_include_all_group_names_the_set_aside_nodes_it_lost() {
         let profile = load_text(
-            "proxies:\n  - {name: hk-a, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: hk-b, type: easytier}\n\
+            "proxies:\n  - {name: hk-a, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: hk-b, type: zerotier}\n\
              proxy-groups:\n  - {name: HK, type: select, include-all-proxies: true, filter: hk}\n  \
              - {name: TS, type: select, include-all-proxies: true, filter: hk-b, empty-fallback: DIRECT}\n",
         )
@@ -1432,7 +1430,7 @@ proxy-providers:
     type: inline
     payload:
       - {name: c, type: socks5, server: 127.0.0.3, port: 1080}
-      - {name: d, type: easytier}
+      - {name: d, type: zerotier}
 proxy-groups:
   - {name: g, type: select, use: [sub]}
 ";

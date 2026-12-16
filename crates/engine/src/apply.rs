@@ -491,6 +491,7 @@ pub(crate) async fn build(
         profile,
         selections.clone(),
         env,
+        dns.outside_mesh(),
         &trust,
         mesh_outbound,
         options.default_test_url(),
@@ -659,6 +660,7 @@ async fn build_outbounds(
     mut profile: Profile,
     selections: Arc<SelectionStore>,
     env_factory: EnvFactory,
+    outside_mesh: Arc<dyn concord_common::HostResolver>,
     trust: &Arc<TrustStore>,
     mesh_outbound: Option<Arc<dyn concord_common::Outbound>>,
     default_url: concord_common::TestUrl,
@@ -666,6 +668,7 @@ async fn build_outbounds(
     let clock = shared.clock.clone();
     let mut ctx = BuildCtx::new(trust.clone(), shared.proxy_tasks.tasks())
         .with_home(home.clone())
+        .with_outside_mesh(outside_mesh)
         .with_clock(Arc::new(move || clock.now()));
     ctx.loopback = shared.loopback.clone();
     let extra_builtins: Vec<_> = mesh_outbound.into_iter().collect();

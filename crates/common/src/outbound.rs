@@ -3,7 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::Instant;
 
 use crate::addr::{Address, IpVersion, Network};
@@ -47,6 +47,7 @@ pub enum OutboundKind {
     AnyTls,
     ShadowQuic,
     Naive,
+    EasyTier,
 }
 
 impl OutboundKind {
@@ -81,6 +82,7 @@ impl OutboundKind {
             OutboundKind::AnyTls => "AnyTLS",
             OutboundKind::ShadowQuic => "ShadowQuic",
             OutboundKind::Naive => "Naive",
+            OutboundKind::EasyTier => "EasyTier",
         }
     }
 
@@ -97,7 +99,8 @@ impl OutboundKind {
             | OutboundKind::WireGuard
             | OutboundKind::Masque
             | OutboundKind::OpenVpn
-            | OutboundKind::Tailscale => true,
+            | OutboundKind::Tailscale
+            | OutboundKind::EasyTier => true,
             OutboundKind::Reject
             | OutboundKind::RejectDrop
             | OutboundKind::Pass
@@ -202,6 +205,12 @@ pub trait Outbound: Send + Sync + 'static {
     async fn resolve_udp(&self, _cx: &DialCx<'_>, _host: &str) -> Option<io::Result<UdpIp>> {
         None
     }
+
+    /// The node's own answer to a DNS query, for a nameserver that names the node, as
+    /// `easytier://` does; `None` when the node has no DNS of its own.
+    async fn exchange_dns(&self, _cx: &DialCx<'_>, _query: &[u8]) -> Option<io::Result<Vec<u8>>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -229,7 +238,36 @@ pub trait SocketFactory: Send + Sync {
         Ok(Box::new(self.connect_tcp(target, opts).await?))
     }
 
+    /// `connect_stream` to exactly `endpoint`, for a caller that applied `ip4p` itself and
+    /// decided something on the result.
+    async fn connect_endpoint(
+        &self,
+        endpoint: SocketAddr,
+        opts: &SockOpts,
+    ) -> io::Result<BoxStream> {
+        let _ = (endpoint, opts);
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
     fn bind_udp(&self, peer: IpAddr, opts: &SockOpts) -> io::Result<UdpSocket>;
+
+    /// A UDP socket on a chosen local address, for a node that sends to many peers from one port.
+    /// On an IPv6 address it takes IPv6 traffic only, as does `listen_tcp`.
+    fn bind_udp_at(&self, local: SocketAddr, opts: &SockOpts) -> io::Result<UdpSocket> {
+        let _ = (local, opts);
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// A TCP listener for a node's own peers. With `shared`, other sockets may bind its port.
+    fn listen_tcp(
+        &self,
+        local: SocketAddr,
+        shared: bool,
+        opts: &SockOpts,
+    ) -> io::Result<TcpListener> {
+        let _ = (local, shared, opts);
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
 
     /// Routes a socket another library opened the way this factory routes its own: `protect`, the
     /// interface binding and the routing mark. `dest` is where it connects; a socket bound for

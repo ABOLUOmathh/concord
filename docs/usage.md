@@ -23,6 +23,11 @@ and `cargo xtask dist` puts it beside the core. It needs the Go release named by
 line of `crates/tsnet/go/go.mod` and a C compiler for cgo (clang on macOS, MinGW on Windows). Without them the build
 warns and Concord runs without Tailscale.
 
+The EasyTier node is a Rust library with a workspace of its own in `plugins/easytier/`, which needs `protoc` to build.
+`cargo xtask dist --easytier` builds it and puts it beside the core, and without that flag the core runs without
+EasyTier; a debug build of Concord loads the file named by `CONCORD_EASYTIER_LIB`. Releases are built without it; the
+release workflow builds it only when run by hand with its `easytier` input.
+
 Android's `libconcord.so` is built by the embedding application with the Android NDK.
 
 ## Running

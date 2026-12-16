@@ -536,11 +536,11 @@
       "dns",
       "rematch",
       "gost-relay",
-      "naive"
+      "naive",
+      "easytier"
     ],
     "t2": [
       "tailscale",
-      "easytier",
       "zerotier",
       "sudoku",
       "trusttunnel"

@@ -20,7 +20,6 @@ use concord_common::{IpVersion, RawSocket};
 
 mod host;
 mod rx_ring;
-mod stage;
 #[cfg(feature = "test-support")]
 mod test_support;
 
@@ -120,10 +119,21 @@ pub struct Library {
     stop: StopFn,
     conn_ready: ReadyFn,
     runtime_bytes: Option<RuntimeBytesFn>,
-    _lib: Option<libloading::Library>,
+    _lib: Option<concord_dylib::Library>,
 }
 
 static LOADED: OnceLock<Result<Library, LoadError>> = OnceLock::new();
+
+/// `CONCORD_TSNET_SHA256` when Concord was built: `build.rs` sets it for a `CONCORD_TSNET_REQUIRED`
+/// build, to nothing where the library cannot be swapped; else the host, whose empty value
+/// `build.rs` refuses. Unset in development, where the library loads unchecked.
+const PINNED: Option<&str> = concord_dylib::pin(option_env!("CONCORD_TSNET_SHA256"));
+
+const SPEC: concord_dylib::Spec = concord_dylib::Spec {
+    file_name: LIBRARY_NAME,
+    stage_prefix: "concord-tsnet-",
+    memfd_name: c"concord-tsnet",
+};
 
 /// Elevated, only paths beside the core remain, which on macOS its caller can still redirect.
 fn candidates(elevated: bool) -> Vec<PathBuf> {
@@ -168,19 +178,21 @@ impl Library {
     fn load() -> Result<Library, LoadError> {
         let mut causes = Vec::new();
         let elevated = concord_platform::is_setuid_elevated();
-        let loaded =
-            candidates(elevated)
-                .into_iter()
-                .find_map(|path| match stage::open(&path, elevated) {
-                    Ok(stage::Opened::Loaded(lib)) => Some(
-                        kept_on_error(lib, Library::bind).map(|(fns, lib)| fns.into_library(lib)),
-                    ),
-                    Ok(stage::Opened::Missing(why)) => {
-                        causes.push(why);
-                        None
-                    }
-                    Err(err) => Some(Err(err)),
-                });
+        let loaded = candidates(elevated).into_iter().find_map(|path| {
+            // SAFETY: `candidates` gives only the places Concord ships this library to, and
+            // `PINNED` is the hash of the library this build was made with.
+            match unsafe { concord_dylib::open(&SPEC, &path, PINNED, elevated) } {
+                Ok(concord_dylib::Opened::Loaded(lib)) => Some(
+                    kept_on_error(lib, |lib| Library::bind(lib))
+                        .map(|(fns, lib)| fns.into_library(lib)),
+                ),
+                Ok(concord_dylib::Opened::Missing(why)) => {
+                    causes.push(why);
+                    None
+                }
+                Err(err) => Some(Err(err.into())),
+            }
+        });
         let result = loaded.unwrap_or_else(|| {
             Err(LoadError::NotFound {
                 name: LIBRARY_NAME.to_string(),
@@ -283,11 +295,11 @@ struct Bound {
 }
 
 impl Bound {
-    fn into_library(self, lib: libloading::Library) -> Library {
+    fn into_library(self, lib: concord_dylib::Library) -> Library {
         self.with_optional_lib(Some(lib))
     }
 
-    fn with_optional_lib(self, lib: Option<libloading::Library>) -> Library {
+    fn with_optional_lib(self, lib: Option<concord_dylib::Library>) -> Library {
         Library {
             runtime_bytes: self.runtime_bytes,
             start: self.start,

@@ -292,8 +292,8 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
 
 ## Not Supported
 
-- Outbound types, networks, TLS options and Shadowsocks plugins outside Concord's scope (among them easytier,
-  zerotier, sudoku, kcp, restls and kcptun): the node is set aside with a warning,
+- Outbound types, networks, TLS options and Shadowsocks plugins outside Concord's scope (among them zerotier,
+  sudoku, kcp, restls and kcptun): the node is set aside with a warning,
   also when the TLS option is given in xhttp `download-settings`. The full lists are the `T2_*` constants in
   `crates/config/src/proxy/parse.rs`.
 - A provider's `override.override-expr`: the provider gets no proxies and a warning, because its nodes must not run
@@ -503,6 +503,23 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   until the next apply. A core that a host drives ignores this key, with a warning, and takes the ports from
   `tailscaleInbound: {tcp, udp}` on each `config.apply`: an apply without the field opens none. mihomo has no
   equivalent; sing-box forwards every port and passes the connections through its router.
+- **EasyTier:** `type: easytier` nodes take mihomo's options and join the network with easytier-core, the engine mihomo
+  embeds, built as a separate library (`libconcord_easytier.so`, `libconcord_easytier.dylib` or `concord_easytier.dll`)
+  that Concord loads from beside the executable the first time such a node is used; a profile that uses none never
+  loads it, and without the library dials through the node fail and say so. Default builds and the releases do not
+  include it; it is built with `cargo xtask dist --easytier`. A release build loads only the library whose SHA-256 it
+  was built with. On Android an app that offers EasyTier ships the library in its APK. A node starts on first use, is
+  restarted with mihomo's backoff when it fails, and stops when a reload or a provider update removes it; `reset_network`,
+  and a TUN starting with auto-detected interfaces, restart a running node, and other network changes are left to
+  EasyTier's own reconnection. Dials into the overlay are IPv4, over TCP and UDP through Concord's user-space stack;
+  connections other nodes open to this node's own overlay address are not handed to local services. `et://node` and
+  `easytier://node` DNS servers answer A and PTR from the node's overlay. Without `dialer-proxy` the node's sockets
+  leave on the device, and a peer address the joined tailnet holds is refused; with one, all its TCP and UDP go through
+  that proxy and it opens no listeners. Peers are reached with `tcp://` and `udp://`; WebSocket and WireGuard peer
+  transports, FakeTCP, EasyTier's KCP and QUIC proxies and `txt://`, `srv://` and HTTP(S) peer discovery are not built
+  (the core mihomo embeds has no peer discovery either). Two nodes of one profile, or of one provider, may not share a
+  `state-dir`, and names that differ only in case count as one directory on every platform; nodes of different
+  providers are not compared.
 - **mieru:** both transports work against mihomo's mieru listener; the UDP transport with a `dialer-proxy` is
   rejected when the node is built, and padding statistics are approximated. The listener does not remember which
   users a source address authenticated: unless `user-hint-is-mandatory` is set, a connection that no hinted user
@@ -542,10 +559,9 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   set, and `inet6-address` and `loopback-address`, are ignored. The report warns for address changes and capture filters
   as described above. A boolean `auto-redirect` is ignored at `info`. An app that embeds Concord picks the apps
   that go through its TUN itself.
-- **DNS:** a `dhcp://<interface>` upstream runs as `system://` with a warning. An `et://`, `easytier://`, `ts://` or
-  `tailscale://` server is skipped with a warning: `ts://` and `tailscale://` are unnecessary because `mesh.tailscale`
-  resolves MagicDNS names and split-DNS suffixes automatically from the node's effective DNS snapshot, and Concord has
-  no `et://` DNS client. A list, such as `nameserver` or one `nameserver-policy` entry, left with no other server
+- **DNS:** a `dhcp://<interface>` upstream runs as `system://` with a warning. A `ts://` or `tailscale://` server is
+  skipped with a warning: they are unnecessary because `mesh.tailscale` resolves MagicDNS names and split-DNS suffixes
+  automatically from the node's effective DNS snapshot. A list, such as `nameserver` or one `nameserver-policy` entry, left with no other server
   answers REFUSED, and a `nameserver` left so drops `fallback` as well, so those names do not go to another resolver.
 - **Accepted without effect:** `inbound-tfo` (a non-empty value is noted at `info`).
 - **Deprecated fingerprint names:** `chrome_psk`, the other `chrome_*` variants and `randomized` are read as `chrome`

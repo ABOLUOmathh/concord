@@ -431,6 +431,12 @@ impl Stack {
         }
     }
 
+    /// Moves the stack's IPv4 address, for a tunnel that is assigned one after it starts, as
+    /// EasyTier's DHCP does.
+    pub(crate) fn set_v4(&self, addr: Option<std::net::Ipv4Addr>) {
+        lock(&self.inner).v4 = addr.map(IpAddr::V4);
+    }
+
     pub(crate) fn active(&self) -> usize {
         self.active.load(Ordering::Relaxed)
     }

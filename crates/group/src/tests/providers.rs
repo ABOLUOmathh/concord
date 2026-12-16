@@ -383,6 +383,48 @@ async fn an_http_provider_keeps_the_subscription_info_and_the_file() {
     assert_eq!(lock(&rig.fetcher.requests).len(), 1);
 }
 
+fn easytier_pair(second_dir: &str) -> String {
+    let node = |name: &str, dir: &str| {
+        format!(
+            "  - {{name: {name}, type: easytier, network-name: n, peers: ['tcp://192.0.2.1:11010'], state-dir: {dir}}}\n"
+        )
+    };
+    format!("proxies:\n{}{}", node("a", "et/one"), node("b", second_dir))
+}
+
+#[test]
+fn a_profile_with_two_nodes_on_one_state_dir_is_refused() {
+    let load = |dir: &str| {
+        let profile = profile(&easytier_pair(dir));
+        Rig::try_with(&profile, Arc::new(SelectionStore::new()), None).map(drop)
+    };
+    load("et/two").unwrap();
+    for same in ["./et/two/../one", "ET/One"] {
+        let refused = load(same).unwrap_err().to_string();
+        assert!(refused.contains("use the same state-dir"), "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn a_subscription_with_two_nodes_on_one_state_dir_leaves_the_cache_alone() {
+    let rig = Rig::new(HTTP_PROVIDER);
+    let url = "http://sub.test/list";
+    rig.fetcher.serve_with(url, 200, &[], &list(&["n1"]));
+    let provider = rig.out.provider("p").unwrap();
+    provider.update().await.unwrap();
+
+    for same in ["et/one", "ET/One"] {
+        rig.fetcher.serve_with(url, 200, &[], &easytier_pair(same));
+        let refused = provider.update().await.unwrap_err().to_string();
+        assert!(refused.contains("use the same state-dir"), "{refused}");
+        assert_eq!(names(&rig, "g"), ["n1"]);
+        assert_eq!(
+            std::fs::read_to_string(provider.path()).unwrap(),
+            list(&["n1"])
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_restart_reads_the_cached_file_and_info_without_the_network() {
     let first = Rig::new(HTTP_PROVIDER);
@@ -526,7 +568,7 @@ async fn an_unsupported_node_in_a_provider_is_listed_nowhere_but_still_named() {
     type: inline
     payload:
       - {name: ok, type: direct}
-      - {name: ghost, type: easytier}
+      - {name: ghost, type: zerotier}
 proxy-groups:
   - {name: g, type: select, use: [p]}
 ",
@@ -1035,7 +1077,7 @@ impl NodeFactory for PauseFactory {
     fn build_map(
         &self,
         map: &serde_json::Map<String, serde_json::Value>,
-        parsed: &mut dyn FnMut(&concord_config::proxy::ProxyDef),
+        parsed: &mut dyn FnMut(&mut concord_config::proxy::ProxyDef),
     ) -> Result<Built, String> {
         if map.get("name").and_then(serde_json::Value::as_str) == Some(self.pause_name) {
             self.entered.notify_one();

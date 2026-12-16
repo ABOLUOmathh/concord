@@ -336,7 +336,7 @@ async fn a_quarantined_provider_node_is_rejected_when_selected() {
     type: inline
     payload:
       - {name: good, type: direct}
-      - {name: ts, type: easytier}
+      - {name: ts, type: zerotier}
 proxy-groups:
   - {name: g, type: select, use: [p]}
 ",
@@ -352,7 +352,7 @@ async fn a_selector_pinned_on_a_node_the_config_dropped_is_rejected() {
     let rig = Rig::new(
         "proxies:
   - {name: a, type: direct}
-  - {name: ts, type: easytier}
+  - {name: ts, type: zerotier}
 proxy-groups:
   - {name: g, type: select, proxies: [a, ts]}
 ",
@@ -368,7 +368,7 @@ async fn a_group_whose_only_members_are_quarantined_is_rejected_unless_it_says_o
   p:
     type: inline
     payload:
-      - {name: ts, type: easytier}
+      - {name: ts, type: zerotier}
 ";
     let rig = Rig::new(&format!(
         "{payload}proxy-groups:\n  - {{name: g, type: select, use: [p]}}\n  - {{name: kept, type: select, use: [p], empty-fallback: DIRECT}}\n"
@@ -491,7 +491,7 @@ proxy-groups:
     };
     let member = rig.out.smart_member(&chain).unwrap();
     let provider = rig.out.provider("p").unwrap();
-    for kind in ["direct", "easytier"] {
+    for kind in ["direct", "zerotier"] {
         let body = format!("proxies: [{{name: lb, type: {kind}}}]");
         provider.side_load(body.into_bytes()).await.unwrap();
         assert!(rig.out.group("lb").is_none());

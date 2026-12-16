@@ -78,6 +78,13 @@ Dependencies that need a note:
     tailscale/go-winio;
   - Apache-2.0: golang/groupcache, pires/go-proxyproto, safchain/ethtool, go4.org/mem;
   - GPL-3.0: metacubex/randv2.
+- **The EasyTier library** (`plugins/easytier`, built into `libconcord_easytier` and put beside the core only by
+  `cargo xtask dist --easytier`) links
+  `easytier-core` and `easytier-proto` from https://github.com/EasyTier/EasyTier at
+  `2abb1676b475947e46c527b57acc5f296cb48482`, LGPL-3.0, Copyright (c) the EasyTier authors. `easytier-proto` is built
+  from the changed copy in `plugins/easytier/vendor/`, described in `plugins/easytier/vendor/PATCHES.md`. Its other
+  Rust dependencies are under the licences `plugins/easytier/deny.toml` allows; `cargo deny list` in that directory
+  prints them.
 - **`assets/ca-certificates.crt`** is embedded into the core as the CA bundle. The file in this repository is empty;
   CI fills it before building (Concord's `Check` job, and FlClash's build jobs for the copy they check out). If it is
   filled from Mozilla's root store, that data is MPL-2.0.

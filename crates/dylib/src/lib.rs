@@ -1,42 +1,99 @@
-//! A packaged Concord pins the library to the SHA-256 it was built with, as FlClash's Helper pins
-//! the Core it starts with privileges: a library swapped in beside the Core must not run in it.
-//! The bytes are checked, then loaded from where nobody else can change them: an anonymous
-//! memfd on Linux, elsewhere a directory made new for this process that only it may write.
+#![allow(
+    unsafe_code,
+    reason = "loads shared libraries, and stages them through libc and the Windows API"
+)]
 
+//! Loads one of the libraries Concord ships beside itself. A packaged Concord pins each to the
+//! SHA-256 it was built with, as FlClash's Helper pins the Core it starts with privileges: a
+//! library swapped in beside the Core must not run in it. The bytes are checked, then loaded from
+//! where nobody else can change them: an anonymous memfd on Linux, elsewhere a directory made new
+//! for this process that only it may write.
+//!
+//! Which paths are tried is the caller's policy.
+
+use std::ffi::CStr;
 use std::fs;
 use std::io::{self, Write as _};
+use std::ops::Deref;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use crate::LoadError;
+pub struct Spec {
+    pub file_name: &'static str,
+    /// Names this library's staging directories, and nothing else's: a load removes the ones
+    /// earlier starts left under it.
+    pub stage_prefix: &'static str,
+    pub memfd_name: &'static CStr,
+}
 
-/// `CONCORD_TSNET_SHA256` when Concord was built: `build.rs` sets it for a `CONCORD_TSNET_REQUIRED`
-/// build, to nothing where the library cannot be swapped; else the host, whose empty value
-/// `build.rs` refuses. Unset in development, where the library loads unchecked.
-const PINNED: Option<&str> = pin(option_env!("CONCORD_TSNET_SHA256"));
+#[derive(Debug)]
+pub enum Error {
+    Mismatch {
+        path: String,
+        found: Option<String>,
+        pinned: &'static str,
+    },
+    Stage(String),
+}
 
-const fn pin(variable: Option<&str>) -> Option<&str> {
+pub struct Library {
+    lib: libloading::Library,
+    /// glibc returns a loaded object for a name it has seen, and `/proc/self/fd/N` names whatever
+    /// holds N now: a memfd closed here would hand the next one staged this library.
+    _staged: Option<fs::File>,
+}
+
+impl Deref for Library {
+    type Target = libloading::Library;
+
+    fn deref(&self) -> &libloading::Library {
+        &self.lib
+    }
+}
+
+impl From<libloading::Library> for Library {
+    fn from(lib: libloading::Library) -> Self {
+        Library { lib, _staged: None }
+    }
+}
+
+/// An empty pin is what a build script leaves where it pins nothing.
+#[must_use]
+pub const fn pin(variable: Option<&str>) -> Option<&str> {
     match variable {
         Some(pin) if !pin.is_empty() => Some(pin),
         _ => None,
     }
 }
-#[cfg(any(not(target_os = "linux"), test))]
-const STAGE_PREFIX: &str = "concord-tsnet-";
-
-pub(crate) enum Opened {
-    Loaded(libloading::Library),
+pub enum Opened {
+    Loaded(Library),
     /// Nothing loadable at this path; the next candidate may have it.
     Missing(String),
 }
 
-pub(crate) fn open(path: &Path, elevated: bool) -> Result<Opened, LoadError> {
-    let Some(pinned) = PINNED else {
-        // SAFETY: the library is Concord's own Go build; loading runs the Go runtime's
-        // initialisers, which start its threads and touch no state of this process.
+/// Opens `path`: as it is without a pin, else from a checked copy of its bytes.
+///
+/// # Errors
+///
+/// A file that does not match `pinned`, or whose checked copy does not load. Neither is a reason
+/// to try another path.
+///
+/// # Safety
+///
+/// Loading runs the library's initialisers in this process, and unloading it its finalisers.
+/// `path` must be somewhere the caller trusts a library from, and `pinned` the hash of a library
+/// it trusts: a matching hash says only that the bytes are those.
+pub unsafe fn open(
+    spec: &Spec,
+    path: &Path,
+    pinned: Option<&'static str>,
+    elevated: bool,
+) -> Result<Opened, Error> {
+    let Some(pinned) = pinned else {
+        // SAFETY: the caller vouches for `path`.
         return Ok(match unsafe { libloading::Library::new(path) } {
-            Ok(lib) => Opened::Loaded(lib),
+            Ok(lib) => Opened::Loaded(lib.into()),
             Err(err) => Opened::Missing(format!("{}: {err}", path.display())),
         });
     };
@@ -45,9 +102,9 @@ pub(crate) fn open(path: &Path, elevated: bool) -> Result<Opened, LoadError> {
         Err(err) => return Ok(Opened::Missing(format!("{}: {err}", path.display()))),
     };
     check(path, &bytes, pinned, elevated)?;
-    load(&bytes)
+    load(spec, &bytes)
         .map(Opened::Loaded)
-        .map_err(|err| LoadError::Stage(err.to_string()))
+        .map_err(|err| Error::Stage(err.to_string()))
 }
 
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
@@ -70,7 +127,7 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// Elevated, it keeps the hash it found to itself: the file may be one only root may read.
-fn check(path: &Path, bytes: &[u8], pinned: &'static str, elevated: bool) -> Result<(), LoadError> {
+fn check(path: &Path, bytes: &[u8], pinned: &'static str, elevated: bool) -> Result<(), Error> {
     let found: String = Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -78,7 +135,7 @@ fn check(path: &Path, bytes: &[u8], pinned: &'static str, elevated: bool) -> Res
     if found.eq_ignore_ascii_case(pinned) {
         return Ok(());
     }
-    Err(LoadError::Mismatch {
+    Err(Error::Mismatch {
         path: path.display().to_string(),
         found: (!elevated).then_some(found),
         pinned,
@@ -86,10 +143,10 @@ fn check(path: &Path, bytes: &[u8], pinned: &'static str, elevated: bool) -> Res
 }
 
 #[cfg(target_os = "linux")]
-fn load(bytes: &[u8]) -> io::Result<libloading::Library> {
+fn load(spec: &Spec, bytes: &[u8]) -> io::Result<Library> {
     use std::os::fd::{AsRawFd, FromRawFd};
     // SAFETY: a valid NUL-terminated name and flags; the result is checked below.
-    let fd = unsafe { libc::memfd_create(c"concord-tsnet".as_ptr(), libc::MFD_CLOEXEC) };
+    let fd = unsafe { libc::memfd_create(spec.memfd_name.as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -98,18 +155,22 @@ fn load(bytes: &[u8]) -> io::Result<libloading::Library> {
     file.write_all(bytes)?;
     let path = format!("/proc/self/fd/{}", file.as_raw_fd());
     // SAFETY: as in `open`; the bytes are the checked library, which nobody else can reach.
-    unsafe { libloading::Library::new(path) }.map_err(io::Error::other)
+    let lib = unsafe { libloading::Library::new(path) }.map_err(io::Error::other)?;
+    Ok(Library {
+        lib,
+        _staged: Some(file),
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
-fn load(bytes: &[u8]) -> io::Result<libloading::Library> {
+fn load(spec: &Spec, bytes: &[u8]) -> io::Result<Library> {
     let root = stage_root(concord_platform::is_setuid_elevated())?;
-    let copy = stage(bytes, &root)?;
+    let copy = stage(spec, bytes, &root)?;
     // SAFETY: as in `open`; the copy is the checked library in a directory only this process's
     // user may write.
     let lib = unsafe { libloading::Library::new(&copy) }.map_err(io::Error::other)?;
-    remove_stale(&root, copy.parent());
-    Ok(lib)
+    remove_stale(spec, &root, copy.parent());
+    Ok(lib.into())
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -180,13 +241,17 @@ fn trusted_root(dir: &Path) -> io::Result<std::path::PathBuf> {
 
 /// Writes the checked bytes into a directory made new for this process under `temp`.
 #[cfg(any(not(target_os = "linux"), test))]
-fn stage(bytes: &[u8], temp: &Path) -> io::Result<std::path::PathBuf> {
+fn stage(spec: &Spec, bytes: &[u8], temp: &Path) -> io::Result<std::path::PathBuf> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    let dir = temp.join(format!("{STAGE_PREFIX}{}-{stamp}", std::process::id()));
+    let dir = temp.join(format!(
+        "{}{}-{stamp}",
+        spec.stage_prefix,
+        std::process::id()
+    ));
     private_dir(&dir)?;
-    let copy = dir.join(crate::LIBRARY_NAME);
+    let copy = dir.join(spec.file_name);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -203,7 +268,7 @@ fn stage(bytes: &[u8], temp: &Path) -> io::Result<std::path::PathBuf> {
 /// processes loading for the first time at once. A copy another process has loaded stays
 /// mapped on Unix; on Windows it cannot be removed and goes at a later start.
 #[cfg(any(not(target_os = "linux"), test))]
-fn remove_stale(temp: &Path, keep: Option<&Path>) {
+fn remove_stale(spec: &Spec, temp: &Path, keep: Option<&Path>) {
     let Ok(entries) = fs::read_dir(temp) else {
         return;
     };
@@ -211,7 +276,7 @@ fn remove_stale(temp: &Path, keep: Option<&Path>) {
         let ours = entry
             .file_name()
             .to_str()
-            .is_some_and(|name| name.starts_with(STAGE_PREFIX));
+            .is_some_and(|name| name.starts_with(spec.stage_prefix));
         if ours && Some(entry.path().as_path()) != keep && owned(&entry.path()) {
             let _ = fs::remove_dir_all(entry.path());
         }
@@ -284,6 +349,12 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    const SPEC: Spec = Spec {
+        file_name: "libsample.so",
+        stage_prefix: "concord-sample-",
+        memfd_name: c"concord-sample",
+    };
+
     #[test]
     fn what_the_build_script_leaves_empty_is_no_pin() {
         assert_eq!(pin(Some("")), None);
@@ -291,19 +362,61 @@ mod tests {
         assert_eq!(pin(Some("ab")), Some("ab"));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_pinned_libraries_loaded_in_turn_are_each_themselves() {
+        let temp = tempfile::tempdir().unwrap();
+        let build = |value: u8| {
+            let source = temp.path().join(format!("lib{value}.c"));
+            fs::write(&source, format!("int which(void) {{ return {value}; }}\n")).unwrap();
+            let out = temp.path().join(format!("lib{value}.so"));
+            let status = std::process::Command::new("cc")
+                .args(["-shared", "-fPIC", "-o"])
+                .arg(&out)
+                .arg(&source)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let pin = Sha256::digest(fs::read(&out).unwrap())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            (out, &*pin.leak())
+        };
+        let which = |path: &Path, pin: &'static str| {
+            // SAFETY: the library was compiled above from a source with no initialisers.
+            let opened = unsafe { open(&SPEC, path, Some(pin), false) };
+            let Ok(Opened::Loaded(lib)) = opened else {
+                panic!("{} did not load", path.display());
+            };
+            // SAFETY: `which` takes nothing and returns an int, as compiled above.
+            let value = unsafe { lib.get::<unsafe extern "C" fn() -> i32>(b"which").unwrap()() };
+            std::mem::forget(lib);
+            value
+        };
+        for order in [[1, 2], [4, 3]] {
+            for value in order {
+                let (path, pin) = build(value);
+                assert_eq!(which(&path, pin), i32::from(value));
+            }
+        }
+    }
+
     #[test]
     fn a_library_that_does_not_match_its_pin_is_refused() {
-        let bytes = b"not the library";
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lib");
+        fs::write(&path, b"not the library").unwrap();
         let pin = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-        assert!(matches!(
-            check(Path::new("lib"), bytes, pin, false),
-            Err(LoadError::Mismatch { found: Some(_), .. })
-        ));
-        assert!(matches!(
-            check(Path::new("lib"), bytes, pin, true),
-            Err(LoadError::Mismatch { found: None, .. })
-        ));
-        assert!(check(Path::new("lib"), b"", pin, true).is_ok());
+        for elevated in [false, true] {
+            // SAFETY: the file is no library, so nothing in it can run.
+            let opened = unsafe { open(&SPEC, &path, Some(pin), elevated) };
+            let Err(Error::Mismatch { found, .. }) = opened else {
+                panic!("the pin was not held against the file");
+            };
+            assert_eq!(found.is_some(), !elevated);
+        }
+        assert!(check(&path, b"", pin, true).is_ok());
     }
 
     #[cfg(unix)]
@@ -374,16 +487,16 @@ mod tests {
     #[test]
     fn a_copy_lands_in_a_fresh_private_directory_and_old_ones_go_once_it_is_loaded() {
         let temp = tempfile::tempdir().unwrap();
-        let stale = temp.path().join(format!("{STAGE_PREFIX}1"));
+        let stale = temp.path().join(format!("{}1", SPEC.stage_prefix));
         fs::create_dir(&stale).unwrap();
-        fs::write(stale.join(crate::LIBRARY_NAME), b"old").unwrap();
-        let unrelated = temp.path().join("other");
+        fs::write(stale.join(SPEC.file_name), b"old").unwrap();
+        let unrelated = temp.path().join("concord-other-1");
         fs::create_dir(&unrelated).unwrap();
 
-        let copy = stage(b"library", temp.path()).unwrap();
+        let copy = stage(&SPEC, b"library", temp.path()).unwrap();
         assert_eq!(fs::read(&copy).unwrap(), b"library");
         assert!(stale.exists(), "a copy goes only once this one is loaded");
-        remove_stale(temp.path(), copy.parent());
+        remove_stale(&SPEC, temp.path(), copy.parent());
         assert!(!stale.exists() && unrelated.exists() && copy.exists());
         #[cfg(unix)]
         {
@@ -396,9 +509,9 @@ mod tests {
             let file_mode = fs::metadata(&copy).unwrap().permissions().mode();
             assert_eq!(file_mode & 0o777, 0o500);
         }
-        let again = stage(b"again", temp.path()).unwrap();
+        let again = stage(&SPEC, b"again", temp.path()).unwrap();
         assert!(copy.exists(), "staging leaves another start's copy alone");
-        remove_stale(temp.path(), again.parent());
+        remove_stale(&SPEC, temp.path(), again.parent());
         assert!(!copy.exists() && again.exists());
     }
 

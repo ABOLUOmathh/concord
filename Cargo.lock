@@ -427,6 +427,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "clap",
+ "concord-easytier-host",
  "concord-ipc",
  "concord-test-support",
  "concord-tsnet",
@@ -1060,6 +1061,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "concord-dylib"
+version = "0.1.0"
+dependencies = [
+ "concord-platform",
+ "libc",
+ "libloading 0.9.0",
+ "sha2",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "concord-easytier-abi"
+version = "0.1.0"
+
+[[package]]
+name = "concord-easytier-host"
+version = "0.1.0"
+dependencies = [
+ "concord-dylib",
+ "concord-easytier-abi",
+ "concord-platform",
+ "libloading 0.9.0",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "concord-engine"
 version = "0.1.0"
 dependencies = [
@@ -1342,6 +1371,7 @@ dependencies = [
  "concord-common",
  "concord-config",
  "concord-dns",
+ "concord-easytier-host",
  "concord-net",
  "concord-netstack",
  "concord-platform",
@@ -1538,6 +1568,7 @@ name = "concord-tsnet"
 version = "0.1.0"
 dependencies = [
  "concord-common",
+ "concord-dylib",
  "concord-platform",
  "libc",
  "libloading 0.9.0",
@@ -1547,7 +1578,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -46,24 +46,24 @@ fn assert_warns_on(text: &str, code: &str, path: &str, platforms: &[Platform]) {
 fn trigger(cause: Cause) -> (&'static str, &'static str, &'static [Platform]) {
     match cause {
         Cause::ProxyQuarantined => (
-            "proxies:\n  - {name: ts, type: easytier}\n",
+            "proxies:\n  - {name: ts, type: zerotier}\n",
             "proxies.ts",
             EVERYWHERE,
         ),
         Cause::GroupMembersDropped => (
-            "proxies:\n  - {name: ts, type: easytier}\n\
+            "proxies:\n  - {name: ts, type: zerotier}\n\
              proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT, ts]}\n",
             "proxy-groups.g",
             EVERYWHERE,
         ),
         Cause::GroupRefused => (
-            "proxies:\n  - {name: ts, type: easytier}\n\
+            "proxies:\n  - {name: ts, type: zerotier}\n\
              proxy-groups:\n  - {name: g, type: select, proxies: [ts]}\n",
             "proxy-groups.g",
             EVERYWHERE,
         ),
         Cause::GroupDefaultIgnored => (
-            "proxies:\n  - {name: ts, type: easytier}\n\
+            "proxies:\n  - {name: ts, type: zerotier}\n\
              proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT, ts], default-selected: ts}\n",
             "proxy-groups.g",
             EVERYWHERE,
@@ -84,12 +84,12 @@ fn trigger(cause: Cause) -> (&'static str, &'static str, &'static [Platform]) {
             EVERYWHERE,
         ),
         Cause::DnsUpstreamSkipped => (
-            "dns:\n  nameserver: ['et://node', 8.8.8.8]\n",
+            "dns:\n  nameserver: ['ts://node', 8.8.8.8]\n",
             "dns.nameserver[0]",
             EVERYWHERE,
         ),
         Cause::DnsFallbackDropped => (
-            "dns:\n  nameserver: ['et://node']\n  fallback: [8.8.8.8]\n",
+            "dns:\n  nameserver: ['ts://node']\n  fallback: [8.8.8.8]\n",
             "dns.fallback",
             EVERYWHERE,
         ),
@@ -474,7 +474,7 @@ fn a_note_on_the_default_tuic_listener_is_about_it() {
 #[test]
 fn a_node_set_aside_for_its_dialer_is_named() {
     let found = notice(
-        "proxies:\n  - {name: ts, type: easytier}\n  \
+        "proxies:\n  - {name: ts, type: zerotier}\n  \
          - {name: b, type: socks5, server: 127.0.0.1, port: 1, dialer-proxy: ts}\n",
         "proxy_quarantined",
         "proxies.b",

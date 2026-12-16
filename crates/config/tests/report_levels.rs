@@ -3,7 +3,7 @@ use concord_config::{Level, LoadOptions, Platform, Profile, load_str};
 const NODES: &str = "\
 proxies:
   - {name: a, type: socks5, server: 127.0.0.1, port: 1080}
-  - {name: ts, type: easytier}
+  - {name: ts, type: zerotier}
 ";
 
 /// Linux, where every key mihomo acts on anywhere is acted on.
@@ -46,7 +46,7 @@ fn what_changes_where_traffic_goes_or_which_nodes_work_is_a_warning() {
     ] {
         assert_reported(&groups, Level::Warning, code, path);
     }
-    let chained = "proxies:\n  - {name: ts, type: easytier}\n  \
+    let chained = "proxies:\n  - {name: ts, type: zerotier}\n  \
                    - {name: b, type: socks5, server: 127.0.0.1, port: 1, dialer-proxy: ts}\n";
     assert_reported(chained, Level::Warning, "proxy_quarantined", "proxies.b");
     assert_reported(
@@ -65,9 +65,9 @@ fn what_changes_where_traffic_goes_or_which_nodes_work_is_a_warning() {
 
 #[test]
 fn what_changes_how_dns_resolves_is_a_warning() {
-    let skipped = "dns:\n  nameserver: ['et://node', 8.8.8.8]\n";
+    let skipped = "dns:\n  nameserver: ['ts://node', 8.8.8.8]\n";
     assert_reported(skipped, Level::Warning, "not_applied", "dns.nameserver[0]");
-    let dropped = "dns:\n  nameserver: ['et://node']\n  fallback: [8.8.8.8]\n";
+    let dropped = "dns:\n  nameserver: ['ts://node']\n  fallback: [8.8.8.8]\n";
     assert_reported(dropped, Level::Warning, "not_applied", "dns.fallback");
     let dhcp = "dns:\n  enable: true\n  nameserver: ['dhcp://en0']\n";
     let found = levels(dhcp);

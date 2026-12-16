@@ -46,6 +46,8 @@ pub enum UpstreamScheme {
     System,
     Dhcp(String),
     Rcode(Rcode),
+    /// An `easytier` node's overlay names, answered by that node.
+    EasyTier,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,7 +204,18 @@ pub fn parse_upstream(server: &str) -> Result<Upstream> {
                 Rcode::parse(&name).ok_or_else(|| ConfigError::new("unsupported RCode type"))?;
             make(UpstreamScheme::Rcode(code), name, 0, String::new())
         }
-        "et" | "easytier" | "ts" | "tailscale" => {
+        "et" | "easytier" => {
+            if hostport.is_empty() {
+                return Err(ConfigError::new("missing EasyTier proxy name"));
+            }
+            make(
+                UpstreamScheme::EasyTier,
+                hostport.to_string(),
+                0,
+                String::new(),
+            )
+        }
+        "ts" | "tailscale" => {
             return Err(ConfigError::new(format!(
                 "unsupported DNS scheme {scheme}://, it names a node this core sets aside"
             )));
@@ -220,7 +233,6 @@ pub fn parse_upstream(server: &str) -> Result<Upstream> {
 fn overlay(server: &str) -> Option<&'static str> {
     let scheme = server.split_once("://").map_or("", |(scheme, _)| scheme);
     match scheme.to_ascii_lowercase().as_str() {
-        "et" | "easytier" => Some("easytier DNS is not supported by this core"),
         "ts" | "tailscale" => Some(
             "DNS through a tailscale node is not supported by this core; the node still carries connections",
         ),
@@ -883,12 +895,22 @@ mod tests {
     }
 
     #[test]
+    fn easytier_servers_name_their_node() {
+        for text in ["easytier://office", "et://office"] {
+            let up = parse_upstream(text).unwrap();
+            assert_eq!(
+                (up.scheme, up.host.as_str()),
+                (UpstreamScheme::EasyTier, "office")
+            );
+        }
+    }
+
+    #[test]
     fn unsupported_forms_are_errors() {
         for bad in [
             "ts://node",
             "tailscale://node",
-            "et://node",
-            "easytier://node",
+            "easytier://",
             "ftp://x",
             "rcode://nope",
             "tcp://a:b:c:d",
