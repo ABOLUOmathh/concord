@@ -2380,12 +2380,18 @@ rules:
             ("/r", "other.test\n".to_string()),
         ]))
         .await;
+        // The fetches are DIRECT: the rules would dial them through `G`, whose node is unreachable.
         rig.apply(&format!(
             "{dns}
 proxy-providers:
-  sub: {{type: http, url: http://{server}/p, path: providers/p.yaml}}
+  sub:
+    type: http
+    url: http://{server}/p
+    path: providers/p.yaml
+    proxy: DIRECT
+    payload: [{{name: one, type: socks5, server: 192.0.2.1, port: 1080}}]
 rule-providers:
-  local: {{type: http, behavior: domain, format: text, url: http://{server}/r, path: rules/r.txt}}
+  local: {{type: http, behavior: domain, format: text, url: http://{server}/r, path: rules/r.txt, proxy: DIRECT}}
 proxy-groups:
   - {{name: G, type: select, use: [sub]}}
   - {{name: other, type: select, proxies: [DIRECT, REJECT]}}
@@ -2396,6 +2402,11 @@ rules:
         ))
         .await
         .unwrap();
+        assert_eq!(
+            rig.selected("G").as_deref(),
+            Some("one"),
+            "a pick changed by the first load moves the route version after the loaded event"
+        );
         rig.engine.start_listeners().await;
         assert!(wait_loaded(rig, "local").await && wait_loaded(rig, "sub").await);
         assert_eq!(rig.selected("G").as_deref(), Some("one"));
