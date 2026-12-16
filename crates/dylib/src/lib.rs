@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 pub struct Spec {
     pub file_name: &'static str,
     /// Names this library's staging directories, and nothing else's: a load removes the ones
-    /// earlier starts left under it.
+    /// processes now gone left under it.
     pub stage_prefix: &'static str,
     pub memfd_name: &'static CStr,
 }
@@ -263,24 +263,60 @@ fn stage(spec: &Spec, bytes: &[u8], temp: &Path) -> io::Result<std::path::PathBu
     Ok(copy)
 }
 
-/// Copies other starts left, once this one loaded its own (`keep`). A copy another process
-/// staged and has yet to load goes too, and that process then fails to load: it takes two
-/// processes loading for the first time at once. A copy another process has loaded stays
-/// mapped on Unix; on Windows it cannot be removed and goes at a later start.
+/// Copies earlier starts left, once this one loaded its own (`keep`). A running process's copy
+/// stays: it may have staged it and not loaded it yet.
 #[cfg(any(not(target_os = "linux"), test))]
 fn remove_stale(spec: &Spec, temp: &Path, keep: Option<&Path>) {
     let Ok(entries) = fs::read_dir(temp) else {
         return;
     };
     for entry in entries.flatten() {
-        let ours = entry
+        let abandoned = entry
             .file_name()
             .to_str()
-            .is_some_and(|name| name.starts_with(spec.stage_prefix));
-        if ours && Some(entry.path().as_path()) != keep && owned(&entry.path()) {
+            .and_then(|name| name.strip_prefix(spec.stage_prefix))
+            .is_some_and(|rest| !staged_by_another_running_process(rest));
+        if abandoned && Some(entry.path().as_path()) != keep && owned(&entry.path()) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// `rest` is what `stage` puts after the prefix: `<pid>-<stamp>`.
+#[cfg(any(not(target_os = "linux"), test))]
+fn staged_by_another_running_process(rest: &str) -> bool {
+    let pid = rest.split_once('-').and_then(|(pid, _)| pid.parse().ok());
+    pid.is_some_and(|pid| pid != std::process::id() && process_exists(pid))
+}
+
+#[cfg(all(unix, any(not(target_os = "linux"), test)))]
+fn process_exists(pid: u32) -> bool {
+    let Ok(pid @ 1..) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 is not delivered; the call only looks the process up.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(windows)]
+fn process_exists(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: takes no pointers; the handle is checked and closed below.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if process.is_null() {
+        let refused = io::Error::last_os_error().raw_os_error();
+        return refused != i32::try_from(ERROR_INVALID_PARAMETER).ok();
+    }
+    // A process that exited keeps its id, signalled, while anyone holds a handle to it.
+    // SAFETY: `process` is the live handle opened above.
+    let exited = unsafe { WaitForSingleObject(process, 0) } == WAIT_OBJECT_0;
+    // SAFETY: as above, and it is not used after this.
+    unsafe { CloseHandle(process) };
+    !exited
 }
 
 #[cfg(all(unix, any(not(target_os = "linux"), test)))]
@@ -487,7 +523,9 @@ mod tests {
     #[test]
     fn a_copy_lands_in_a_fresh_private_directory_and_old_ones_go_once_it_is_loaded() {
         let temp = tempfile::tempdir().unwrap();
-        let stale = temp.path().join(format!("{}1", SPEC.stage_prefix));
+        let stale = temp
+            .path()
+            .join(format!("{}{}-1", SPEC.stage_prefix, i32::MAX));
         fs::create_dir(&stale).unwrap();
         fs::write(stale.join(SPEC.file_name), b"old").unwrap();
         let unrelated = temp.path().join("concord-other-1");
@@ -513,6 +551,62 @@ mod tests {
         assert!(copy.exists(), "staging leaves another start's copy alone");
         remove_stale(&SPEC, temp.path(), again.parent());
         assert!(!copy.exists() && again.exists());
+    }
+
+    #[test]
+    fn a_copy_another_process_has_yet_to_load_outlives_this_ones_cleanup() {
+        use std::io::{BufRead as _, BufReader, Read as _};
+        use std::process::{Command, Stdio};
+
+        const ROOT: &str = "CONCORD_DYLIB_TEST_STAGE_ROOT";
+        const STAGED: &str = "staged";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let copy = stage(&SPEC, b"theirs", Path::new(&root)).unwrap();
+            println!("\n{STAGED}");
+            io::stdin().read_exact(&mut [0]).unwrap();
+            assert_eq!(fs::read(&copy).unwrap(), b"theirs");
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let name =
+            format!("{module}::a_copy_another_process_has_yet_to_load_outlives_this_ones_cleanup");
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture"])
+            .env(ROOT, temp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(other.stdout.take().unwrap());
+        let mut line = String::new();
+        while line.trim_end() != STAGED {
+            line.clear();
+            assert_ne!(
+                out.read_line(&mut line).unwrap(),
+                0,
+                "the other process staged nothing"
+            );
+        }
+
+        let own = stage(&SPEC, b"ours", temp.path()).unwrap();
+        remove_stale(&SPEC, temp.path(), own.parent());
+        other.stdin.take().unwrap().write_all(&[0]).unwrap();
+        out.read_to_string(&mut line).unwrap();
+        assert!(other.wait().unwrap().success(), "{line}");
+
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+        remove_stale(&SPEC, temp.path(), own.parent());
+        let left: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(
+            left,
+            [own.parent().unwrap()],
+            "it goes once its process has"
+        );
     }
 
     #[cfg(unix)]
