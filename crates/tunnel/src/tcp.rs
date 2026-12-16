@@ -92,7 +92,7 @@ pub(crate) async fn handle(inner: Arc<Inner>, meta: FlowMeta, stream: BoxStream)
                 flow: &tap,
             };
             let outcome = relay(local, remote, &meter, &cancel).await;
-            tap.finish(flow_end(&outcome));
+            tap.finish(flow_end(&outcome, tracked.record.start));
             outcome
         }
         None => relay(local, remote, &TrackedMeter(tracked), &cancel).await,
@@ -108,7 +108,7 @@ pub(crate) fn end_of(outcome: &RelayOutcome) -> ConnEnd {
             None => EndReason::Finished,
         }),
         RelayEnd::Cancelled => ConnEnd::new(EndReason::Core),
-        RelayEnd::Error(err) => ConnEnd::of_error(err),
+        RelayEnd::Error(err) | RelayEnd::SecondFailed(err) => ConnEnd::of_error(err),
     }
 }
 

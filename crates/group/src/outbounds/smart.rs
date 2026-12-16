@@ -87,8 +87,14 @@ impl Outbounds {
         self.smart_on(chain).next().is_some()
     }
 
+    pub fn network_epoch(&self) -> u64 {
+        self.shared.network.current()
+    }
+
+    /// `epoch` is the network the dial began on; a failure that outlived it is dropped.
     pub fn smart_dial_failed(
         &self,
+        epoch: u64,
         chain: &[Arc<str>],
         site: Option<&str>,
         err: &io::Error,
@@ -99,12 +105,18 @@ impl Outbounds {
             return;
         };
         let now = Stamp::now();
-        for on in self.smart_on(chain) {
-            let actions =
-                on.owner
-                    .state()
-                    .dial_failed(now, on.member, site, kind, elapsed, corroborated);
-            run(on.group, actions);
+        let booked = self.shared.network.publish_on(epoch, || {
+            self.smart_on(chain)
+                .map(|on| {
+                    let state = on.owner.state();
+                    let actions =
+                        state.dial_failed(now, on.member, site, kind, elapsed, corroborated);
+                    (on.group, actions)
+                })
+                .collect::<Vec<_>>()
+        });
+        for (group, actions) in booked.into_iter().flatten() {
+            run(group, actions);
         }
     }
 

@@ -10,11 +10,15 @@ mod flow;
 mod latency;
 mod node;
 mod owner;
+#[cfg(test)]
+mod replay_tests;
 mod select;
 mod site;
 #[cfg(test)]
 mod site_tests;
 mod stamp;
+#[cfg(test)]
+mod tail_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -378,7 +382,7 @@ impl SmartState {
 
     pub fn reset_network(&self, _now: Stamp) -> Actions {
         let mut book = lock(&self.book);
-        book.reset();
+        book.reset(self.flows.load(Ordering::Relaxed));
         Actions {
             probe_all: true,
             refresh: true,
