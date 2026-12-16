@@ -87,13 +87,15 @@ fn what_changes_how_dns_resolves_is_a_warning() {
 
 #[test]
 fn only_a_tun_key_that_moves_the_capture_scope_is_a_warning() {
-    let text = "tun:\n  enable: true\n  exclude-uid-range: ['1:2']\n  auto-redirect: true\n  \
-                route-address-set: [x]\n  \
+    let text = "tun:\n  enable: true\n  exclude-uid-range: ['1:2']\n  \
                 include-package: [a.b]\n  exclude-package: [c.d]\n  include-android-user: [0]\n  \
                 dns-mode: fake\n";
-    for path in ["tun.exclude-uid-range", "tun.route-address-set"] {
-        assert_reported(text, Level::Warning, "unsupported_key", path);
-    }
+    assert_reported(
+        text,
+        Level::Warning,
+        "unsupported_key",
+        "tun.exclude-uid-range",
+    );
     for path in [
         "tun.include-package",
         "tun.exclude-package",
@@ -228,19 +230,18 @@ fn a_node_option_read_differently_in_a_provider_is_info() {
 }
 
 #[test]
-fn tun_address_keys_warn_and_redirect_is_info() {
-    let text = "tun:\n  enable: true\n  inet6-address: ['fdfe::1/126']\n  auto-redirect: true\n  \
-                loopback-address: ['10.7.0.1']\n  auto-redirect-input-mark: 1\n  iproute2-table-index: 9\n";
+fn tun_address_keys_warn_and_a_table_index_is_info() {
+    let text = "tun:\n  enable: true\n  inet6-address: ['fdfe::1/126']\n  \
+                loopback-address: ['10.7.0.1']\n  iproute2-table-index: 9\n";
     for path in ["tun.inet6-address", "tun.loopback-address"] {
         assert_reported(text, Level::Warning, "unsupported_key", path);
     }
-    for path in [
-        "tun.auto-redirect",
-        "tun.auto-redirect-input-mark",
+    assert_reported(
+        text,
+        Level::Info,
+        "unsupported_key",
         "tun.iproute2-table-index",
-    ] {
-        assert_reported(text, Level::Info, "unsupported_key", path);
-    }
+    );
 }
 
 #[test]

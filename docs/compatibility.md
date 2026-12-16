@@ -16,8 +16,8 @@ deliberate differences, what is left out, and what is supported only in part.
 A report entry reaches `warning` in three cases.
 
 - The result differs from mihomo on the platform running the profile. For example, Concord treats a
-  `dhcp://<interface>` DNS server as a system resolver, and on Linux it ignores the route sets that mihomo
-  applies with both `tun.auto-route` and `tun.auto-redirect` enabled.
+  `dhcp://<interface>` DNS server as a system resolver, and on Linux it ignores the `tun.include-uid-range`
+  filter that mihomo applies with `tun.auto-route` enabled.
 - mihomo rejects the profile or reports an error for the same item. For example, an out-of-range
   `mixed-port` leaves the listener closed.
 - A declaration for a feature that mihomo lacks has no effect. Examples include a rule that names a missing
@@ -29,12 +29,16 @@ authentication settings. An incomplete pair with client authentication settings 
 With the top-level boolean `ipv6: false`, both leave a valid `tun.inet6-address` list unused. A numeric `ipv6: 0` still triggers a
 desktop warning because mihomo rejects it. A malformed prefix still triggers a desktop warning.
 
-A boolean `tun.auto-redirect` is always `info`. On Linux it changes how TCP is forwarded. The two
-route set lists warn only on desktop Linux with both `auto-route` and `auto-redirect` enabled.
-Desktop Linux also warns for any nonempty MAC, UID range or port range list. mihomo parses these
+`tun.auto-redirect` and its mark and rule index keys are applied on desktop Linux and accepted
+elsewhere, where mihomo turns redirection off too. The two route set lists are applied on desktop
+Linux with both `auto-route` and `auto-redirect` enabled; without both they are reported at `info`.
+Desktop Linux warns for any nonempty MAC, UID range or port range list. mihomo parses these
 before deciding which filters to apply. Other platforms report string lists at `info`. Concord does
 not check the format of individual MAC addresses or ranges. A non-boolean `auto-redirect` or a
-nonempty filter or route set value other than a list of strings warns on every platform.
+nonempty filter value other than a list of strings warns on every platform. A mark or rule index that
+is not an unsigned 32-bit number, and a route set value that is not a list of strings, fail the load
+where `auto-redirect` runs (desktop Linux, TUN enabled); anywhere else they are left unset with a
+warning.
 
 `config.warnings` and `concord -t` return both levels, each with its `level` and a stable `code`; an `info` entry reaches
 only the log, at the `info` level, and an app that lists warnings shows none for a profile that has only those.
@@ -116,7 +120,7 @@ mihomo; a key that only uses one, such as `copy: *domain`, is still unknown.
 | An OpenVPN node without `ping` or `ping-restart` whose server pushes them | The pushed values are ignored, so a tunnel left idle past the server's timeout is not noticed and the next dial waits for its timeout | The pushed values apply where the node sets none, as in OpenVPN 2.6 |
 | A number too wide for its field in a rule or group, such as `DST-PORT,70000`, `DSCP,300` or `tolerance: -1` | Cut to the field's width without a warning | Refused when loading |
 | The replacement text of `override.proxy-name` | .NET rules: `$1x` is group 1 followed by `x` | Rust `regex` rules: `$1x` names a group called `1x`, so write `${1}x` |
-| TUN capture and redirection keys including `route-address-set`, `route-exclude-address-set`, `include-uid-range`, `exclude-uid-range`, `exclude-src-port-range`, `exclude-dst-port-range`, `inet6-address`, `auto-redirect`, `loopback-address`, `include-android-user`, `include-package`, `exclude-package`, `include-mac-address` and `exclude-mac-address` | Desktop platforms use `loopback-address` and, with IPv6 enabled, `inet6-address`. Desktop Linux parses MAC and range lists before applying filters and uses route sets with routing and redirection enabled | Ignored. Address and capture filters warn as described above. A boolean `auto-redirect` and the package and Android user keys are always `info`. The embedding app picks the apps itself |
+| TUN capture keys including `include-uid-range`, `exclude-uid-range`, `exclude-src-port-range`, `exclude-dst-port-range`, `inet6-address`, `loopback-address`, `include-android-user`, `include-package`, `exclude-package`, `include-mac-address` and `exclude-mac-address` | Desktop platforms use `loopback-address` and, with IPv6 enabled, `inet6-address`. Desktop Linux parses MAC and range lists before applying filters | Ignored. Address and capture filters warn as described above. The package and Android user keys are always `info`. The embedding app picks the apps itself |
 | `iptables` | Installs redirect rules on Linux | Ignored, noted at `info`; Concord does not run as a Linux router |
 | A DoH upstream's name in DNS records, logs and errors | The whole URL | `scheme://host:port`: the path, which may carry an access token, goes to the server alone, so upstreams that differ only in their path are named alike |
 | A DNS entry's values in config errors and warnings | A bad port, address or RCode name is quoted, as is an invalid `ecs` value | Only the key, the index and the reason, or for `ecs` the upstream and the option; an unsupported scheme is still named. A password written without escapes can land in any of those places |
@@ -558,10 +562,29 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   read: with `auto-route` the TUN becomes the system resolver on every desktop platform, macOS included, where mihomo
   leaves it off unless `dns-mode` asks; the macOS entry lives in the dynamic store and goes away with the process.
   So `dns-mode: disabled` with `auto-route` gets a warning on desktop platforms.
-  The keys that narrow what the TUN captures by package, Android user, uid range, port range, MAC address or route
-  set, and `inet6-address` and `loopback-address`, are ignored. The report warns for address changes and capture filters
-  as described above. A boolean `auto-redirect` is ignored at `info`. An app that embeds Concord picks the apps
-  that go through its TUN itself.
+  The keys that narrow what the TUN captures by package, Android user, uid range, port range or MAC address,
+  and `inet6-address` and `loopback-address`, are ignored. The report warns for address changes and capture filters
+  as described above. An app that embeds Concord picks the apps that go through its TUN itself.
+- **TUN `auto-redirect`:** desktop Linux with nftables; it needs `auto-route`. TCP that the TUN would capture is
+  redirected by the kernel to a listener of the core and routed by its original destination, as `Redir` traffic of
+  the TUN inbound; UDP and ICMP stay on the TUN. The rules live in the nftables table `inet concord`, which the kernel
+  removes with the process where it supports owned tables (Linux 5.12); otherwise the next start of a TUN with
+  `auto-route` on desktop Linux removes it.
+  Without `route-address-set` or `route-exclude-address-set` the TUN's own policy routes decide what is captured.
+  With either, nftables decides and marks packets for the TUN: `auto-redirect-input-mark` (`0x2023`),
+  `auto-redirect-output-mark` (`0x2024`, also set on the core's own connections) and
+  `auto-redirect-iproute2-fallback-rule-index` (`32768`) are used in this mode. A set names rule providers; an
+  unknown name refuses the config, so a reload that drops a named provider leaves the running config and TUN as
+  they are; a provider whose behavior is not `ipcidr` adds nothing, and an update to a provider is applied to the running TUN. An
+  address family for which `route-address-set` holds no ranges is captured whole. In
+  this mode a config whose input and output marks are equal once the defaults are in, or whose top-level
+  `routing-mark` is neither 0 nor the output mark, is refused, and a reload to one leaves the running config and
+  TUN as they were. In this mode port 53
+  traffic to an address of the local networks is sent to the TUN only where `dns-hijack` names that address or
+  `any`. An `exclude-interface` that names `lo`, or an `include-interface` that does not, leaves the host's own
+  traffic unredirected and unmarked. Where nftables is not available the TUN starts without redirection, logs a
+  warning and marks nothing. There is no iptables fallback, no nfqueue pre-matching, no OpenWrt fw4 integration and no watching of
+  Docker's firewall rules.
 - **DNS:** a `dhcp://<interface>` upstream runs as `system://` with a warning. A `ts://` or `tailscale://` server is
   skipped with a warning: they are unnecessary because `mesh.tailscale` resolves MagicDNS names and split-DNS suffixes
   automatically from the node's effective DNS snapshot. A list, such as `nameserver` or one `nameserver-policy` entry, left with no other server

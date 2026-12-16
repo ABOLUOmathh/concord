@@ -521,7 +521,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let (general, general_notes) = General::read(&raw.general)?;
     let (dns, dns_notes) =
         DnsConfig::read(&raw.dns, general.ipv6).map_err(|err| err.within("dns"))?;
-    let tun = crate::tun::load(&raw, &mut report).map_err(|err| err.within("tun"))?;
+    let tun = crate::tun::load(&raw, options.platform, &mut report)?;
     let sniffer = SnifferConfig::from_map(&raw.sniffer).map_err(|err| err.within("sniffer"))?;
     let (ntp, ntp_notes) = NtpConfig::read(&raw.ntp)?;
     let notes = [general_notes, dns_notes, ntp_notes].concat();

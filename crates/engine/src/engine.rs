@@ -5,12 +5,11 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use arc_swap::{ArcSwap, ArcSwapOption};
+use arc_swap::ArcSwap;
 use concord_common::mesh::{MeshClaims, MeshControl};
 use concord_common::sync::lock;
 use concord_common::{Change, ClockOffset, CoreOptions, EventSink, Origin, RouteView, Tasks};
 use concord_config::Profile;
-use concord_config::tun::TunConfig;
 use concord_dns::{QueryError, QueryView};
 use concord_group::{Outbounds, SelectionStore};
 use concord_inbound::Listeners;
@@ -18,7 +17,6 @@ use concord_net::{LoopbackGuard, Sockets};
 use concord_platform::{CallerScope, HomeDir, Platform};
 use concord_rules::geo::GeoStore;
 use concord_tls::TrustStore;
-use concord_tun::Prefix;
 use concord_tunnel::{ConnTable, Tunnel, TunnelStatus};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -164,7 +162,7 @@ pub struct Engine {
     state: Arc<AsyncMutex<Option<Applied>>>,
     /// Taken after `state`, never the other way round.
     tun: AsyncMutex<TunSlot>,
-    tun_config: StdMutex<Option<(TunConfig, Option<Prefix>, bool)>>,
+    tun_config: StdMutex<Option<tun::DesiredTun>>,
     dns_server: AsyncMutex<Option<DnsServer>>,
     faults: Faults,
     warnings: ArcSwap<ConfigWarnings>,
@@ -316,7 +314,7 @@ impl Engine {
             geo: GeoUpdater::new(geo_store, events.clone(), route.clone(), tasks.clone()),
             events,
             fetcher,
-            rule_providers: ArcSwapOption::empty(),
+            rule_providers: Arc::default(),
             dns_endpoint: Arc::default(),
             fake_ip_store: Arc::default(),
             android: config.android,

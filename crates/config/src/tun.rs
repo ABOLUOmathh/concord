@@ -1,12 +1,12 @@
 use serde_json::Value;
 
 use crate::Map;
-use crate::error::Result;
+use crate::error::{ConfigError, Result};
 use crate::keys::{self, Tier};
 use crate::lenient::Fields;
 use crate::net::{IpCidr, parse_cidr};
 use crate::raw::{RawConfig, asks_for_something};
-use crate::report::{Cause, IGNORED, Kind, LoadReport, Notice};
+use crate::report::{Cause, IGNORED, Kind, LoadReport, Notice, Platform};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TunConfig {
@@ -30,6 +30,67 @@ pub struct TunConfig {
     pub exclude_uid: Vec<u32>,
     pub exclude_src_port: Vec<u16>,
     pub exclude_dst_port: Vec<u16>,
+    pub auto_redirect: bool,
+    /// Zero marks and a zero rule index ask for the defaults.
+    pub auto_redirect_input_mark: u32,
+    pub auto_redirect_output_mark: u32,
+    pub auto_redirect_iproute2_fallback_rule_index: u32,
+    /// Names of `ipcidr` rule providers.
+    pub route_address_set: Vec<String>,
+    pub route_exclude_address_set: Vec<String>,
+}
+
+const SET_KEYS: [&str; 2] = ["route-address-set", "route-exclude-address-set"];
+
+/// The `auto-redirect` keys, decoded once: the values, and the keys whose value is unusable.
+#[derive(Default)]
+struct RedirectKeys {
+    input_mark: u32,
+    output_mark: u32,
+    fallback_rule_index: u32,
+    sets: [Vec<String>; 2],
+    unusable: Vec<&'static str>,
+}
+
+impl RedirectKeys {
+    /// Where `auto-redirect` does not run, a bad value only leaves its key unset.
+    fn read(map: &Map, f: &mut Fields<'_>, runs: bool) -> Result<Self> {
+        let mut keys = RedirectKeys::default();
+        let mut number = |key: &'static str| -> Result<u32> {
+            match f.u32(key) {
+                Err(err) if runs => Err(err),
+                Err(_) => {
+                    keys.unusable.push(key);
+                    Ok(0)
+                }
+                read => read,
+            }
+        };
+        let input_mark = number("auto-redirect-input-mark")?;
+        let output_mark = number("auto-redirect-output-mark")?;
+        let fallback_rule_index = number("auto-redirect-iproute2-fallback-rule-index")?;
+        (keys.input_mark, keys.output_mark) = (input_mark, output_mark);
+        keys.fallback_rule_index = fallback_rule_index;
+        for (slot, key) in keys.sets.iter_mut().zip(SET_KEYS) {
+            let Some(value) = map.get(key).filter(|value| !value.is_null()) else {
+                continue;
+            };
+            let names = value.as_array().and_then(|values| {
+                let text = |value: &Value| value.as_str().map(str::to_owned);
+                values.iter().map(text).collect::<Option<Vec<_>>>()
+            });
+            match names {
+                Some(names) => *slot = names,
+                None if runs => {
+                    return Err(ConfigError::new(format!(
+                        "cannot parse 'tun.{key}' as a list of rule provider names"
+                    )));
+                }
+                None => keys.unusable.push(key),
+            }
+        }
+        Ok(keys)
+    }
 }
 
 fn cidrs(f: &mut Fields<'_>, key: &str) -> Result<Vec<IpCidr>> {
@@ -57,26 +118,57 @@ fn narrow<T: TryFrom<i128>>(values: Vec<i128>) -> Vec<T> {
         .collect()
 }
 
-pub(crate) fn load(raw: &RawConfig, report: &mut LoadReport) -> Result<TunConfig> {
-    let tun = TunConfig::from_map(&raw.tun)?;
+pub(crate) fn load(
+    raw: &RawConfig,
+    platform: Platform,
+    report: &mut LoadReport,
+) -> Result<TunConfig> {
+    let (tun, unusable) = TunConfig::decode(&raw.tun, platform).map_err(|err| err.within("tun"))?;
+    for key in &unusable {
+        let (kind, text) = invalid();
+        report.add(Notice::ignored_key(kind, format!("tun.{key}"), text));
+    }
     for (key, value) in &raw.tun {
-        if keys::TUN.of(key) == Some(Tier::T2) && asks_for_something(value) {
-            report.add(ignored(key, value, &tun, raw));
+        if !asks_for_something(value) {
+            continue;
+        }
+        if keys::TUN.of(key) == Some(Tier::T2) {
+            report.add(ignored(key, value, raw, &tun));
+        } else if let Some(notice) =
+            redirect_key(key, value, &tun, unusable.contains(&key.as_str()))
+        {
+            report.add(notice);
         }
     }
     Ok(tun)
 }
 
+fn invalid() -> (Kind, &'static str) {
+    (
+        Kind::Warn(Cause::TunInvalid),
+        "mihomo rejects this value and this core ignores it",
+    )
+}
+
+fn redirect_key(key: &str, value: &Value, tun: &TunConfig, unusable: bool) -> Option<Notice> {
+    let (kind, text) = match key {
+        "auto-redirect" if !value.is_boolean() => invalid(),
+        key if SET_KEYS.contains(&key) && !unusable => {
+            if tun.auto_route && tun.auto_redirect {
+                return None;
+            }
+            (Kind::Info("unsupported_key"), IGNORED)
+        }
+        _ => return None,
+    };
+    Some(Notice::ignored_key(kind, format!("tun.{key}"), text))
+}
+
 /// mihomo decodes the lists before it decides whether to apply them.
-fn ignored(key: &str, value: &Value, tun: &TunConfig, raw: &RawConfig) -> Notice {
+fn ignored(key: &str, value: &Value, raw: &RawConfig, tun: &TunConfig) -> Notice {
     let info = Kind::Info("unsupported_key");
     let address = (Kind::Warn(Cause::TunAddress), IGNORED);
     let capture = (Kind::Warn(Cause::TunCapture), IGNORED);
-    let invalid = (
-        Kind::Warn(Cause::TunInvalid),
-        "mihomo rejects this value and this core ignores it",
-    );
-    let redirect = tun.auto_route && raw.tun.get("auto-redirect") == Some(&Value::Bool(true));
     let list = |valid: fn(&Value) -> bool| value.as_array().is_some_and(|v| v.iter().all(valid));
     let prefix = |v: &Value| v.as_str().and_then(IpCidr::parse).is_some();
     let (kind, text) = match key {
@@ -91,22 +183,16 @@ fn ignored(key: &str, value: &Value, tun: &TunConfig, raw: &RawConfig) -> Notice
             address
         }
         "loopback-address" => address,
-        "auto-redirect" if !value.is_boolean() => invalid,
-        "route-address-set"
-        | "route-exclude-address-set"
-        | "include-mac-address"
+        "include-mac-address"
         | "exclude-mac-address"
         | "include-uid-range"
         | "exclude-uid-range"
         | "exclude-src-port-range"
         | "exclude-dst-port-range" => {
-            if !list(Value::is_string) {
-                invalid
-            } else if matches!(key, "route-address-set" | "route-exclude-address-set") && !redirect
-            {
-                (info, IGNORED)
-            } else {
+            if list(Value::is_string) {
                 capture
+            } else {
+                invalid()
             }
         }
         // mihomo then leaves the system's resolver alone (sing-tun `tun.go` `DNSModeOrDefault`);
@@ -121,9 +207,18 @@ fn ignored(key: &str, value: &Value, tun: &TunConfig, raw: &RawConfig) -> Notice
 
 impl TunConfig {
     pub fn from_map(map: &Map) -> Result<TunConfig> {
+        Ok(Self::decode(map, Platform::TARGET)?.0)
+    }
+
+    fn decode(map: &Map, platform: Platform) -> Result<(TunConfig, Vec<&'static str>)> {
         let mut f = Fields::new(map, "tun", false);
-        Ok(TunConfig {
-            enable: f.boolean("enable")?,
+        let enable = f.boolean("enable")?;
+        let auto_redirect = map.get("auto-redirect") == Some(&Value::Bool(true));
+        let runs = enable && auto_redirect && platform == Platform::Linux;
+        let redirect = RedirectKeys::read(map, &mut f, runs)?;
+        let [route_address_set, route_exclude_address_set] = redirect.sets;
+        let tun = TunConfig {
+            enable,
             device: f.string("device")?,
             auto_route: f.boolean("auto-route")?,
             auto_detect_interface: f.boolean("auto-detect-interface")?,
@@ -152,7 +247,14 @@ impl TunConfig {
             exclude_uid: narrow(f.ints("exclude-uid", 0, i128::from(u32::MAX))?),
             exclude_src_port: narrow(f.ints("exclude-src-port", 0, i128::from(u16::MAX))?),
             exclude_dst_port: narrow(f.ints("exclude-dst-port", 0, i128::from(u16::MAX))?),
-        })
+            auto_redirect,
+            auto_redirect_input_mark: redirect.input_mark,
+            auto_redirect_output_mark: redirect.output_mark,
+            auto_redirect_iproute2_fallback_rule_index: redirect.fallback_rule_index,
+            route_address_set,
+            route_exclude_address_set,
+        };
+        Ok((tun, redirect.unusable))
     }
 }
 
@@ -181,6 +283,72 @@ mod tests {
         assert_eq!(tun.mtu, 1500);
         map.insert("route-address".into(), json!(["10.0.0.0"]));
         assert!(TunConfig::from_map(&map).is_err());
+    }
+
+    #[test]
+    fn a_bad_redirect_number_fails_the_load_only_where_auto_redirect_runs() {
+        let keys = [
+            "auto-redirect-input-mark",
+            "auto-redirect-output-mark",
+            "auto-redirect-iproute2-fallback-rule-index",
+        ];
+        for key in keys {
+            for bad in [
+                json!(-1),
+                json!(1_u64 << 32),
+                json!({"mark": 1}),
+                json!([1]),
+            ] {
+                for platform in Platform::ALL {
+                    for (enable, redirect) in
+                        [(false, false), (false, true), (true, false), (true, true)]
+                    {
+                        let mut map = tun_defaults();
+                        map.insert("enable".into(), json!(enable));
+                        map.insert("auto-redirect".into(), json!(redirect));
+                        map.insert(key.into(), bad.clone());
+                        let decoded = TunConfig::decode(&map, platform);
+                        if enable && redirect && platform == Platform::Linux {
+                            assert!(decoded.is_err(), "{key}: {bad}");
+                        } else {
+                            let (tun, unusable) = decoded.unwrap();
+                            assert_eq!(unusable, [key], "{key}: {bad}");
+                            assert_eq!(tun.auto_redirect_input_mark, 0);
+                            assert_eq!(tun.auto_redirect_output_mark, 0);
+                            assert_eq!(tun.auto_redirect_iproute2_fallback_rule_index, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_route_set_that_is_no_list_of_names_fails_the_load_only_where_auto_redirect_runs() {
+        for key in SET_KEYS {
+            for bad in [json!("cn"), json!(["cn", {"name": "other"}]), json!(7)] {
+                for platform in Platform::ALL {
+                    for (enable, redirect) in
+                        [(false, false), (false, true), (true, false), (true, true)]
+                    {
+                        let mut map = tun_defaults();
+                        map.insert("enable".into(), json!(enable));
+                        map.insert("auto-redirect".into(), json!(redirect));
+                        map.insert(key.into(), bad.clone());
+                        let decoded = TunConfig::decode(&map, platform);
+                        if enable && redirect && platform == Platform::Linux {
+                            let err = decoded.unwrap_err().to_string();
+                            assert!(err.contains(key), "{key}: {bad}: {err}");
+                        } else {
+                            let (tun, unusable) = decoded.unwrap();
+                            assert_eq!(unusable, [key], "{key}: {bad}");
+                            assert!(tun.route_address_set.is_empty());
+                            assert!(tun.route_exclude_address_set.is_empty());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

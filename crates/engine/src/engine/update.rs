@@ -554,6 +554,10 @@ impl Engine {
         self.shared
             .tunnel
             .set_status(concord_tunnel::TunnelStatus::Running);
+        // Before the TUN is reconciled: its route address sets are resolved against these.
+        self.shared
+            .rule_providers
+            .store(Some(Arc::clone(&rule_providers)));
         // The old config's DNS and listeners are handed over before the MITM index is written and
         // before its saver is told to stop: its credentials must not admit anyone during a disk wait,
         // and a query its resolver took after the last snapshot would hand out an address no file holds.
@@ -592,7 +596,7 @@ impl Engine {
             &answered,
         );
         rule_providers.start(applied.stop.clone(), answered, &self.tasks);
-        self.shared.rule_providers.store(Some(rule_providers));
+        self.route.rule_sets_changed();
         self.route.reset(self.is_running());
         self.shared.geo.sync_auto(
             applied.general.geo_auto_update,

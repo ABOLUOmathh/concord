@@ -1,7 +1,7 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -49,6 +49,7 @@ pub struct Sockets {
     platform: Arc<dyn Platform>,
     held: Arc<Held>,
     auto_detect_interface: AtomicBool,
+    forced_mark: AtomicU32,
     ip4p: AtomicBool,
 }
 
@@ -73,6 +74,7 @@ impl Sockets {
             platform,
             held: Arc::default(),
             auto_detect_interface: AtomicBool::new(false),
+            forced_mark: AtomicU32::new(0),
             ip4p: AtomicBool::new(false),
         }
     }
@@ -87,6 +89,22 @@ impl Sockets {
 
     pub fn auto_detect_interface(&self) -> bool {
         self.auto_detect_interface.load(Ordering::Relaxed)
+    }
+
+    /// Puts `mark` on every socket to anywhere but loopback, in place of the mark its options
+    /// ask for; zero takes it off again. `auto-redirect` tells the core's own connections
+    /// apart by it.
+    pub fn set_forced_mark(&self, mark: u32) {
+        self.forced_mark.store(mark, Ordering::Relaxed);
+    }
+
+    fn mark_for(&self, opts: &SockOpts, dest: IpAddr) -> Option<u32> {
+        match self.forced_mark.load(Ordering::Relaxed) {
+            0 => opts
+                .routing_mark
+                .filter(|mark| *mark != 0 && is_global_unicast(dest)),
+            mark => (!concord_common::addr::unmap(dest).is_loopback()).then_some(mark),
+        }
     }
 
     pub fn set_ip4p(&self, enabled: bool) {
@@ -187,9 +205,7 @@ impl Sockets {
         if let Some((name, index)) = self.resolve_interface(opts, dest)? {
             bind_to_interface(socket, &name, index, dest.is_ipv6())?;
         }
-        if let Some(mark) = opts.routing_mark.filter(|mark| *mark != 0)
-            && is_global_unicast(dest)
-        {
+        if let Some(mark) = self.mark_for(opts, dest) {
             set_routing_mark(socket, mark)?;
         }
         Ok(())
@@ -402,6 +418,58 @@ impl SocketFactory for Sockets {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_forced_mark_replaces_the_requested_one_everywhere_but_loopback() {
+        let sockets = super::Sockets::new(std::sync::Arc::new(
+            crate::test_support::FakePlatform::default(),
+        ));
+        let asked = concord_common::SockOpts {
+            routing_mark: Some(5),
+            ..Default::default()
+        };
+        let mark = |dest: &str| sockets.mark_for(&asked, dest.parse().unwrap());
+        assert_eq!(mark("8.8.8.8"), Some(5));
+        assert_eq!(mark("169.254.3.4"), None);
+        sockets.set_forced_mark(9);
+        for dest in ["8.8.8.8", "169.254.3.4", "224.0.0.9", "fe80::1"] {
+            assert_eq!(mark(dest), Some(9), "{dest}");
+        }
+        for dest in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            assert_eq!(mark(dest), None, "{dest}");
+        }
+        sockets.set_forced_mark(0);
+        assert_eq!(mark("8.8.8.8"), Some(5));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "needs root in a network namespace of its own, and ip"]
+    async fn outbound_tcp_and_udp_sockets_carry_the_forced_mark() {
+        use concord_common::SocketFactory as _;
+
+        let netns = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/net")).unwrap();
+        assert_ne!(netns("self"), netns("1"), "run under `unshare -n`");
+        for command in ["link set lo up", "addr add 192.0.2.1/32 dev lo"] {
+            let ip = std::process::Command::new("ip")
+                .args(command.split(' '))
+                .status();
+            assert!(ip.unwrap().success(), "ip {command}");
+        }
+        let listener = tokio::net::TcpListener::bind("192.0.2.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap();
+        let sockets = super::Sockets::new(std::sync::Arc::new(
+            crate::test_support::FakePlatform::default(),
+        ));
+        let opts = concord_common::SockOpts::default();
+        for mark in [0x2024, 0] {
+            sockets.set_forced_mark(mark);
+            let tcp = sockets.connect_tcp(target, &opts).await.unwrap();
+            assert_eq!(socket2::SockRef::from(&tcp).mark().unwrap(), mark);
+            let udp = sockets.bind_udp(target.ip(), &opts).unwrap();
+            assert_eq!(socket2::SockRef::from(&udp).mark().unwrap(), mark);
+        }
+    }
+
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 

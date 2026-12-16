@@ -1,11 +1,14 @@
+use std::io;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use concord_common::sync::lock;
+use concord_config::tun::TunConfig;
 use concord_tun::{
-    Congestion, DeviceSource, Finished, SelfExclusion, StartError, Starting, TunOptions, TunRunner,
+    Congestion, DeviceSource, Finished, Prefix, RedirectOptions, Refusal, SelfExclusion,
+    StartError, Starting, TunOptions, TunRunner,
 };
 use tokio::task::JoinError;
 
@@ -14,9 +17,46 @@ use crate::apply::Applied;
 #[cfg(unix)]
 use crate::error::Failure;
 use crate::faults::{Service, ServiceFault};
+use crate::tun::redirect::{self, RouteSets};
+use crate::tun::{
+    Hooks, KeepOffDevice, announce, congestion_of, host_has_ipv6, options_of, start_runner,
+};
 #[cfg(unix)]
 use crate::tun::{InheritedTun, TunStartError, vpn_options};
-use crate::tun::{KeepOffDevice, announce, congestion_of, host_has_ipv6, options_of, start_runner};
+
+/// What a running TUN is compared by and started from.
+#[derive(Debug, PartialEq)]
+pub(super) struct DesiredTun {
+    config: TunConfig,
+    inet4: Option<Prefix>,
+    ipv6: bool,
+    redirect: Result<Option<RedirectOptions>, Refusal>,
+}
+
+impl DesiredTun {
+    fn of(
+        tun: &TunConfig,
+        inet4: Option<Prefix>,
+        ipv6: bool,
+        redirect: Result<Option<RedirectOptions>, Refusal>,
+    ) -> Self {
+        let mut config = tun.clone();
+        config.auto_redirect = matches!(redirect, Ok(Some(_)));
+        config.auto_redirect_input_mark = 0;
+        config.auto_redirect_output_mark = 0;
+        config.auto_redirect_iproute2_fallback_rule_index = 0;
+        if !matches!(redirect, Ok(Some(RedirectOptions::Mark(_)))) {
+            config.route_address_set.clear();
+            config.route_exclude_address_set.clear();
+        }
+        DesiredTun {
+            config,
+            inet4,
+            ipv6,
+            redirect,
+        }
+    }
+}
 
 /// Every start registers its receipt before awaiting anything, and every close waits for it.
 #[derive(Default)]
@@ -62,15 +102,20 @@ impl Engine {
         source: DeviceSource,
         congestion: Congestion,
         exclusion: Option<Arc<dyn SelfExclusion>>,
+        sets: RouteSets,
     ) -> Starting {
+        let tasks = self.shared.proxy_tasks.tasks();
         start_runner(
             &self.shared.tunnel,
             &self.shared.sockets,
             options,
             source,
             congestion,
-            exclusion,
-            self.shared.proxy_tasks.tasks(),
+            Hooks {
+                exclusion,
+                address_sets: sets.watch(&self.shared.rule_providers, &self.route, &tasks),
+            },
+            tasks,
         )
     }
 
@@ -78,7 +123,8 @@ impl Engine {
     /// and a start that failed is tried again by the next call.
     pub(super) async fn reconcile_tun(&self, applied: &Applied) {
         let ipv6 = applied.general.ipv6 && host_has_ipv6(&concord_platform::interface_addrs());
-        let desired = (applied.tun.clone(), applied.tun_inet4, ipv6);
+        let redirect = redirect::resolved(&applied.tun, applied.general.routing_mark);
+        let desired = DesiredTun::of(&applied.tun, applied.tun_inet4, ipv6, redirect);
         let mut slot = self.tun.lock().await;
         let same = lock(&self.tun_config).as_ref() == Some(&desired);
         if same && slot.running() {
@@ -86,6 +132,21 @@ impl Engine {
         }
         slot.close().await;
         self.faults.set_tun(None);
+        let asked = cfg!(target_os = "linux") && applied.tun.enable && applied.tun.auto_redirect;
+        if asked && desired.redirect == Ok(None) {
+            tracing::warn!(
+                "[TUN] auto-redirect is off: this kernel has no nftables, and TCP goes through the TUN"
+            );
+        }
+        let options = TunOptions {
+            routing_mark: applied.general.routing_mark,
+            auto_redirect: desired.redirect.clone().unwrap_or_default(),
+            ..options_of(&desired.config, desired.inet4, desired.ipv6)
+        };
+        let providers = self.shared.rule_providers.load();
+        let sets = RouteSets::of(&desired.config, providers.as_deref());
+        drop(providers);
+        let refused = desired.redirect.clone().err();
         {
             let mut held = lock(&self.tun_config);
             *held = Some(desired);
@@ -93,7 +154,13 @@ impl Engine {
         if !applied.tun.enable {
             return;
         }
-        let options = options_of(&applied.tun, applied.tun_inet4, ipv6);
+        if let Some(refusal) = refused {
+            return self.tun_failed(applied, io::ErrorKind::InvalidInput, &refusal);
+        }
+        let sets = match sets {
+            Ok(sets) => sets,
+            Err(err) => return self.tun_failed(applied, io::ErrorKind::InvalidInput, &err),
+        };
         let congestion = congestion_of(&applied.tun.congestion_controller);
         let exclusion = Arc::new(KeepOffDevice {
             platform: self.shared.platform.clone(),
@@ -101,17 +168,27 @@ impl Engine {
             tunnel: self.shared.tunnel.clone(),
             auto_detect: applied.tun.auto_detect_interface,
         });
-        let starting = self.begin_tun(&options, DeviceSource::Create, congestion, Some(exclusion));
+        let starting = self.begin_tun(
+            &options,
+            DeviceSource::Create,
+            congestion,
+            Some(exclusion),
+            sets,
+        );
         if let Err(err) = slot.admit(starting).await {
-            let message = format!("Start TUN listening error: {err}");
-            tracing::error!("{message}");
-            self.faults.set_tun(Some(ServiceFault {
-                service: Service::Tun,
-                address: applied.tun.device.clone(),
-                kind: err.kind,
-                message,
-            }));
+            self.tun_failed(applied, err.kind, &err);
         }
+    }
+
+    fn tun_failed(&self, applied: &Applied, kind: io::ErrorKind, err: &dyn std::fmt::Display) {
+        let message = format!("Start TUN listening error: {err}");
+        tracing::error!("{message}");
+        self.faults.set_tun(Some(ServiceFault {
+            service: Service::Tun,
+            address: applied.tun.device.clone(),
+            kind,
+            message,
+        }));
     }
 
     /// `handleStartTun`: runs TUN on a descriptor the host opened. Takes the
@@ -135,8 +212,13 @@ impl Engine {
                 let mut slot = engine.tun.lock().await;
                 slot.close().await;
                 let (options, congestion) = vpn_options(&tun)?;
-                let starting =
-                    engine.begin_tun(&options, DeviceSource::Adopt(fd), congestion, None);
+                let starting = engine.begin_tun(
+                    &options,
+                    DeviceSource::Adopt(fd),
+                    congestion,
+                    None,
+                    RouteSets::default(),
+                );
                 slot.admit(starting).await?;
             }
             if engine.running.load(Ordering::SeqCst) {
@@ -173,5 +255,79 @@ fn rethrow_panic(err: JoinError) -> JoinError {
     match err.try_into_panic() {
         Ok(payload) => std::panic::resume_unwind(payload),
         Err(cancelled) => cancelled,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use concord_tun::Marks;
+
+    use super::*;
+
+    type Edit = fn(&mut TunConfig);
+
+    const MARK_KEYS: [Edit; 3] = [
+        |tun| tun.auto_redirect_input_mark = 7,
+        |tun| tun.auto_redirect_output_mark = 7,
+        |tun| tun.auto_redirect_iproute2_fallback_rule_index = 7,
+    ];
+    const SETS: [Edit; 2] = [
+        |tun| tun.route_address_set = vec!["only".into()],
+        |tun| tun.route_exclude_address_set = vec!["bypass".into()],
+    ];
+
+    fn target(tun: &TunConfig, redirect: Option<RedirectOptions>) -> DesiredTun {
+        DesiredTun::of(tun, None, true, Ok(redirect))
+    }
+
+    fn redirecting() -> TunConfig {
+        TunConfig {
+            auto_redirect: true,
+            ..TunConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_tun_that_does_not_redirect_is_the_same_whatever_the_redirect_keys_say() {
+        let plain = target(&TunConfig::default(), None);
+        for edit in MARK_KEYS.iter().chain(&SETS) {
+            let mut tun = redirecting();
+            edit(&mut tun);
+            assert_eq!(target(&tun, None), plain);
+        }
+    }
+
+    #[test]
+    fn a_tun_that_redirects_by_device_is_the_same_whatever_the_marks_say() {
+        let device = Some(RedirectOptions::Device);
+        let running = target(&redirecting(), device.clone());
+        assert_ne!(running, target(&TunConfig::default(), None));
+        for edit in MARK_KEYS {
+            let mut tun = redirecting();
+            edit(&mut tun);
+            assert_eq!(target(&tun, device.clone()), running);
+        }
+    }
+
+    #[test]
+    fn a_tun_that_redirects_by_mark_is_compared_by_its_settled_marks_and_its_sets() {
+        let marked = |marks| Some(RedirectOptions::Mark(marks));
+        let defaults = marked(Marks::default());
+        let mut tun = redirecting();
+        SETS[1](&mut tun);
+        let running = target(&tun, defaults.clone());
+        let written_out = TunConfig {
+            auto_redirect_input_mark: 0x2023,
+            auto_redirect_output_mark: 0x2024,
+            auto_redirect_iproute2_fallback_rule_index: 32768,
+            ..tun.clone()
+        };
+        assert_eq!(target(&written_out, defaults.clone()), running);
+        for (input, output, fallback) in [(7, 0, 0), (0, 7, 0), (0, 0, 7)] {
+            let marks = Marks::new(input, output, fallback).unwrap();
+            assert_ne!(target(&tun, marked(marks)), running);
+        }
+        SETS[0](&mut tun);
+        assert_ne!(target(&tun, defaults), running);
     }
 }

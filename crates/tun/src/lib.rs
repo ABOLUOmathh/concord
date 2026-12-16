@@ -5,6 +5,7 @@ mod dns;
 mod options;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod reactor;
+mod redirect;
 pub mod route;
 mod runner;
 mod stack;
@@ -20,6 +21,7 @@ pub mod testing;
 pub use device::{Device, TunDevice};
 pub use dns::{DnsHijack, DnsMatcher, DnsRuleError};
 pub use options::{IdRange, Prefix, TunOptions};
+pub use redirect::{AddressSets, Marks, RedirectOptions, Refusal, redirect_unsupported, settle};
 pub use runner::{
     DeviceSource, Finished, SelfExclusion, StartError, StartStep, Starting, TunDeps, TunRunner,
 };

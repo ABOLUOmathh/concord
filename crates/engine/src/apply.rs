@@ -339,7 +339,7 @@ pub(crate) struct Shared {
     pub geo: Arc<GeoUpdater>,
     pub fetcher: Arc<TunnelFetcher>,
     /// Those of the config in force; the next config starts its rule sets from them.
-    pub rule_providers: ArcSwapOption<RuleProviders>,
+    pub rule_providers: Arc<ArcSwapOption<RuleProviders>>,
     pub dns_endpoint: Arc<ArcSwapOption<std::net::SocketAddr>>,
     pub fake_ip_store: Arc<FakeIpStore>,
     pub android: bool,
@@ -362,6 +362,10 @@ pub(crate) enum ApplyError {
     Parse(Failure),
     #[error(transparent)]
     Providers(#[from] RuleLoadError),
+    #[error(transparent)]
+    RouteSets(#[from] crate::tun::redirect::UnknownProvider),
+    #[error(transparent)]
+    Redirect(#[from] concord_tun::Refusal),
     #[error(transparent)]
     Rules(#[from] CompileError),
     #[error(transparent)]
@@ -441,6 +445,29 @@ pub(crate) fn capabilities() -> Capabilities {
     capabilities
 }
 
+fn rule_providers_of(
+    shared: &Shared,
+    home: &Arc<HomeDir>,
+    profile: &mut Profile,
+    store: &Arc<RuleSetStore>,
+) -> Result<Arc<RuleProviders>, ApplyError> {
+    let rule_providers = Arc::new(RuleProviders::new(
+        std::mem::take(&mut profile.rule_providers),
+        store,
+        &shared.geo,
+        home.clone(),
+        shared.fetcher.clone(),
+        shared.events.clone(),
+        shared.route.clone(),
+    )?);
+    crate::tun::redirect::RouteSets::of(&profile.tun, Some(&rule_providers))?;
+    crate::tun::redirect::admit(&profile.tun, profile.general.routing_mark)?;
+    if let Some(previous) = shared.rule_providers.load().as_deref() {
+        rule_providers.carry_from(previous);
+    }
+    Ok(rule_providers)
+}
+
 /// Builds without touching anything in force, so a failure leaves the running
 /// config as it is until the caller decides what replaces it. The listeners carry on from
 /// `previous`, the config in force, only read.
@@ -459,18 +486,7 @@ pub(crate) async fn build(
     let globals = Globals::of(&profile, options, &trust, mesh_claims);
 
     let store = Arc::new(RuleSetStore::new());
-    let rule_providers = Arc::new(RuleProviders::new(
-        std::mem::take(&mut profile.rule_providers),
-        &store,
-        &shared.geo,
-        home.clone(),
-        shared.fetcher.clone(),
-        shared.events.clone(),
-        shared.route.clone(),
-    )?);
-    if let Some(previous) = shared.rule_providers.load().as_deref() {
-        rule_providers.carry_from(previous);
-    }
+    let rule_providers = rule_providers_of(shared, home, &mut profile, &store)?;
     let env = Arc::new(CompileEnv::new(shared.geo.store.clone(), store.clone()));
     let program = compile_program(shared, &globals, &mut profile, &env).await?;
 
