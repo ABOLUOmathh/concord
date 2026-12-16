@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/metacubex/tailscale/control/controlbase"
-	"github.com/metacubex/tailscale/control/controlhttp/controlhttpcommon"
-	"github.com/metacubex/tailscale/tailcfg"
-	"github.com/metacubex/tailscale/types/key"
-	"github.com/metacubex/tailscale/util/zstdframe"
+	"github.com/sagernet/tailscale/control/controlbase"
+	"github.com/sagernet/tailscale/control/controlhttp/controlhttpcommon"
+	"github.com/sagernet/tailscale/tailcfg"
+	"github.com/sagernet/tailscale/types/key"
+	"github.com/sagernet/tailscale/util/zstdframe"
 	"golang.org/x/net/http2"
 )
 
@@ -36,8 +36,12 @@ type fakeControl struct {
 	done   chan struct{}
 	// derp is the map every netmap carries; set before a node connects.
 	derp *tailcfg.DERPMap
+	// peers are the other nodes of every netmap; set before a node connects.
+	peers []*tailcfg.Node
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// mapped is the key of the node that last asked for a netmap.
+	mapped  key.NodePublic
 	accepts []string
 	// sent is the auth key of each registration that was not a logout or a wait on a link.
 	sent []string
@@ -169,6 +173,7 @@ func (f *fakeControl) register(ctx context.Context, req *tailcfg.RegisterRequest
 func (f *fakeControl) netmap(w http.ResponseWriter, r *http.Request, req *tailcfg.MapRequest) {
 	for {
 		f.mu.Lock()
+		f.mapped = req.NodeKey
 		expired, changed := f.expired, f.changed
 		f.mu.Unlock()
 		self := &tailcfg.Node{
@@ -187,6 +192,7 @@ func (f *fakeControl) netmap(w http.ResponseWriter, r *http.Request, req *tailcf
 		text, err := json.Marshal(tailcfg.MapResponse{
 			Node:         self,
 			DERPMap:      f.derp,
+			Peers:        f.peers,
 			Domain:       "fake.test",
 			UserProfiles: []tailcfg.UserProfile{{ID: 1, LoginName: fakeUser}},
 		})
@@ -218,6 +224,12 @@ func (f *fakeControl) expire() {
 	f.expired = true
 	close(f.changed)
 	f.changed = make(chan struct{})
+}
+
+func (f *fakeControl) nodeKey() key.NodePublic {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mapped
 }
 
 func (f *fakeControl) approve() { close(f.approved) }

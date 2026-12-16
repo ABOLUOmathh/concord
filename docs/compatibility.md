@@ -433,10 +433,12 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   or touching `state-dir`, so profiles that previously wrote `mesh.tailscale` without `enable` no longer join until
   `enable: true` is added. When `mesh.tailscale.enable` is `true`, Concord reserves the built-in `TAILSCALE` outbound
   (excluded from `include-all`, included in `GLOBAL`, and rejected as a user proxy or group name). The node is tsnet
-  from the same metacubex/tailscale module mihomo uses, built as a separate library (`libconcord_tsnet.so`,
-  `libconcord_tsnet.dylib` or `concord_tsnet.dll`) that Concord loads only when `mesh.tailscale` runs, so a profile
-  without one never loads it; without the library, startup records the failure and dials through `TAILSCALE` fail and
-  say why. Its connections run on Concord's own IP stack, as WireGuard's do, which answers a peer's ping of the node.
+  from the sagernet/tailscale module sing-box 1.15 uses, a newer Tailscale than mihomo's: its WireGuard handshakes with
+  peers that support it are hybrid post-quantum (X25519 with ML-KEM-768), with no setting, and classic with the rest.
+  It is built as a separate library (`libconcord_tsnet.so`, `libconcord_tsnet.dylib` or `concord_tsnet.dll`) that
+  Concord loads only when `mesh.tailscale` runs, so a profile without one never loads it; without the library, startup
+  records the failure and dials through `TAILSCALE` fail and say why. Its connections run on Concord's own IP stack,
+  as WireGuard's do, which answers a peer's ping of the node.
   MagicDNS names, split-DNS suffixes, tailnet IPs and accepted subnet routes (excluding routes that overlap the
   device's own local interface subnets; `accept-routes` defaults to `false`) are claimed ahead of routing mode
   (`rule`, `global`, `direct`) and rules. A connection with only a domain outside the tailnet is not resolved for the

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/metacubex/tailscale-wireguard-go/tun"
+	"github.com/sagernet/wireguard-go/tun"
 )
 
 type stubTun struct {
@@ -30,7 +30,7 @@ func newStubTun() *stubTun {
 }
 
 func (s *stubTun) File() *os.File { return nil }
-func (s *stubTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
+func (s *stubTun) Read([]byte, []tun.ReadPacket) (int, error) {
 	<-s.closed
 	return 0, os.ErrClosed
 }

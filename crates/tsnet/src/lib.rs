@@ -3,7 +3,7 @@
     reason = "the Tailscale node is a Go library behind a C ABI, loaded at run time"
 )]
 
-//! The Tailscale node runs in a Go library (`go/`, tsnet from metacubex/tailscale) that is only
+//! The Tailscale node runs in a Go library (`go/`, tsnet from sagernet/tailscale) that is only
 //! loaded when a profile has a tailscale node. Packets cross the C ABI in batches: Concord's
 //! userspace stack is the node's TUN device, so TCP, UDP and their lifetimes stay in Rust and
 //! the library sees IP packets only.
