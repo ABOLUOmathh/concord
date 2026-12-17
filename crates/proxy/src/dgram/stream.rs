@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker, ready};
 
-use concord_common::packet::UdpTarget;
 use concord_common::waiters::{Ticket, Waiters};
 use concord_common::{Address, BoxRead, BoxStream, BoxWrite, PacketBuf, PacketSession, Tasks};
 use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
@@ -211,15 +210,6 @@ fn closed_error() -> io::Error {
 }
 
 impl<E: Encoder, D: Decoder> PacketSession for StreamSession<E, D> {
-    fn poll_send(
-        &self,
-        cx: &mut Context<'_>,
-        pkt: &mut PacketBuf,
-        dst: &Address,
-    ) -> Poll<io::Result<()>> {
-        self.poll_send_with(cx, None, pkt, dst)
-    }
-
     fn poll_send_with(
         &self,
         cx: &mut Context<'_>,
@@ -230,16 +220,6 @@ impl<E: Encoder, D: Decoder> PacketSession for StreamSession<E, D> {
         self.outbox.poll_enqueue(cx, ticket, |encoder, frames| {
             encoder.encode_into(pkt, dst, frames)
         })
-    }
-
-    fn poll_target_with(
-        &self,
-        cx: &mut Context<'_>,
-        ticket: Option<&mut Ticket>,
-        pkt: &mut PacketBuf,
-        target: UdpTarget,
-    ) -> Poll<io::Result<()>> {
-        self.poll_send_with(cx, ticket, pkt, &Address::Socket(target.addr))
     }
 
     fn poll_recv(&self, cx: &mut Context<'_>, out: &mut PacketBuf) -> Poll<io::Result<Address>> {

@@ -10,6 +10,7 @@ use concord_common::query_trail::traced;
 use concord_common::stream::PeekedStream;
 use concord_common::stream_buffer::{ReadBufferOptions, StreamBuffer};
 use concord_common::task::until_cancelled;
+use concord_common::waiters::Ticket;
 use concord_common::{
     Address, BoxRead, BoxStream, BoxWrite, ConnEnd, ConnStep, EndReason, FlowMeta, InboundInfo,
     InboundKind, Network, Stream,
@@ -537,57 +538,28 @@ struct MeteredSession {
 }
 
 impl PacketSession for MeteredSession {
-    fn poll_send(
+    fn poll_send_with(
         &self,
         cx: &mut Context<'_>,
+        ticket: Option<&mut Ticket>,
         pkt: &mut PacketBuf,
         dst: &Address,
     ) -> Poll<io::Result<()>> {
         let bytes = pkt.len() as u64;
         let (original, target) = &self.aimed;
         let sent = ready!(if dst != original {
-            self.inner.poll_send(cx, pkt, dst)
+            self.inner.poll_send_with(cx, ticket, pkt, dst)
         } else if let Address::Socket(addr) = target.addr {
             let exit = target.exit;
-            self.inner.poll_target(cx, pkt, UdpTarget { addr, exit })
+            self.inner
+                .poll_target_with(cx, ticket, pkt, UdpTarget { addr, exit })
         } else {
-            self.inner.poll_send(cx, pkt, &target.addr)
+            self.inner.poll_send_with(cx, ticket, pkt, &target.addr)
         });
         if sent.is_ok() {
             self.registration.tracked().uploaded(bytes);
         }
         Poll::Ready(sent)
-    }
-
-    fn send<'a>(
-        &'a self,
-        pkt: &'a mut PacketBuf,
-        dst: &'a Address,
-    ) -> concord_common::SendFuture<'a> {
-        Box::pin(async move {
-            let bytes = pkt.len() as u64;
-            let (original, target) = &self.aimed;
-            if dst != original {
-                self.inner.send(pkt, dst).await?;
-            } else if let Address::Socket(addr) = target.addr {
-                let exit = target.exit;
-                self.inner
-                    .send_target(pkt, UdpTarget { addr, exit })
-                    .await?;
-            } else {
-                self.inner.send(pkt, &target.addr).await?;
-            }
-            self.registration.tracked().uploaded(bytes);
-            Ok(())
-        })
-    }
-
-    fn send_target<'a>(
-        &'a self,
-        pkt: &'a mut PacketBuf,
-        target: UdpTarget,
-    ) -> concord_common::SendFuture<'a> {
-        Box::pin(async move { self.send(pkt, &Address::Socket(target.addr)).await })
     }
 
     fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut PacketBuf) -> Poll<io::Result<Address>> {
@@ -804,6 +776,7 @@ mod tests {
     use crate::runtime::Tunnel;
     use crate::table::ConnTable;
     use crate::udp::tests::lifecycle::{GateOutbound, test_runtime};
+    use concord_common::PacketSessionExt as _;
 
     /// A DIRECT node on a plain socket.
     struct Plain(concord_common::OutboundInfo);
@@ -838,43 +811,21 @@ mod tests {
         }
     }
 
-    /// Keeps the waker of a polled send, and none for a send future.
+    /// A send that never completes: it keeps a waker without a ticket until a wake that
+    /// never comes.
     #[derive(Default)]
-    struct Kept(std::sync::Mutex<Vec<std::task::Waker>>);
+    struct Kept(concord_common::waiters::Waiters);
 
     impl PacketSession for Kept {
-        fn poll_send(
+        fn poll_send_with(
             &self,
             cx: &mut Context<'_>,
+            ticket: Option<&mut Ticket>,
             _pkt: &mut PacketBuf,
             _dst: &Address,
         ) -> Poll<io::Result<()>> {
-            concord_common::sync::lock(&self.0).push(cx.waker().clone());
+            self.0.register(ticket, cx.waker());
             Poll::Pending
-        }
-
-        fn send<'a>(
-            &'a self,
-            _pkt: &'a mut PacketBuf,
-            _dst: &'a Address,
-        ) -> concord_common::SendFuture<'a> {
-            let mut held = Vec::new();
-            Box::pin(std::future::poll_fn(move |cx| {
-                held.push(cx.waker().clone());
-                Poll::Pending
-            }))
-        }
-
-        fn send_target<'a>(
-            &'a self,
-            pkt: &'a mut PacketBuf,
-            _target: UdpTarget,
-        ) -> concord_common::SendFuture<'a> {
-            static ANY: Address = Address::Socket(std::net::SocketAddr::new(
-                std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-                0,
-            ));
-            self.send(pkt, &ANY)
         }
 
         fn poll_recv(

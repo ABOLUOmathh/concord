@@ -567,9 +567,10 @@ mod behind_a_proxy {
     }
 
     impl PacketSession for Silent {
-        fn poll_send(
+        fn poll_send_with(
             &self,
             _: &mut Context<'_>,
+            _ticket: Option<&mut concord_common::waiters::Ticket>,
             _: &mut PacketBuf,
             _: &Address,
         ) -> Poll<io::Result<()>> {
@@ -616,16 +617,6 @@ mod behind_a_proxy {
     }
 
     impl PacketSession for Full {
-        fn poll_send(
-            &self,
-            cx: &mut Context<'_>,
-            _: &mut PacketBuf,
-            _: &Address,
-        ) -> Poll<io::Result<()>> {
-            self.senders.register(None, cx.waker());
-            Poll::Pending
-        }
-
         fn poll_send_with(
             &self,
             cx: &mut Context<'_>,

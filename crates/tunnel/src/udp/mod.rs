@@ -564,9 +564,10 @@ pub(crate) mod tests {
     }
 
     impl PacketSession for Wire {
-        fn poll_send(
+        fn poll_send_with(
             &self,
             cx: &mut Context<'_>,
+            _ticket: Option<&mut concord_common::waiters::Ticket>,
             pkt: &mut PacketBuf,
             _dst: &Address,
         ) -> Poll<io::Result<()>> {
@@ -583,15 +584,18 @@ pub(crate) mod tests {
             Poll::Ready(Ok(()))
         }
 
-        fn send_target<'a>(
-            &'a self,
-            pkt: &'a mut PacketBuf,
+        fn poll_target_with(
+            &self,
+            cx: &mut Context<'_>,
+            ticket: Option<&mut concord_common::waiters::Ticket>,
+            pkt: &mut PacketBuf,
             target: concord_common::packet::UdpTarget,
-        ) -> concord_common::SendFuture<'a> {
-            self.target_sends.fetch_add(1, Ordering::Relaxed);
-            Box::pin(std::future::poll_fn(move |cx| {
-                self.poll_target(cx, pkt, target)
-            }))
+        ) -> Poll<io::Result<()>> {
+            // Only a send future brings a ticket; the inline attempt does not.
+            if ticket.is_some() {
+                self.target_sends.fetch_add(1, Ordering::Relaxed);
+            }
+            self.poll_send_with(cx, ticket, pkt, &Address::Socket(target.addr))
         }
 
         fn poll_recv(

@@ -244,6 +244,7 @@ mod tests {
 
     use super::*;
     use crate::testing::{outbound, send_round, test_env};
+    use concord_common::PacketSessionExt as _;
     use concord_common::{RecvBatch, recv_packet};
 
     async fn fake_server(mut io: tokio::io::DuplexStream, expect_auth: bool) -> Vec<u8> {

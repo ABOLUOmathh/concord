@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, ready};
 
-use concord_common::packet::UdpTarget;
 use concord_common::waiters::Ticket;
 use concord_common::{Address, Datagram, DialCx, PacketBuf, PacketSession};
 use concord_platform::{SplitDatagram, UDP_BATCH, UdpBatch};
@@ -184,15 +183,6 @@ impl<C: Encoder + Opener> UdpRelay<C> {
 }
 
 impl<C: Encoder + Opener> PacketSession for UdpRelay<C> {
-    fn poll_send(
-        &self,
-        cx: &mut Context<'_>,
-        pkt: &mut PacketBuf,
-        dst: &Address,
-    ) -> Poll<io::Result<()>> {
-        self.poll_send_with(cx, None, pkt, dst)
-    }
-
     fn poll_send_with(
         &self,
         cx: &mut Context<'_>,
@@ -214,16 +204,6 @@ impl<C: Encoder + Opener> PacketSession for UdpRelay<C> {
                 session.poll_send_with(cx, ticket, &mut wire, &self.relay_addr)
             }
         }
-    }
-
-    fn poll_target_with(
-        &self,
-        cx: &mut Context<'_>,
-        ticket: Option<&mut Ticket>,
-        pkt: &mut PacketBuf,
-        target: UdpTarget,
-    ) -> Poll<io::Result<()>> {
-        self.poll_send_with(cx, ticket, pkt, &Address::Socket(target.addr))
     }
 
     fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut PacketBuf) -> Poll<io::Result<Address>> {
@@ -346,6 +326,7 @@ mod tests {
     use super::*;
     use crate::testing::{outbound, test_env};
     use crate::util::lock;
+    use concord_common::PacketSessionExt as _;
     use concord_common::{Initiator, recv_packet};
 
     /// Frames with one byte, and reports the room it is given.
@@ -375,9 +356,10 @@ mod tests {
     }
 
     impl PacketSession for Gate {
-        fn poll_send(
+        fn poll_send_with(
             &self,
             _cx: &mut Context<'_>,
+            _ticket: Option<&mut concord_common::waiters::Ticket>,
             pkt: &mut PacketBuf,
             _dst: &Address,
         ) -> Poll<io::Result<()>> {
@@ -412,6 +394,93 @@ mod tests {
             &*session,
             &Address::new("203.0.113.9", 53),
         );
+    }
+
+    #[tokio::test]
+    async fn every_sender_waiting_on_a_tuic_dialer_proxy_is_woken() {
+        use concord_common::Tasks;
+        use concord_common::waiters::Ticket;
+        use concord_quic::QuicConn;
+        use quinn::VarInt;
+
+        use crate::tuic::udp::{Relay, UdpMode, test_packets, test_quic_pair};
+        use crate::tuic::wire::Version;
+
+        struct Woken(usize, tokio::sync::mpsc::UnboundedSender<usize>);
+        impl std::task::Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                let _ = self.1.send(self.0);
+            }
+        }
+
+        let (client, server, client_ep, _server_ep) = test_quic_pair(|t| {
+            t.max_concurrent_uni_streams(VarInt::from_u32(1));
+            t.stream_receive_window(VarInt::from_u32(512));
+        })
+        .await;
+        let tasks = Tasks::current(Default::default(), Default::default());
+        let relay = Relay {
+            version: Version::V5,
+            mode: UdpMode::UniStream,
+            max_packet: 1200,
+        };
+        let carrier = test_packets(QuicConn::new(client, client_ep, tasks), relay);
+        let session = UdpRelay::with_carrier(
+            Carrier::Session(carrier),
+            SocketAddr::from(([127, 0, 0, 1], 1)),
+            Marked(1),
+            None,
+        );
+        let dst = Address::Socket(SocketAddr::from(([127, 0, 0, 1], 53)));
+        let cx = &mut Context::from_waker(Waker::noop());
+        let mut big = PacketBuf::from_slice(&[0; 4096]);
+        assert!(matches!(
+            session.poll_send_with(cx, None, &mut big, &dst),
+            Poll::Ready(Ok(()))
+        ));
+        // The writer holds this one against the stream's flow control, so the queue behind it
+        // stays full once filled.
+        let mut first = server.accept_uni().await.unwrap();
+        loop {
+            let mut pkt = PacketBuf::from_slice(b"fills");
+            match session.poll_send_with(cx, None, &mut pkt, &dst) {
+                Poll::Ready(sent) => sent.unwrap(),
+                Poll::Pending => break,
+            }
+        }
+
+        let (woken, mut wakes) = tokio::sync::mpsc::unbounded_channel();
+        let mut tickets = [Ticket::default(), Ticket::default()];
+        for (id, ticket) in tickets.iter_mut().enumerate() {
+            let waker = Waker::from(Arc::new(Woken(id, woken.clone())));
+            let mut pkt = PacketBuf::from_slice(b"waits");
+            let cx = &mut Context::from_waker(&waker);
+            assert!(
+                session
+                    .poll_send_with(cx, Some(ticket), &mut pkt, &dst)
+                    .is_pending()
+            );
+        }
+
+        let drain = tokio::spawn(async move {
+            let _ = first.read_to_end(8192).await;
+            while let Ok(mut stream) = server.accept_uni().await {
+                let _ = stream.read_to_end(1024).await;
+            }
+        });
+        let mut seen = [false; 2];
+        let both = async {
+            while seen != [true; 2] {
+                if let Some(id) = wakes.recv().await
+                    && let Some(one) = seen.get_mut(id)
+                {
+                    *one = true;
+                }
+            }
+        };
+        let timed = tokio::time::timeout(std::time::Duration::from_secs(5), both).await;
+        assert!(timed.is_ok(), "woken: {seen:?}");
+        drain.abort();
     }
 
     /// Frames with the time it is called at, as a Shadowsocks 2022 header does.
@@ -485,12 +554,16 @@ mod tests {
         let mut second = PacketBuf::from_slice(b"bbbbb");
 
         gate.blocked.store(true, Ordering::Relaxed);
-        assert!(relay.poll_send(cx, &mut first, &dst).is_pending());
+        assert!(
+            relay
+                .poll_send_with(cx, None, &mut first, &dst)
+                .is_pending()
+        );
         assert_eq!(first.as_slice(), b"aaaa");
 
         gate.blocked.store(false, Ordering::Relaxed);
-        assert!(relay.poll_send(cx, &mut second, &dst).is_ready());
-        assert!(relay.poll_send(cx, &mut first, &dst).is_ready());
+        assert!(relay.poll_send_with(cx, None, &mut second, &dst).is_ready());
+        assert!(relay.poll_send_with(cx, None, &mut first, &dst).is_ready());
         assert_eq!(*lock(&gate.sent), [b"+bbbbb".to_vec(), b"+aaaa".to_vec()]);
     }
 
@@ -796,7 +869,7 @@ mod tests {
 
         let cx = &mut Context::from_waker(Waker::noop());
         let dst = Address::new("example.com", 53);
-        assert!(outer.poll_send(cx, &mut packet, &dst).is_ready());
+        assert!(outer.poll_send_with(cx, None, &mut packet, &dst).is_ready());
         assert_eq!(lock(&gate.sent)[0].len(), payload.len() + 2);
     }
 }
