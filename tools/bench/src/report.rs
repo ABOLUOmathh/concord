@@ -138,6 +138,8 @@ pub fn meta(key: &str) -> Meta {
     use Better::*;
     let (label, better) = match key {
         "gbps" => ("Gbit/s", Higher),
+        "down_gbps" => ("download Gbit/s", Higher),
+        "up_gbps" => ("upload Gbit/s", Higher),
         "mbps" => ("Mbit/s", Higher),
         "pps" => ("packets/s", Higher),
         "tps" => ("transactions/s", Higher),
@@ -250,6 +252,15 @@ pub fn primary(workload: &str) -> &'static [&'static str] {
             "peak_mib",
         ],
         "tcp-multi" => &["gbps", "cpu_s_per_gb", "jain", "peak_mib"],
+        "tcp-duplex" => &[
+            "gbps",
+            "down_gbps",
+            "up_gbps",
+            "cores",
+            "cpu_s_per_gb",
+            "server_cpu_s_per_gb",
+            "peak_mib",
+        ],
         "tcp-rr" | "mitm-rr" | "mitm-h2-rr" | "http-rr" => {
             &["tps", "p50_us", "p99_us", "cpu_us_per_tx"]
         }

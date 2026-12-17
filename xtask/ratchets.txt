@@ -2,7 +2,7 @@
 # A number may go up only with `raised from <old>: <reason>`; see `.agents/rules.md`.
 # load.rs is over the limit for the first time, which a `raised from` note cannot record: its UDP stream now waits out
 # Darwin's `ENOBUFS`. Back down when the UDP workloads leave load.rs.
-file-lines tools/bench/src/load.rs 808
+file-lines tools/bench/src/load.rs 819 raised from 808: the `tcp-duplex` workload is listed, named and dispatched here, with its own module for the rest; back down when the UDP workloads leave load.rs
 file-lines tools/bench/src/runner.rs 858 raised from 852: the TUN device check takes macOS `utun*` too, as `is_tun` with its test, and a launch carries the `mesh` section of the case it profiles; back down when the `--attach` checks leave runner.rs
 fn-lines crates/config/src/profile.rs::load_raw 159
 fn-lines crates/config/src/profile.rs::resolve_groups 130

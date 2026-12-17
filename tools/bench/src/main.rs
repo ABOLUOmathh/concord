@@ -14,6 +14,7 @@ mod awake;
 mod cases;
 mod control;
 mod core;
+mod duplex;
 mod env;
 mod fresh;
 mod gost;
@@ -85,7 +86,7 @@ enum Command {
     List,
     #[command(hide = true)]
     #[command(
-        about = "Serve the origin. With --base-port its ports are fixed (source, sink, echo, crr, udp in order), for a harness on another machine."
+        about = "Serve the origin. With --base-port its ports are fixed (source, sink, echo, crr, udp, https, http, duplex in order), for a harness on another machine."
     )]
     Origin {
         #[arg(long)]
