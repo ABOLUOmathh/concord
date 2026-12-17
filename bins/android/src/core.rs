@@ -41,7 +41,7 @@ impl<C: PlatformHost> Core<C> {
         let platform = Arc::new(AndroidPlatform::<C>::new());
         let engine = Engine::new(EngineConfig {
             sink: bus.clone(),
-            android: true,
+            host: concord_engine::HostProfile::android(),
             platform: platform.clone(),
         });
         let weak = Arc::downgrade(&engine);

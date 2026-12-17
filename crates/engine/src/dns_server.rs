@@ -322,7 +322,7 @@ mod tests {
         });
         let engine = crate::Engine::new(crate::EngineConfig {
             sink: Arc::new(NoEvents),
-            android: false,
+            host: crate::HostProfile::native(),
             platform,
         });
         engine

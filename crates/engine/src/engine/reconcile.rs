@@ -10,6 +10,7 @@ use concord_tls::{TlsConnector, TlsOptions, TrustStore};
 
 use super::Engine;
 use crate::LifeTicket;
+use crate::TunOwner;
 use crate::apply::{Applied, listen_spec};
 use crate::dns_server::DnsServer;
 use crate::error::Failure;
@@ -125,7 +126,7 @@ impl Engine {
                 .chain(applied.inbounds.unbuilt.iter().cloned())
                 .collect(),
         );
-        if !self.shared.android {
+        if self.shared.host.tun == TunOwner::Core {
             self.reconcile_tun(applied).await;
         }
     }
@@ -226,7 +227,7 @@ impl Engine {
         self.set_running(false);
         self.listeners.stop_all(&self.own).await;
         self.faults.set_listeners(Vec::new());
-        if !self.shared.android {
+        if self.shared.host.tun == TunOwner::Core {
             self.tun.lock().await.close().await;
             self.faults.set_tun(None);
         }
@@ -242,9 +243,10 @@ impl Engine {
             return;
         }
         let mut write_to_system = ntp.write_to_system;
-        if write_to_system && self.shared.android {
+        if write_to_system && !self.shared.host.can_set_clock {
             tracing::warn!(
-                "ntp write-to-system ignored: Android does not let apps set the system time"
+                "ntp write-to-system ignored: {} does not let apps set the system time",
+                self.shared.host.platform.name()
             );
             write_to_system = false;
         }

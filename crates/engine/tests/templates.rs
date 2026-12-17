@@ -106,7 +106,7 @@ async fn template_keys_warn_of_nothing_on_any_way_in() {
 
     let engine = Engine::new(EngineConfig {
         sink: Arc::new(NoEvents),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine

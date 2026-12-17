@@ -21,7 +21,7 @@ fn control_with(options: ControlOptions) -> Arc<Control> {
     let bus = EventBus::new();
     let engine = Engine::new(EngineConfig {
         sink: bus.clone(),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     Control::new(engine, bus, options)

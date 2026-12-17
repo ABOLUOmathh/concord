@@ -246,7 +246,7 @@ mod tests {
         let bus = EventBus::new();
         let engine = Engine::new(EngineConfig {
             sink: bus.clone(),
-            android: false,
+            host: concord_engine::HostProfile::native(),
             platform: Arc::new(NativePlatform::new()),
         });
         Control::with_mesh(engine, tailnet, bus, ControlOptions::default())

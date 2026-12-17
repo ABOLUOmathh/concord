@@ -190,7 +190,7 @@ impl EngineFixture {
     async fn new_async() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::new(EngineConfig {
-            android: false,
+            host: crate::HostProfile::native(),
             platform: Arc::new(concord_platform::NativePlatform::default()) as Arc<dyn Platform>,
             sink: Arc::new(QuietSink) as Arc<dyn EventSink>,
         });

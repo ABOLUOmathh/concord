@@ -1126,7 +1126,7 @@ async fn start_concord(
     std::fs::write(home.join("config.yaml"), config).unwrap();
     let engine = Engine::without_loopback_guard(EngineConfig {
         sink: Arc::new(Quiet),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine.init_async(home.to_str().unwrap(), 0).await.unwrap();
@@ -1656,7 +1656,7 @@ async fn snell_random_probe_matches_mihomo() {
     std::fs::write(home.path().join("config.yaml"), concord_cfg).unwrap();
     let engine = Engine::without_loopback_guard(EngineConfig {
         sink: Arc::new(Quiet),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine
@@ -1872,7 +1872,7 @@ async fn mihomo_hysteria2_uses_concord_realm_server() {
     std::fs::write(home.path().join("config.yaml"), concord_cfg).unwrap();
     let engine = Engine::without_loopback_guard(EngineConfig {
         sink: Arc::new(Quiet),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine
@@ -2016,7 +2016,7 @@ async fn mihomo_client_reaches_concord_hysteria2_via_realm() {
     std::fs::write(home.path().join("config.yaml"), concord_cfg).unwrap();
     let engine = Engine::without_loopback_guard(EngineConfig {
         sink: Arc::new(Quiet),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine
@@ -2245,7 +2245,7 @@ async fn concord_hysteria2_registers_with_mihomo_realm_and_handles_409() {
     std::fs::write(concord_dir.path().join("config.yaml"), concord_cfg).unwrap();
     let engine = Engine::without_loopback_guard(EngineConfig {
         sink: Arc::new(Quiet),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine
@@ -2471,7 +2471,7 @@ async fn mieru_tcp_probe_matches_mihomo() {
     std::fs::write(home.path().join("config.yaml"), concord_cfg).unwrap();
     let engine = Engine::without_loopback_guard(EngineConfig {
         sink: Arc::new(Quiet),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine
@@ -2589,7 +2589,7 @@ async fn vless_decryption_negative_and_restart_recovery() {
         std::fs::write(home.path().join("config.yaml"), cfg).unwrap();
         let engine = Engine::without_loopback_guard(EngineConfig {
             sink: Arc::new(Quiet),
-            android: false,
+            host: concord_engine::HostProfile::native(),
             platform: Arc::new(NativePlatform::new()),
         });
         engine
@@ -2862,7 +2862,7 @@ async fn vless_decryption_failure_probe_matches_mihomo() {
     std::fs::write(home.path().join("config.yaml"), concord_cfg).unwrap();
     let engine = Engine::without_loopback_guard(EngineConfig {
         sink: Arc::new(Quiet),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine
@@ -3229,7 +3229,7 @@ async fn xhttp_http_probe_matches_mihomo() {
     std::fs::write(home.path().join("config.yaml"), listener(c_port)).unwrap();
     let engine = Engine::without_loopback_guard(EngineConfig {
         sink: Arc::new(Quiet),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine

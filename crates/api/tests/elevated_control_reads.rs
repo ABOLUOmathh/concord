@@ -19,7 +19,7 @@ async fn elevated_uninit_embedded_control_fails_closed_while_standalone_reads_ou
     let bus = EventBus::new();
     let engine = Engine::new(EngineConfig {
         sink: bus.clone(),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     let embedded = Control::new(
@@ -71,7 +71,7 @@ async fn elevated_uninit_embedded_control_fails_closed_while_standalone_reads_ou
         let bus = EventBus::new();
         let engine = Engine::new(EngineConfig {
             sink: bus.clone(),
-            android: false,
+            host: concord_engine::HostProfile::native(),
             platform: Arc::new(NativePlatform::new()),
         });
         let win_embedded = Control::new(engine, bus, ControlOptions::default());
@@ -94,7 +94,7 @@ async fn elevated_uninit_embedded_control_fails_closed_while_standalone_reads_ou
     let bus = EventBus::new();
     let engine = Engine::new(EngineConfig {
         sink: bus.clone(),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     let standalone = Control::new(
@@ -142,7 +142,7 @@ async fn elevated_windows_standalone_init_uses_unprivileged_home_while_embedded_
     let bus = EventBus::new();
     let engine = Engine::new(EngineConfig {
         sink: bus.clone(),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     let standalone = Control::new(
@@ -184,7 +184,7 @@ async fn elevated_windows_standalone_init_uses_unprivileged_home_while_embedded_
     let bus = EventBus::new();
     let engine = Engine::new(EngineConfig {
         sink: bus.clone(),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     let embedded = Control::new(engine.clone(), bus, ControlOptions::default());
@@ -232,7 +232,7 @@ async fn elevated_control_rpcs_reject_outside_home_hard_links_and_symlink_parent
     let bus = EventBus::new();
     let engine = Engine::new(EngineConfig {
         sink: bus.clone(),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     let meta = std::fs::metadata(dir.path()).unwrap();

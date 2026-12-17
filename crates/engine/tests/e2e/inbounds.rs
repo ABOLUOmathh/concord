@@ -110,7 +110,7 @@ async fn an_android_engine_leaves_ports_below_1024_closed_without_a_fault() {
         tempfile::tempdir().unwrap(),
         |config| {
             Engine::new(EngineConfig {
-                android: true,
+                host: concord_engine::HostProfile::android(),
                 ..config
             })
         },

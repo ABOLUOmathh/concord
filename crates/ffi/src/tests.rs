@@ -41,7 +41,7 @@ fn world() -> &'static World {
         let bus = EventBus::new();
         let engine = Engine::new(EngineConfig {
             sink: bus.clone(),
-            android: true,
+            host: concord_engine::HostProfile::android(),
             platform: Arc::new(NativePlatform::new()),
         });
         let control = Control::new(engine, bus.clone(), ControlOptions::default());

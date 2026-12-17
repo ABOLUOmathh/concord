@@ -115,7 +115,7 @@ fn stages_of_a_large_profile() {
     runtime.block_on(async {
         let engine = Engine::new(EngineConfig {
             sink: Arc::new(NoEvents),
-            android: false,
+            host: concord_engine::HostProfile::native(),
             platform: Arc::new(NativePlatform::new()),
         });
         engine

@@ -2,7 +2,7 @@ use std::io;
 use std::sync::Arc;
 
 use concord_config::mitm::modules::{ModuleTexts, Unreadable};
-use concord_config::{ConfigError, LoadOptions, Platform, Profile, RawConfig};
+use concord_config::{ConfigError, LoadOptions, Profile, RawConfig};
 use concord_platform::{HomeDir, ReplaceError};
 
 use super::{ApplyError, Shared, capabilities};
@@ -59,7 +59,7 @@ pub(crate) async fn read_profile(
     home: &Arc<HomeDir>,
     source: Source,
 ) -> Result<Result<(Profile, Option<Vec<u8>>), ApplyError>, Failure> {
-    let android = shared.android;
+    let platform = shared.host.platform;
     let home = home.clone();
     on_parse_stack(move || {
         let path = home.join("config.yaml");
@@ -86,7 +86,7 @@ pub(crate) async fn read_profile(
         };
         let context = LoadContext {
             home: Some(home.clone()),
-            android,
+            platform,
         };
         match load(raw, &context) {
             Ok(profile) => Ok(Ok((profile, save))),
@@ -107,11 +107,7 @@ pub(crate) fn load(raw: RawConfig, context: &LoadContext) -> Result<Profile, Con
         .unwrap_or_default();
     let options = LoadOptions {
         capabilities: capabilities(),
-        platform: if context.android {
-            Platform::Android
-        } else {
-            Platform::TARGET
-        },
+        platform: context.platform,
         age_secret_key: None,
         modules,
     };

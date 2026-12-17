@@ -6,6 +6,7 @@ mod engine;
 mod error;
 mod fake_ip_store;
 mod faults;
+mod host;
 mod inbounds;
 mod lan;
 #[cfg_attr(
@@ -44,6 +45,7 @@ pub use engine::{
 };
 pub use error::Failure;
 pub use faults::{Service, ServiceFault};
+pub use host::{HostProfile, Platform, ResourceProfile, TunOwner};
 pub use oom::WatchdogConfig;
 pub use probe::{OutboundIpResult, ServiceItem};
 pub use route::RouteCounters;

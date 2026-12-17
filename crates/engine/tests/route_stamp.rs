@@ -42,7 +42,7 @@ impl Rig {
         let stamps = Arc::new(Stamps::default());
         let engine = Engine::new(EngineConfig {
             sink: stamps.clone(),
-            android: false,
+            host: concord_engine::HostProfile::native(),
             platform: Arc::new(NativePlatform::new()),
         });
         let home = tempfile::tempdir().unwrap();

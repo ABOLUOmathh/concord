@@ -325,9 +325,10 @@ pub struct InheritedTun {
 }
 
 impl Engine {
-    /// Android hands the core a descriptor; elsewhere the core opens a device by name.
+    /// A host that owns the TUN hands the core a descriptor; otherwise the core opens a device
+    /// by name.
     pub fn named_tun_supported(&self) -> bool {
-        !self.is_android()
+        self.host().tun == crate::TunOwner::Core
     }
 
     /// Turns TUN on with this device. The commit turns it off again if the device did not come

@@ -31,7 +31,7 @@ fn oversized(path: &Path) -> PathBuf {
 async fn engine(home: &Path) -> Arc<Engine> {
     let engine = Engine::new(EngineConfig {
         sink: Arc::new(NoEvents),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine.init_async(home.to_str().unwrap(), 0).await.unwrap();

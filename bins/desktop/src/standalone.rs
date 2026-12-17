@@ -332,7 +332,7 @@ mod tests {
         let bus = concord_api::EventBus::new();
         let engine = concord_engine::Engine::new(concord_engine::EngineConfig {
             sink: bus.clone(),
-            android: false,
+            host: concord_engine::HostProfile::native(),
             platform: Arc::new(concord_platform::NativePlatform::new()),
         });
         let control = Control::new(

@@ -618,7 +618,7 @@ async fn invalid_mitm_limits_reject_apply_without_mutating_active_mitm_or_module
     let applied_events = Arc::new(CountApplied(AtomicUsize::new(0)));
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(EngineConfig {
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(concord_platform::NativePlatform::default()),
         sink: applied_events.clone(),
     });
@@ -1035,7 +1035,7 @@ async fn superseded_module_download_cancels_cleanly_and_leaves_no_side_effects()
     let events = Arc::new(RecordEvents(Default::default()));
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(EngineConfig {
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(concord_platform::NativePlatform::default()),
         sink: events.clone(),
     });
@@ -1808,7 +1808,7 @@ async fn ordered_events_preserves_fifo_across_mitm_callback_apply_and_select_and
     });
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(EngineConfig {
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(concord_platform::NativePlatform::default()),
         sink: sink.clone(),
     });
@@ -1929,7 +1929,7 @@ async fn ordered_events_delivers_applied_then_selected_in_sequence() {
     let sink = Arc::new(StateSink(Default::default()));
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(EngineConfig {
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(concord_platform::NativePlatform::default()),
         sink: sink.clone(),
     });
@@ -2220,7 +2220,7 @@ async fn setup_cancelled_before_handover_preserves_old_services_options_and_even
     let engine = Engine::new(EngineConfig {
         platform: Arc::new(concord_platform::NativePlatform::new()),
         sink: events.clone(),
-        android: false,
+        host: crate::HostProfile::native(),
     });
     let home = tempfile::tempdir().unwrap();
     seed_fetched(home.path(), "https://old.test/old.js", "$done({ old: 1 });");
@@ -2694,7 +2694,7 @@ async fn init_async_dropped_while_closing_the_old_store_still_completes_the_swit
 async fn a_home_switch_waits_for_a_setup_that_read_the_old_home() {
     let events = Arc::new(RecordEvents(Default::default()));
     let engine = Engine::new(EngineConfig {
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(concord_platform::NativePlatform::default()),
         sink: events.clone(),
     });

@@ -21,7 +21,7 @@ fn standalone() -> (Arc<Control>, Arc<Engine>) {
     let bus = EventBus::new();
     let engine = Engine::new(EngineConfig {
         sink: bus.clone(),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine.set_profile_controller(true);

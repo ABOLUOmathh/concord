@@ -208,7 +208,7 @@ async fn set_up_with_held_close() -> (Arc<super::Engine>, u16, TempDir, Finished
 
 async fn android_initialized(profile: &str) -> (Arc<super::Engine>, TempDir) {
     let engine = super::Engine::new(super::EngineConfig {
-        android: true,
+        host: crate::HostProfile::android(),
         ..quiet_config()
     });
     let home = tempfile::tempdir().unwrap();

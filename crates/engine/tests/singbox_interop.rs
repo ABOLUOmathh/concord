@@ -250,7 +250,7 @@ async fn start_concord(
     std::fs::write(home.join("config.yaml"), config).unwrap();
     let engine = Engine::without_loopback_guard(EngineConfig {
         sink: Arc::new(Quiet),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine.init_async(home.to_str().unwrap(), 0).await.unwrap();

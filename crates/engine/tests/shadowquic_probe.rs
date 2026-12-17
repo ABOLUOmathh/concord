@@ -241,7 +241,7 @@ async fn start_concord_engine(
     std::fs::write(dir.path().join("config.yaml"), yaml).unwrap();
     let engine = Engine::without_loopback_guard(EngineConfig {
         sink: Arc::new(Quiet),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine
@@ -391,7 +391,7 @@ async fn run_concord_shadowquic_client(
     std::fs::write(dir.path().join("config.yaml"), yaml).map_err(|e| e.to_string())?;
     let engine = Engine::without_loopback_guard(EngineConfig {
         sink: Arc::new(Quiet),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine

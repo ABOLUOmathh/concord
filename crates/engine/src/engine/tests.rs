@@ -36,7 +36,7 @@ async fn repeated_applies_release_the_runtimes_they_replace() {
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(EngineConfig {
         sink: Arc::new(NoEvents),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine
@@ -79,7 +79,7 @@ async fn repeated_applies_release_the_runtimes_they_replace() {
 async fn a_panicked_holder_of_the_answer_token_still_lets_first_loads_wait() {
     let engine = Engine::new(EngineConfig {
         sink: Arc::new(NoEvents),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     concord_test_support::poison(&engine.answered);
@@ -94,7 +94,7 @@ async fn a_panicked_holder_of_the_answer_token_still_lets_first_loads_wait() {
 async fn a_system_dns_update_sent_before_shutdown_has_landed_when_it_returns() {
     let engine = Engine::new(EngineConfig {
         sink: Arc::new(NoEvents),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine.update_system_dns("192.0.2.1:53".to_string());
@@ -135,7 +135,7 @@ async fn shutdown_releases_dns_sockets_and_streams_before_reinit() {
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(EngineConfig {
         sink: Arc::new(NoEvents),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     let config = format!(
@@ -223,7 +223,7 @@ async fn shutdown_ends_a_geo_update_in_flight_and_frees_its_claim() {
     let phases = Arc::new(GeoPhases::default());
     let engine = Engine::new(EngineConfig {
         sink: phases.clone(),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     let home_dir = home.path().to_str().unwrap();
@@ -262,7 +262,7 @@ async fn shutdown_ends_a_geo_update_in_flight_and_frees_its_claim() {
 pub(super) fn quiet_config() -> EngineConfig {
     EngineConfig {
         sink: Arc::new(NoEvents),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     }
 }
@@ -676,7 +676,7 @@ async fn concurrent_reload_and_rule_stats_toggle_stay_in_step() {
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(EngineConfig {
         sink: Arc::new(NoEvents),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine
@@ -984,7 +984,7 @@ async fn elevated_engine_geo_store_and_file_digest_reject_links_while_unprivileg
 
     let unpriv_engine = Engine::new(EngineConfig {
         sink: Arc::new(concord_common::NullSink),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     unpriv_engine
@@ -1022,7 +1022,7 @@ async fn elevated_engine_geo_store_and_file_digest_reject_links_while_unprivileg
     let meta = std::fs::metadata(elev_dir.path()).unwrap();
     let elev_engine = Engine::new(EngineConfig {
         sink: Arc::new(concord_common::NullSink),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     elev_engine
@@ -1131,7 +1131,7 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
     let meta = std::fs::metadata(dir.path()).unwrap();
     let engine = Engine::new(EngineConfig {
         sink: Arc::new(concord_common::NullSink),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     engine
@@ -2155,7 +2155,7 @@ async fn a_selection_change_of_a_config_taken_over_is_not_reported_after_the_one
     let picks = Arc::new(Picks::default());
     let engine = Engine::new(EngineConfig {
         sink: picks.clone(),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     let groups = "proxy-groups:\n  - {name: G, type: select, proxies: [DIRECT, REJECT]}\n";
@@ -2478,7 +2478,7 @@ async fn a_listener_keeps_its_certificate_across_reloads_but_not_into_the_next_l
 async fn a_delay_test_before_any_config_names_the_url_it_would_have_tested() {
     let engine = Engine::new(EngineConfig {
         sink: Arc::new(concord_common::NullSink),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(concord_platform::NativePlatform::new()),
     });
     let result = engine

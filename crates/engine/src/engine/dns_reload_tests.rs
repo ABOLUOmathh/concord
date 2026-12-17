@@ -131,7 +131,7 @@ async fn a_question_that_arrives_while_a_config_takes_over_is_answered_by_one_co
     });
     let engine = Engine::new(EngineConfig {
         sink: sink.clone(),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     let old = config("rule", before, "old-way", "old-way");
@@ -309,7 +309,7 @@ async fn generations() -> Generations {
     });
     let engine = Engine::new(EngineConfig {
         sink: sink.clone(),
-        android: false,
+        host: crate::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     let old = config("rule", before, "old-way", "old-way");

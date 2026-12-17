@@ -252,7 +252,7 @@ async fn refused_redirect(location: &str, reason: &str) {
     let engine = Engine::new(EngineConfig {
         platform: Arc::new(concord_platform::NativePlatform::new()),
         sink: events.clone(),
-        android: false,
+        host: crate::HostProfile::native(),
     });
     let config = format!(
         "mitm:\n  enable: true\n  modules:\n    - name: m\n      text: \"[Script]\\nS = type=generic, script-path=http://127.0.0.1:{port}/s.js\\n\"\nrules:\n  - MATCH,DIRECT\n"

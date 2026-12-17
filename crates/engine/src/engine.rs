@@ -83,7 +83,7 @@ pub use update::{TunPatch, UpdateRequest};
 
 pub struct EngineConfig {
     pub sink: Arc<dyn EventSink>,
-    pub android: bool,
+    pub host: crate::HostProfile,
     pub platform: Arc<dyn Platform>,
 }
 
@@ -232,7 +232,7 @@ pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 impl Engine {
     /// Call inside the runtime that should carry the flows.
     pub fn new(config: EngineConfig) -> Arc<Self> {
-        let loopback_enabled = !config.android;
+        let loopback_enabled = config.host.loopback_guard;
         Self::build(config, loopback_enabled, None)
     }
 
@@ -247,7 +247,7 @@ impl Engine {
     /// test writes.
     #[doc(hidden)]
     pub fn with_mesh(config: EngineConfig, mesh: Arc<dyn MeshClaims>) -> Arc<Self> {
-        let loopback_enabled = !config.android;
+        let loopback_enabled = config.host.loopback_guard;
         Self::build(config, loopback_enabled, Some(mesh))
     }
 
@@ -337,7 +337,7 @@ impl Engine {
             rule_providers: Arc::default(),
             dns_endpoint: Arc::default(),
             fake_ip_store: Arc::default(),
-            android: config.android,
+            host: config.host,
             proxy_tasks,
             scripts: Arc::default(),
             test_mesh: mesh,
@@ -460,15 +460,15 @@ impl Engine {
         self.mitm.current_home()
     }
 
-    pub fn is_android(&self) -> bool {
-        self.shared.android
+    pub fn host(&self) -> &crate::HostProfile {
+        &self.shared.host
     }
 
     /// The context a profile this engine applies is loaded in.
     pub fn load_context(&self) -> crate::ops::LoadContext {
         crate::ops::LoadContext {
             home: self.home(),
-            android: self.is_android(),
+            platform: self.shared.host.platform,
         }
     }
 

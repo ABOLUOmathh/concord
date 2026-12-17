@@ -342,7 +342,7 @@ pub(crate) struct Shared {
     pub rule_providers: Arc<ArcSwapOption<RuleProviders>>,
     pub dns_endpoint: Arc<ArcSwapOption<std::net::SocketAddr>>,
     pub fake_ip_store: Arc<FakeIpStore>,
-    pub android: bool,
+    pub host: crate::HostProfile,
     pub proxy_tasks: Arc<crate::proxy_tasks::ProxyTasks>,
     pub scripts: Arc<concord_common::scripts::ScriptSlot>,
     pub mesh: Arc<concord_mesh::Mesh>,

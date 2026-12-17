@@ -44,7 +44,11 @@ pub async fn run(options: Options) -> ExitCode {
         options.config,
         concord_engine::ops::LoadContext {
             home: None,
-            android: options.android,
+            platform: if options.android {
+                concord_engine::Platform::Android
+            } else {
+                concord_engine::Platform::TARGET
+            },
         },
     )
     .await

@@ -143,8 +143,7 @@ pub(crate) fn warning_views(profile: &Profile) -> Vec<WarningView> {
 
 fn settled_warnings(profile: &Profile) -> Vec<WarningView> {
     let mut warnings = profile.report.read_without_provider_nodes(profile.platform);
-    let android = profile.platform == Platform::Android;
-    warnings.extend(tun_congestion_note(&profile.tun, android));
+    warnings.extend(tun_congestion_note(&profile.tun, profile.platform));
     warnings.extend(tun_offload_note(&profile.tun, TunDevice::OFFLOADS));
     warnings
 }
@@ -159,10 +158,10 @@ pub(crate) fn log_warnings(warnings: &[WarningView]) {
     }
 }
 
-/// Android takes the congestion control from the host's VPN options, not the profile.
-fn tun_congestion_note(tun: &TunConfig, android: bool) -> Option<WarningView> {
+/// A host-owned TUN takes the congestion control from the host's VPN options, not the profile.
+fn tun_congestion_note(tun: &TunConfig, platform: Platform) -> Option<WarningView> {
     let name = &tun.congestion_controller;
-    if !tun.enable || android || Congestion::parse(name).1 {
+    if !tun.enable || platform.host_owns_tun() || Congestion::parse(name).1 {
         return None;
     }
     Some(WarningView::info(
@@ -218,19 +217,24 @@ mod tests {
             congestion_controller: "bbr3".into(),
             ..TunConfig::default()
         };
-        let warning = tun_congestion_note(&tun, false).unwrap();
+        let warning = tun_congestion_note(&tun, Platform::Linux).unwrap();
         assert_eq!(
             (warning.level(), warning.code(), warning.path()),
             (Level::Info, "not_applied", "tun.congestion-controller")
         );
-        assert!(tun_congestion_note(&tun, true).is_none());
+        for platform in [Platform::Android, Platform::Ios, Platform::Ohos] {
+            assert!(tun_congestion_note(&tun, platform).is_none());
+        }
         for name in ["", "cubic", "Reno", "bbr"] {
             tun.congestion_controller = name.into();
-            assert!(tun_congestion_note(&tun, false).is_none(), "{name}");
+            assert!(
+                tun_congestion_note(&tun, Platform::Linux).is_none(),
+                "{name}"
+            );
         }
         tun.congestion_controller = "bbr3".into();
         tun.enable = false;
-        assert!(tun_congestion_note(&tun, false).is_none());
+        assert!(tun_congestion_note(&tun, Platform::Linux).is_none());
     }
 
     #[test]

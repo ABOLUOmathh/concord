@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use concord_config::proxy::ProxyParse;
-use concord_config::{Map, crypt, filter, parse_proxy, parse_raw, share_link};
+use concord_config::{Map, Platform, crypt, filter, parse_proxy, parse_raw, share_link};
 pub use concord_config::{ProfileBase, ProfileOutbound, ProfileOutbounds};
 use concord_platform::{CallerScope, HomeDir};
 use serde_json::Value;
@@ -86,7 +86,7 @@ fn read_within(scope: &CallerScope, path: &str, limit: u64) -> Result<Vec<u8>, F
 pub struct LoadContext {
     /// Where the MITM modules are read from; none before the engine has a home, or for `-t`.
     pub home: Option<Arc<HomeDir>>,
-    pub android: bool,
+    pub platform: Platform,
 }
 
 /// Why applying the profile at `path` would refuse it, as far as loading goes; building the
@@ -365,19 +365,20 @@ mod tests {
         assert!(desktop.contains(&("inbound-tfo".into(), "unsupported_key")));
         assert!(desktop.contains(&("tun.congestion-controller".into(), "not_applied")));
         assert!(desktop.contains(&("proxy-providers.p[0]".into(), "proxy_option")));
-        let android = codes(
-            check_config(
-                CallerScope::Standalone,
-                path,
-                LoadContext {
-                    home: None,
-                    android: true,
-                },
-            )
-            .await
-            .unwrap(),
-        );
-        assert!(!android.iter().any(|(path, _)| path.starts_with("tun.")));
+        for platform in [Platform::Android, Platform::Ios, Platform::Ohos] {
+            let context = LoadContext {
+                home: None,
+                platform,
+            };
+            let warnings = check_config(CallerScope::Standalone, path.clone(), context)
+                .await
+                .unwrap();
+            let host_owned = codes(warnings);
+            assert!(
+                !host_owned.iter().any(|(path, _)| path.starts_with("tun.")),
+                "{platform:?}"
+            );
+        }
 
         std::fs::write(dir.path().join("bad.yaml"), "mode: sideways\n").unwrap();
         let bad = dir.path().join("bad.yaml").to_string_lossy().into_owned();

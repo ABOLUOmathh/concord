@@ -22,7 +22,7 @@ async fn an_unconfigured_core_reports_stopped_for_status_and_watch_and_rejects_c
     let bus = EventBus::new();
     let engine = Engine::new(EngineConfig {
         sink: bus.clone(),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(NativePlatform::new()),
     });
     let control = Control::new(engine, bus, ControlOptions::default());

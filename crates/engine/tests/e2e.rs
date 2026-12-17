@@ -368,7 +368,7 @@ impl Rig {
         let events = Arc::new(Events::default());
         let engine = build(EngineConfig {
             sink: events.clone(),
-            android: false,
+            host: concord_engine::HostProfile::native(),
             platform,
         });
         let init = engine.init_async(home.path().to_str().unwrap(), 0);
