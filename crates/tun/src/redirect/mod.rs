@@ -67,17 +67,36 @@ pub const REDIRECT_OFF: &str = "[TUN] auto-redirect is off: it needs nftables, o
 #[cfg(target_os = "linux")]
 pub(crate) use lease::Lease;
 #[cfg(target_os = "linux")]
-pub(crate) use runtime::{AutoRedirect, Start, backend, claim};
+pub(crate) use runtime::{AutoRedirect, Start, claim};
 
+/// How a TUN is asked to tell the TCP it redirects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RedirectOptions {
     /// TCP whose route leads to the device is redirected.
     Device,
-    /// As `Device`, with the rules in iptables. [`settle`] is what chooses it.
-    Iptables,
     /// Connections are told apart by firewall mark; the address sets need it, as they decide
     /// before any route does.
     Mark(Marks),
+}
+
+/// What a TUN that redirects runs as. Outside this crate only [`settle`] makes one, so its marks
+/// have been checked against the owner's routing mark; a runner checks neither again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Redirect {
+    #[non_exhaustive]
+    Nftables(RedirectOptions),
+    /// As [`RedirectOptions::Device`], with the rules in iptables.
+    #[non_exhaustive]
+    Iptables,
+}
+
+impl Redirect {
+    pub fn marks(&self) -> Option<&Marks> {
+        match self {
+            Redirect::Nftables(RedirectOptions::Mark(marks)) => Some(marks),
+            Redirect::Nftables(RedirectOptions::Device) | Redirect::Iptables => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,40 +166,33 @@ pub enum Refusal {
 
 /// What a TUN asked to `auto-redirect` runs as: `None` is a plain TUN. Route address sets are
 /// matched in nftables only, so without it a request for them is a plain TUN, and nothing else
-/// about the request is looked at.
-pub fn settle<E: From<Refusal>>(
+/// about the request is looked at. `routing_mark` is the mark the owner's own sockets ask for,
+/// zero for none.
+pub fn settle(
     auto_route: bool,
     routing_mark: u32,
-    backend: impl FnOnce() -> Result<Backend, E>,
+    backend: impl FnOnce() -> Backend,
     requested: impl FnOnce() -> Result<RedirectOptions, Refusal>,
-) -> Result<Option<RedirectOptions>, E> {
+) -> Result<Option<Redirect>, Refusal> {
     if !auto_route {
-        return Err(Refusal::NoAutoRoute.into());
+        return Err(Refusal::NoAutoRoute);
     }
-    match backend()? {
+    match backend() {
         Backend::Unavailable => return Ok(None),
         Backend::Iptables => {
-            let plain = matches!(
-                requested(),
-                Ok(RedirectOptions::Device | RedirectOptions::Iptables)
-            );
-            return Ok(plain.then_some(RedirectOptions::Iptables));
+            let plain = matches!(requested(), Ok(RedirectOptions::Device));
+            return Ok(plain.then_some(Redirect::Iptables));
         }
         Backend::Nftables => {}
     }
-    let redirect = match requested()? {
-        RedirectOptions::Iptables => RedirectOptions::Device,
-        other => other,
-    };
-    match &redirect {
+    match requested()? {
         RedirectOptions::Mark(marks) if routing_mark != 0 && routing_mark != marks.output => {
             Err(Refusal::RoutingMark {
                 routing: routing_mark,
                 output: marks.output,
-            }
-            .into())
+            })
         }
-        _ => Ok(Some(redirect)),
+        requested => Ok(Some(Redirect::Nftables(requested))),
     }
 }
 
@@ -199,15 +211,47 @@ mod tests {
     fn settled(
         backend: Backend,
         requested: Result<RedirectOptions, Refusal>,
-    ) -> Result<Option<RedirectOptions>, Refusal> {
-        settle(true, 0, || Ok(backend), || requested)
+    ) -> Result<Option<Redirect>, Refusal> {
+        settle(true, 0, || backend, || requested)
+    }
+
+    #[test]
+    fn a_routing_mark_conflicts_only_with_a_generation_that_marks() {
+        let marked = RedirectOptions::Mark(Marks::default());
+        let beside = |routing_mark, backend, requested: &RedirectOptions| {
+            settle(true, routing_mark, || backend, || Ok(requested.clone()))
+        };
+        assert_eq!(
+            beside(6666, Backend::Nftables, &marked),
+            Err(Refusal::RoutingMark {
+                routing: 6666,
+                output: 0x2024
+            })
+        );
+        for (routing_mark, requested) in [
+            (0, &marked),
+            (0x2024, &marked),
+            (6666, &RedirectOptions::Device),
+        ] {
+            let redirect = Some(Redirect::Nftables(requested.clone()));
+            assert_eq!(
+                beside(routing_mark, Backend::Nftables, requested),
+                Ok(redirect)
+            );
+        }
+        for routing_mark in [0, 6666] {
+            assert_eq!(
+                beside(routing_mark, Backend::Unavailable, &marked),
+                Ok(None)
+            );
+        }
     }
 
     #[test]
     fn without_nftables_a_plain_request_is_redirected_by_iptables() {
         assert_eq!(
             settled(Backend::Iptables, Ok(RedirectOptions::Device)),
-            Ok(Some(RedirectOptions::Iptables))
+            Ok(Some(Redirect::Iptables))
         );
         assert_eq!(
             settled(Backend::Unavailable, Ok(RedirectOptions::Device)),

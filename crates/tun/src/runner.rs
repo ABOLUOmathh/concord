@@ -13,9 +13,9 @@ use crate::AddressSets;
 use crate::device::{Device, Keeper, TunDevice};
 use crate::dns::{DnsHijack, DnsMatcher};
 use crate::options::TunOptions;
+use crate::redirect::Redirect;
 #[cfg(target_os = "linux")]
 use crate::redirect::{self, AutoRedirect};
-use crate::redirect::{Backend, RedirectOptions, Refusal};
 use crate::route::{
     self, IfaceInfo, Op, Os, Plan, RouteBackend, RouteSession, RuleRange, Step, Swept,
 };
@@ -487,7 +487,7 @@ async fn start_redirect(
     generation: &mut Generation,
     start: redirect::Start<'_>,
 ) -> Result<(), StartError> {
-    let iptables = *start.redirect == RedirectOptions::Iptables;
+    let iptables = *start.redirect == Redirect::Iptables;
     match AutoRedirect::start(start).await {
         Ok(redirect) => generation.redirect = Some(redirect),
         // The routes of an iptables generation are a plain TUN's, so it runs as one.
@@ -503,41 +503,13 @@ async fn start_redirect(
 }
 
 fn output_mark(options: &TunOptions) -> Option<u32> {
-    match options.auto_redirect.as_ref()? {
-        RedirectOptions::Mark(marks) => Some(marks.output()),
-        RedirectOptions::Device | RedirectOptions::Iptables => None,
-    }
+    Some(options.auto_redirect.as_ref()?.marks()?.output())
 }
 
-impl From<Refusal> for StartError {
-    fn from(refusal: Refusal) -> Self {
-        StartError {
-            step: StartStep::Redirect,
-            kind: io::ErrorKind::InvalidInput,
-            detail: refusal.to_string(),
-        }
-    }
-}
-
-/// Settles whether this generation redirects, and so whether it marks. It comes before the plan,
-/// whose rules depend on it.
-fn settle_redirect(
-    options: &mut TunOptions,
-    os: Os,
-    backend: impl FnOnce() -> io::Result<Backend>,
-) -> Result<(), StartError> {
-    let Some(requested) = options.auto_redirect.take().filter(|_| os == Os::Linux) else {
-        return Ok(());
-    };
-    let backend = || backend().map_err(|err| failed(StartStep::Redirect, &err));
-    options.auto_redirect =
-        crate::redirect::settle(options.auto_route, options.routing_mark, backend, || {
-            Ok(requested)
-        })?;
-    if options.auto_redirect.is_none() {
-        tracing::warn!("{}", crate::redirect::REDIRECT_OFF);
-    }
-    Ok(())
+/// What the generation redirects as: nothing unless it installs the routes itself, on Linux.
+fn redirect_of(options: &TunOptions, os: Os) -> Option<Redirect> {
+    let routes = os == Os::Linux && options.auto_route;
+    options.auto_redirect.clone().filter(|_| routes)
 }
 
 async fn begin(
@@ -547,9 +519,9 @@ async fn begin(
 ) -> Result<Live, StartError> {
     let dns = dns_config(&options, &deps)?;
     let os = routes_on(&source);
+    options.auto_redirect = redirect_of(&options, os);
     #[cfg(target_os = "linux")]
     let lease = {
-        settle_redirect(&mut options, os, redirect::backend)?;
         if os == Os::Linux && options.auto_route {
             redirect::claim(options.auto_redirect.is_some())
                 .await
@@ -558,8 +530,6 @@ async fn begin(
             None
         }
     };
-    #[cfg(not(target_os = "linux"))]
-    settle_redirect(&mut options, os, || Ok(Backend::Unavailable))?;
     let (device, keeper, platform) = open(&options, source, &deps.tasks).await?;
     bring_up(
         options,
@@ -1245,7 +1215,7 @@ mod tests {
         let netns = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/net")).unwrap();
         assert_ne!(netns("self"), netns("1"), "run under `unshare -n`");
         let options = TunOptions {
-            auto_redirect: Some(crate::redirect::RedirectOptions::Device),
+            auto_redirect: Some(Redirect::Nftables(crate::redirect::RedirectOptions::Device)),
             ..options()
         };
         let starting = start(&options, Recorder::default());
@@ -1407,56 +1377,19 @@ mod tests {
     }
 
     #[test]
-    fn redirect_is_refused_without_auto_route_and_off_where_the_tun_owns_no_routes() {
+    fn a_generation_redirects_as_it_was_given_and_only_where_it_owns_the_routes() {
         let mut o = options();
-        o.auto_redirect = Some(crate::RedirectOptions::Device);
+        o.auto_route = true;
+        let marked = Redirect::Nftables(crate::RedirectOptions::Mark(crate::Marks::default()));
+        for given in [marked, Redirect::Iptables] {
+            o.auto_redirect = Some(given.clone());
+            assert_eq!(redirect_of(&o, Os::Linux), Some(given));
+            for os in [Os::Other, Os::MacOs, Os::Windows] {
+                assert_eq!(redirect_of(&o, os), None, "{os:?}");
+            }
+        }
         o.auto_route = false;
-        let err = settle_redirect(&mut o, Os::Linux, || Ok(Backend::Nftables)).unwrap_err();
-        assert_eq!(err.step, StartStep::Redirect);
-        assert_eq!(err.kind, io::ErrorKind::InvalidInput);
-        for os in [Os::Other, Os::MacOs, Os::Windows] {
-            o.auto_redirect = Some(crate::RedirectOptions::Device);
-            settle_redirect(&mut o, os, || Ok(Backend::Nftables)).unwrap();
-            assert!(o.auto_redirect.is_none(), "{os:?}");
-        }
-    }
-
-    fn marking(routing_mark: u32, mark_mode: bool) -> TunOptions {
-        TunOptions {
-            auto_redirect: Some(if mark_mode {
-                crate::RedirectOptions::Mark(crate::Marks::default())
-            } else {
-                crate::RedirectOptions::Device
-            }),
-            routing_mark,
-            ..options()
-        }
-    }
-
-    #[test]
-    fn a_kernel_without_nftables_leaves_a_plain_tun_that_marks_nothing() {
-        for routing_mark in [0, 6666] {
-            let mut o = marking(routing_mark, true);
-            assert_eq!(output_mark(&o), Some(0x2024));
-            settle_redirect(&mut o, Os::Linux, || Ok(Backend::Unavailable)).unwrap();
-            assert!(o.auto_redirect.is_none());
-            assert_eq!(output_mark(&o), None);
-        }
-    }
-
-    #[test]
-    fn a_routing_mark_conflicts_only_with_a_generation_that_marks() {
-        let mut o = marking(6666, true);
-        let err = settle_redirect(&mut o, Os::Linux, || Ok(Backend::Nftables)).unwrap_err();
-        assert!(
-            err.detail.contains("routing-mark 0x1a0a conflicts"),
-            "{err}"
-        );
-        for (routing_mark, mark_mode) in [(0, true), (0x2024, true), (6666, false)] {
-            let mut o = marking(routing_mark, mark_mode);
-            settle_redirect(&mut o, Os::Linux, || Ok(Backend::Nftables)).unwrap();
-            assert!(o.auto_redirect.is_some());
-        }
+        assert_eq!(redirect_of(&o, Os::Linux), None);
     }
 
     #[tokio::test]

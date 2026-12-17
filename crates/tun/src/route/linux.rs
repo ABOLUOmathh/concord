@@ -51,9 +51,13 @@ pub fn plan_linux(options: &TunOptions, iface: &IfaceInfo) -> io::Result<Plan> {
         return Ok(plan);
     };
     plan.rule_clearing = RuleClearing::Range(range);
-    let rules = match &options.auto_redirect {
-        Some(crate::RedirectOptions::Mark(marks)) => mark_rules(options, table, range, marks),
-        _ => build_rules(options, &iface.name, table, range),
+    let rules = match options
+        .auto_redirect
+        .as_ref()
+        .and_then(crate::Redirect::marks)
+    {
+        Some(marks) => mark_rules(options, table, range, marks),
+        None => build_rules(options, &iface.name, table, range),
     };
     plan.steps.extend(rules.into_iter().map(Step::Rule));
     let servers: Vec<_> = [&options.inet4_address, &options.inet6_address]
@@ -879,8 +883,8 @@ mod netlink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RedirectOptions;
     use crate::options::IdRange;
+    use crate::{Redirect, RedirectOptions};
 
     fn p(text: &str) -> Prefix {
         Prefix::parse(text).unwrap()
@@ -1294,7 +1298,7 @@ mod tests {
             o.inet6_address.clear();
         }
         o.exclude_uid = vec![IdRange::single(1000)];
-        o.auto_redirect = Some(RedirectOptions::Mark(Marks::default()));
+        o.auto_redirect = Some(Redirect::Nftables(RedirectOptions::Mark(Marks::default())));
         o
     }
 
@@ -1343,7 +1347,7 @@ mod tests {
     #[test]
     fn redirect_without_route_sets_keeps_the_plain_rules() {
         let mut o = options();
-        o.auto_redirect = Some(RedirectOptions::Device);
+        o.auto_redirect = Some(Redirect::Nftables(RedirectOptions::Device));
         assert_eq!(rules(&o), rules(&options()));
     }
 

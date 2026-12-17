@@ -20,7 +20,7 @@ use super::listener::{self, Handoff};
 use super::netfilter::Netfilter;
 use super::rules::{self, Inputs};
 use super::wire::{self, Batch};
-use super::{AddressSets, Backend, RedirectOptions};
+use super::{AddressSets, Backend, Redirect};
 use crate::options::TunOptions;
 use crate::route::Family;
 use crate::stack::{DnsConfig, FlowSink};
@@ -134,7 +134,7 @@ fn supported(asked: io::Result<()>) -> io::Result<bool> {
 
 pub(crate) struct Start<'a> {
     pub options: &'a TunOptions,
-    pub redirect: &'a RedirectOptions,
+    pub redirect: &'a Redirect,
     pub device: &'a str,
     pub device_index: u32,
     pub sink: Arc<dyn FlowSink>,
@@ -182,12 +182,10 @@ impl AutoRedirect {
         };
         let inputs = shape.inputs(&local, &initial);
         let installing = match start.redirect {
-            RedirectOptions::Iptables => iptables::Installed::new(&inputs)
+            Redirect::Iptables => iptables::Installed::new(&inputs)
                 .await
                 .map(Installed::Iptables),
-            RedirectOptions::Device | RedirectOptions::Mark(_) => {
-                install_nftables(&inputs).await.map(Installed::Nftables)
-            }
+            Redirect::Nftables(_) => install_nftables(&inputs).await.map(Installed::Nftables),
         };
         let installed = installing.inspect_err(|_| connection.abort())?;
         let stop = CancellationToken::new();
@@ -316,7 +314,7 @@ impl Installed {
 
 struct Shape {
     options: TunOptions,
-    redirect: RedirectOptions,
+    redirect: Redirect,
     device: String,
     port: u16,
     hijack: Vec<SocketAddr>,
@@ -326,7 +324,7 @@ impl Shape {
     fn inputs<'a>(&'a self, local: &'a IpCidrSet, sets: &'a AddressSets) -> Inputs<'a> {
         Inputs {
             options: &self.options,
-            redirect: &self.redirect,
+            marks: self.redirect.marks(),
             device: &self.device,
             port: self.port,
             local,
@@ -606,7 +604,7 @@ mod tests {
                 }),
                 shape: Shape {
                     options: TunOptions::default(),
-                    redirect: RedirectOptions::Device,
+                    redirect: Redirect::Nftables(super::super::RedirectOptions::Device),
                     device: String::new(),
                     port: 0,
                     hijack: Vec::new(),

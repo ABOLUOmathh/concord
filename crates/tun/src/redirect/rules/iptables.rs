@@ -287,7 +287,7 @@ mod tests {
     use super::*;
     use crate::Prefix;
     use crate::options::TunOptions;
-    use crate::redirect::{AddressSets, RedirectOptions};
+    use crate::redirect::AddressSets;
 
     fn options() -> TunOptions {
         TunOptions {
@@ -308,7 +308,7 @@ mod tests {
         );
         run(&Inputs {
             options,
-            redirect: &RedirectOptions::Iptables,
+            marks: None,
             device: "tun7",
             port: 4321,
             local: &local,

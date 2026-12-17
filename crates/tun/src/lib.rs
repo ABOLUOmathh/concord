@@ -24,7 +24,8 @@ pub use options::{IdRange, Prefix, TunOptions};
 #[cfg(target_os = "linux")]
 pub use redirect::remove_stale_redirect;
 pub use redirect::{
-    AddressSets, Backend, Marks, REDIRECT_OFF, RedirectOptions, Refusal, redirect_backend, settle,
+    AddressSets, Backend, Marks, REDIRECT_OFF, Redirect, RedirectOptions, Refusal,
+    redirect_backend, settle,
 };
 pub use runner::{
     DeviceSource, Finished, SelfExclusion, StackExit, StartError, StartStep, Starting, TunDeps,
