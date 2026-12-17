@@ -9,7 +9,7 @@ use tokio::time::{Instant, interval_at};
 use tokio_util::sync::CancellationToken;
 
 use super::ctx::{Ctx, ProbeError, Stop};
-use super::fetch::{ProbeRequest, ProbeResult};
+use super::fetch::ProbeRequest;
 use super::{BROWSER_USER_AGENT, DEFAULT_PROBE_TIMEOUT, LookupClaim, Prober, timeout_from_millis};
 
 const STAGGER: Duration = Duration::from_millis(800);
@@ -24,10 +24,9 @@ pub struct OutboundIpResult {
     pub error: Option<&'static str>,
     pub core_epoch: u64,
     pub route_version: u64,
-    pub target_route_stamp: String,
 }
 
-type Race<'a> = FuturesUnordered<BoxFuture<'a, (&'a str, Option<ProbeResult>)>>;
+type Race<'a> = FuturesUnordered<BoxFuture<'a, Option<OutboundIpResult>>>;
 
 struct ClaimGuard<'a> {
     prober: &'a Prober,
@@ -67,22 +66,7 @@ impl<'a> Sources<'a> {
     }
 }
 
-fn global(epoch: u64, version: u64) -> String {
-    format!("v{epoch}-{version}")
-}
-
 impl Prober {
-    pub fn target_route_stamp(&self, proxy: &str, urls: &[String]) -> String {
-        let stamp = self.env.stamp();
-        self.env
-            .target_hash(proxy, urls)
-            .filter(|_| self.env.stamp() == stamp)
-            .map_or_else(
-                || global(stamp.epoch, stamp.version),
-                |hash| format!("r{}-{hash:016x}", stamp.epoch),
-            )
-    }
-
     /// Takes the first usable answer and drops the losers so they stop occupying
     /// probe slots. `url` is the source that was asked, not where it redirected,
     /// and `body` is raw: Dart owns the sources and their parsers.
@@ -93,10 +77,8 @@ impl Prober {
         timeout_ms: i64,
     ) -> OutboundIpResult {
         let stamp = self.env.stamp();
-        let target_stamp = self.target_route_stamp(proxy, urls);
         let failure = |kind: ProbeError| OutboundIpResult {
             error: Some(kind.as_str()),
-            target_route_stamp: global(stamp.epoch, stamp.version),
             core_epoch: stamp.epoch,
             route_version: stamp.version,
             ..OutboundIpResult::default()
@@ -123,25 +105,7 @@ impl Prober {
         while !running.is_empty() {
             tokio::select! {
                 answer = running.next() => match answer {
-                    Some((url, Some(result))) if result.error.is_none()
-                        && result.status == 200 && mentions_ip(&result.body) => {
-                        // Every other started source failed or is still in flight and may have redirected.
-                        let uncertain = sources.next > 1 || result.redirected || self.env.stamp() != stamp;
-                        return OutboundIpResult {
-                            url: url.to_string(),
-                            body: result.body,
-                            delay: result.delay,
-                            chains: result.chains,
-                            error: None,
-                            core_epoch: result.core_epoch,
-                            route_version: result.route_version,
-                            target_route_stamp: if uncertain {
-                                global(stamp.epoch, stamp.version)
-                            } else {
-                                target_stamp
-                            },
-                        };
-                    },
+                    Some(Some(answer)) => return answer,
                     _ => sources.start(&mut running),
                 },
                 _ = stagger.tick() => sources.start(&mut running),
@@ -169,19 +133,31 @@ impl Prober {
         ClaimGuard { prober: self, id }
     }
 
-    async fn outbound_ip_source<'a>(
+    async fn outbound_ip_source(
         &self,
         ctx: &Ctx,
-        url: &'a str,
+        url: &str,
         proxy: &str,
         timeout: Duration,
-    ) -> (&'a str, Option<ProbeResult>) {
+    ) -> Option<OutboundIpResult> {
         let mut request = ProbeRequest::get(url);
         request.proxy = proxy.to_string();
         request.headers = vec![("User-Agent".to_string(), BROWSER_USER_AGENT.to_string())];
         request.timeout = timeout;
         request.max_body = MAX_BODY;
-        (url, self.run_probe(ctx, request).await)
+        let result = self.run_probe(ctx, request).await?;
+        if result.error.is_some() || result.status != 200 || !mentions_ip(&result.body) {
+            return None;
+        }
+        Some(OutboundIpResult {
+            url: url.to_string(),
+            body: result.body,
+            delay: result.delay,
+            chains: result.chains,
+            error: None,
+            core_epoch: result.core_epoch,
+            route_version: result.route_version,
+        })
     }
 }
 

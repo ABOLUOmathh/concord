@@ -174,19 +174,6 @@ impl Control {
         )
     }
 
-    pub(super) async fn probe_route_stamps(
-        &self,
-        params: RouteTargets,
-    ) -> Result<TargetRouteStamps, ApiError> {
-        Ok(TargetRouteStamps {
-            stamps: params
-                .targets
-                .iter()
-                .map(|t| self.engine.target_route_stamp(&t.proxy, &t.urls))
-                .collect(),
-        })
-    }
-
     pub(super) async fn probe_outbound_ip(
         &self,
         params: OutboundIpParams,

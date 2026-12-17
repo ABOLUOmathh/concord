@@ -4,8 +4,6 @@
 
 ### Features
 
-- Outbound IP lookups can return a stamp for the route each target takes, so a client can tell whether an earlier
-  answer still holds.
 - TUN `auto-redirect` works on Linux hosts without nftables, using iptables, and accepts the TUN in OpenWrt's fw4 and
   in Docker's forward chain.
 

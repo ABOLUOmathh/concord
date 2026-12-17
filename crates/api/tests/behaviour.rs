@@ -3577,27 +3577,3 @@ fn memory_stats_accept_legacy_rss_and_optional_views() {
     let accepted = objects.map(|raw| serde_json::from_str::<CoreStatsParams>(raw).ok());
     assert_eq!(accepted, [None, None]);
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn route_stamps_keep_target_order_and_duplicates() {
-    let rig = Rig::new().await;
-    rig.write_config("dns: {enable: true, use-system-hosts: false, enhanced-mode: normal, nameserver: [192.0.2.53]}\nrules:\n  - MATCH,REJECT\n");
-    rig.apply().await.unwrap();
-    let urls = vec!["https://a.test/".to_string()];
-    let targets = ["DIRECT", "", "DIRECT"].map(|proxy| RouteTarget {
-        proxy: proxy.into(),
-        urls: urls.clone(),
-    });
-    let answer = rig
-        .control
-        .probe_route_stamps(RouteTargets {
-            targets: targets.into(),
-        })
-        .await
-        .unwrap();
-    let direct = rig.engine.target_route_stamp("DIRECT", &urls);
-    let routed = rig.engine.target_route_stamp("", &urls);
-    assert_ne!(direct, routed);
-    assert_eq!(answer.stamps, [direct.clone(), routed, direct]);
-    rig.finish().await;
-}

@@ -1,6 +1,5 @@
 mod ctx;
 mod fetch;
-pub(crate) use fetch::probe_address;
 mod outbound_ip;
 mod region;
 mod rules;
@@ -45,7 +44,6 @@ pub trait ProbeEnv: Send + Sync {
     fn knows(&self, proxy: &str) -> bool;
 
     fn stamp(&self) -> RouteStamp;
-    fn target_hash(&self, proxy: &str, urls: &[String]) -> Option<u64>;
 
     fn trust(&self) -> Arc<TrustStore>;
 

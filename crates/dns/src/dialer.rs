@@ -227,10 +227,6 @@ pub(crate) struct Connector {
 }
 
 impl Connector {
-    pub(crate) fn direct(&self) -> bool {
-        matches!(self.via, Via::Direct)
-    }
-
     pub(crate) fn tasks(&self) -> &Tasks {
         &self.shared.tasks
     }
