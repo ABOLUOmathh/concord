@@ -503,12 +503,12 @@ mod netlink {
 
     async fn dns(op: Op, ifname: &str, servers: &[IpAddr]) -> io::Result<()> {
         let Some(resolvectl) = resolvectl_path() else {
-            if matches!(op, Op::Add) {
-                tracing::warn!(
-                    "resolvectl not found in trusted system paths; skipping systemd-resolved DNS setup for {ifname}"
-                );
-            }
-            return Ok(());
+            return match op {
+                Op::Add => Err(io::Error::other(
+                    "resolvectl not found in trusted system paths",
+                )),
+                Op::Delete => Ok(()),
+            };
         };
         match op {
             Op::Add => {
@@ -1219,7 +1219,7 @@ mod tests {
         let recorder = Recorder::default();
         let plan = plan_linux(&marked(false, false), &iface()).unwrap();
         let mut session = RouteSession::new(recorder.clone(), plan);
-        session.install().await.unwrap();
+        session.install(None).await.unwrap();
         let fallback = "rule 32768 V4 Table(2022)".to_owned();
         let at = |op: Op| {
             let log = lock(&recorder.log);
@@ -1229,7 +1229,7 @@ mod tests {
         let (deleted, added) = (at(Op::Delete), at(Op::Add));
         assert!(deleted.is_some() && deleted < added);
         let before = lock(&recorder.log).len();
-        session.teardown().await;
+        session.teardown(None).await;
         let log = lock(&recorder.log);
         assert!(log[before..].contains(&(Op::Delete, fallback.clone())));
     }

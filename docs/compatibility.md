@@ -599,6 +599,11 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   traffic unredirected and unmarked. Where nftables is not available the TUN starts without redirection, logs a
   warning and marks nothing. There is no iptables fallback, no nfqueue pre-matching, no OpenWrt fw4 integration and no watching of
   Docker's firewall rules.
+- **System DNS under systemd-resolved:** on Linux, while systemd-resolved forwards its stub to the TUN, `system://`
+  asks the servers systemd-resolved lists in `/run/systemd/resolve/resolv.conf`, without the TUN's own, where mihomo
+  asks the stub and gets the core's own answers back, fake-ip addresses included. Those lookups do not follow
+  systemd-resolved's per-link routing domains or its DNS over TLS, and a change of its servers is seen at the next
+  network change or within 5 minutes. When the TUN's own were the only servers, `default-nameserver` is asked.
 - **DNS:** a `dhcp://<interface>` upstream runs as `system://` with a warning. A `ts://` or `tailscale://` server is
   skipped with a warning: they are unnecessary because `mesh.tailscale` resolves MagicDNS names and split-DNS suffixes
   automatically from the node's effective DNS snapshot. A list, such as `nameserver` or one `nameserver-policy` entry, left with no other server

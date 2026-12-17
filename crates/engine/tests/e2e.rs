@@ -2619,8 +2619,8 @@ sub-rules:
         fn default_interface(&self) -> Option<concord_platform::InterfaceInfo> {
             None
         }
-        fn system_dns(&self) -> Vec<SocketAddr> {
-            vec![*lock(&self.0)]
+        fn system_dns(&self) -> Option<Vec<SocketAddr>> {
+            Some(vec![*lock(&self.0)])
         }
     }
 
