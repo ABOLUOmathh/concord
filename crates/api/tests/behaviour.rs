@@ -442,6 +442,33 @@ async fn an_apply_with_a_profile_and_a_json_overlay_leaves_a_config_that_loads_a
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_with_a_wrongly_typed_key_is_rejected_when_it_is_read() {
+    let rig = Rig::new().await;
+    let read = |switch: &str| {
+        std::fs::write(
+            rig.home.join("update.yaml"),
+            format!(
+                "dns:\n  enable: true\n  nameserver: [1.1.1.1]\n  prefer-h3: {switch}\nrules: ['MATCH,DIRECT']\n"
+            ),
+        )
+        .unwrap();
+        rig.control.config_read(ConfigReadParams {
+            profile: rig.profile("update.yaml"),
+            output: Output::default(),
+        })
+    };
+
+    read("true").await.unwrap();
+    let error = read("[]").await.unwrap_err();
+    assert!(
+        matches!(error.data, ErrorData::Rejected { .. }),
+        "{error:?}"
+    );
+    assert!(error.message.contains("dns.prefer-h3"), "{error:?}");
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_large_result_goes_to_the_file_the_caller_names_and_only_inside_the_home() {
     let rig = Rig::new().await;
     let mut text = String::from("mode: rule\nrules:\n");

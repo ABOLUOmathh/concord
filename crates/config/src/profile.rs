@@ -518,12 +518,12 @@ fn note_ignored_sections(raw: &RawConfig, report: &mut LoadReport) {
 pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let mut report = std::mem::take(&mut raw.report);
     let mut modules = crate::mitm::modules::read(&mut raw, &options.modules);
-    let (general, general_notes) = General::read(&raw.general)?;
-    let (dns, dns_notes) =
-        DnsConfig::read(&raw.dns, general.ipv6).map_err(|err| err.within("dns"))?;
-    let tun = crate::tun::load(&raw, options.platform, &mut report)?;
-    let sniffer = SnifferConfig::from_map(&raw.sniffer).map_err(|err| err.within("sniffer"))?;
-    let (ntp, ntp_notes) = NtpConfig::read(&raw.ntp)?;
+    let shapes = raw.take_shapes()?;
+    let (general, general_notes) = shapes.general;
+    let (dns, dns_notes) = shapes.dns.build(general.ipv6)?;
+    let tun = crate::tun::load(&raw, shapes.tun, options.platform, &mut report)?;
+    let sniffer = shapes.sniffer.build()?;
+    let (ntp, ntp_notes) = shapes.ntp.build()?;
     let notes = [general_notes, dns_notes, ntp_notes].concat();
     report.report_ignored("", &notes);
     let geo = GeoConfig::from_map(&raw.geox_url)?;
@@ -641,7 +641,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let (rules, sub_rules) =
         checked_rules(rules, &raw.lines.rules, &mut modules, &ctx, &mut report)?;
     check_fake_ip_filter(&dns, &provider_names)?;
-    let inbounds = crate::listener::from_general(&raw.general, options.platform, &mut report)?;
+    let inbounds = crate::listener::from_general(raw.general(), options.platform, &mut report)?;
     crate::listener::check_refs(&inbounds, &names.known, &names.quarantined, &sub_rules)?;
 
     Ok(privileged_port::close_in(Profile {
