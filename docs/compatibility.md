@@ -694,7 +694,9 @@ A script reads a body up to `limits.max-body-size` unless its line sets `max-siz
 `limits.body-buffer`, the memory all bodies share; `max-size=-1` takes all of it, where Surge sets no limit. A body
 over its script's limit passes on as it came, the script unrun. A script reads a gzip or deflate body decoded. If it
 leaves the body as it is, returning none or the same bytes, the message goes on compressed as it came; a body it
-changes goes on uncompressed. `$notification.post` goes out on `events.watch` as a
+changes goes on uncompressed. A body a script returns that the message goes on with, an answer's included, counts against
+`limits.body-buffer` until it is sent; when there is no room for it the run counts as failed, so the message goes on as it came and a
+request the script was to answer goes to the server. `$notification.post` goes out on `events.watch` as a
 `scriptNotification` as soon as it is posted, with the URL its fourth argument names as `url`, `open-url`, `openUrl`
 or a bare string; none is kept for an app that is not watching.
 A `hostname` entry may be one of Surge's tokens instead of a glob, `-` before it to exclude: `<ip-address>`,
