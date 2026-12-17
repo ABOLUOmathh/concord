@@ -60,6 +60,8 @@ commit. xtask's
   `TRANSITION_BYTES`, `STATE_ID_BYTES`, `DELEGATE_NFA_SIZE_LIMIT`) and `crates/rules/src/runs/url.rs`
   (`single_set_nfa_limit`, `URL_SET_HYBRID_CACHE`, `URL_SET_BUILDER_STATE_BYTES`) against the new Thompson NFA
   `Builder::memory_usage()`, `meta::Config::get_nfa_size_limit()`, and `hybrid::dfa::minimum_cache_capacity()`.
+- dlclark/regexp2 `v1.12.0`, which mihomo `3c0d10a5` pins (`go.mod:8`): the syntax of `DOMAIN-REGEX`,
+  `PROCESS-NAME-REGEX`, `PROCESS-PATH-REGEX` and provider and group filters.
 - apernet/hysteria `master` (`7040c167`), the Hysteria 2 server's own defaults where Concord's QUIC servers need a
   bound that Go's do not.
 - `tikv-jemallocator 0.7.0` and `tikv-jemalloc-sys 0.7.1` (bundling `jemalloc 5.3.1`, `Cargo.lock`, both
@@ -104,6 +106,7 @@ something, read the reference's path for a host that supplies it.
 | Interface lookup and network-change monitoring | sing-box `route/network.go`: a dial binds through `AutoDetectInterfaceFunc` (`:342-366`), which reads the interface table (sing `common/control/bind_finder_default.go:113`, `ByAddr`) and the monitor's default interface (sing-tun `monitor_shared.go:115`); the table is refreshed only when the network monitor reports a change (`route/network.go:267-270`), a netlink subscription on Linux (sing-tun `monitor_linux.go:18`, `:65-70`). Where the host reports network changes (Android, `network_update`), sing-box's platform-interface path: `route/network.go:343-348`, `UsePlatformAutoDetectInterfaceControl` | mihomo's 20 s interface cache (`component/iface/iface.go:35`), cleared by its TUN monitor, is a fallback bound only; sing-box's standalone monitor is not the reference where the host reports changes |
 | DNS resolver, listener, cache and fake-IP | mihomo `3c0d10a5` `dns/` (`server.go`, `resolver.go`, `client.go`, `doh.go`, `dot.go`, `doq.go`, `enhancer.go`, `middleware.go`) and `component/fakeip/`; messages are encoded and decoded as `github.com/miekg/dns v1.1.63`, which its `go.mod:72` pins, does | sing-box `dns/` is not the reference for resolver behaviour; Tailscale's DNS row covers only `dns/tailscale.go` |
 | Logic rules and rule-set composition | mihomo `3c0d10a5` `rules/logic/logic.go`, `rules/provider/classical_strategy.go` and `rules/provider/rule_set.go` for composition, `config/config.go` for sub-rule verification | |
+| Regular expressions in rules and filters | mihomo `3c0d10a5` compiles `DOMAIN-REGEX` and `PROCESS-*-REGEX` with `regexp2.Compile(pattern, regexp2.IgnoreCase)` (`rules/common/domain_regex.go:34`, `rules/common/process.go:64`) provider filters with `regexp2.Compile(filter, regexp2.None)` (`adapter/provider/provider.go:362`) and group filters with `regexp2.MustCompile(filter, regexp2.None)` (`adapter/outboundgroup/groupbase.go:75`): regexp2 `v1.12.0`, .NET syntax, whose class grammar is `syntax/parser.go::scanCharSet` | Go `regexp` (RE2), which mihomo uses elsewhere (GeoSite `regexp:` entries, `component/geodata/strmatcher/strmatcher.go:39`; the override expression `test`, `adapter/provider/override_expr.go:2451`), is not the syntax of these rules and filters |
 | Geo data and rule-set files | mihomo `3c0d10a5` `component/updater/update_geo.go` for update scheduling, `component/geodata/` for GeoIP/GeoSite decoding, `rules/provider/mrs_reader.go` and `mrs_converter.go` for MRS | |
 | Config, subscriptions and health checks | mihomo `3c0d10a5` `config/config.go` (keys and defaults, Clash TUN keys included, with `listener/config/tun.go`), `adapter/provider/` (`parser.go`, `healthcheck.go`, `subscription_info.go`, `override.go`), `component/resource/fetcher.go:56-101,129-166` for provider cache loading and commit order, and `:177-210` for the refresh timer of proxy and rule providers alike and its backoff after a failed update (`common::backoff::keep_fresh`). Domain patterns are lower-cased a rune at a time, as Go's `strings.ToLower` does in mihomo v1.19.33 `component/trie/domain.go:51`, `rules/common/domain.go:34`, `domain_suffix.go:35`, `domain_keyword.go:35` and `domain_wildcard.go:35`. A queried name is lower-cased the same way only by the domain trie, the domain set (`component/trie/domain_set.go:155`) and the sniffed HTTP Host (`component/sniffer/http_sniffer.go:357`); route `DOMAIN*` rules compare the name as it is (`rules/common/domain.go:20`) | sing-box's own config format is not the reference for Clash keys |
 | External controller (Clash API) and host config updates | mihomo `3c0d10a5` `hub/route/` (`configs.go` `patchConfigs` at `:334`, `proxies.go`, `groups.go`, `rules.go`, `server.go`) for routes, status codes, deadlines and the PATCH contract; a host's Engine update entry follows the same `patchConfigs` contract | sing-box `experimental/clashapi` reimplements part of this API and is not the reference |
@@ -924,6 +927,26 @@ Concord already takes these from the references; keep them unless the reference 
   `commit_point_expiry_drops_already_read_datagram_without_binding_or_renewing`,
   `wake_all_releases_waiters_lock_before_invoking_wakers`, and
   `ordinary_udp_future_drop_does_not_cancel_shared_tcp_accept_token` hold it.
+
+- [language-neutral] **Character classes in rules and filters** follow regexp2 v1.12.0 when a pattern fails
+  both Rust compilers. mihomo at `3c0d10a5` uses `MatchString` for DOMAIN-REGEX (`rules/common/domain_regex.go:19-22,34`).
+  In `syntax/parser.go:1476-1620` a set escape cannot start a range, so the hyphen in `[\w-.]` is literal.
+  `filter::respell::for_search` reads classes, groups, scoped i/m/s and counts (`syntax/parser.go:548-553,657-659,1635-1651`).
+  A final non-multiline `$` allows one trailing LF (`runner.go:568-585`). Consuming it is equivalent only
+  for a boolean search with no following atom. Name replacements use the original compiler because they need
+  match spans (`adapter/provider/override.go:77-80`). The retry expands ASCII case pairs using Go's lowercase
+  mapping (`runner.go:1158-1160`). It uses regexp2's word categories (`syntax/charclass.go:341-345`)
+  and the same Unicode data as the initial regex engine for all properties. The locked regex-syntax 0.8.11
+  uses Unicode 16. The default mihomo release workflow selects Go 1.26 (`.github/workflows/build.yml:162-167`),
+  whose standard library uses Unicode 15. `retries_use_the_same_unicode_tables_as_the_first_compile` checks
+  characters that differ across versions. The 10 MiB budget for property expansion in the retry text is
+  independent of the compiled regex limit of the same size (regex 1.13.1 `src/builders.rs:53`).
+  Unsupported forms, including subtraction, lookaround, mixed negative categories and non-ASCII literals under
+  case folding, retain the first error. Inline failures stop the config (`config/config.go:1116-1118`). Classical rule sets
+  skip the entry and warn (`rules/provider/classical_strategy.go:41-48`). `class_literals_read_as_regexp2_reads_them`,
+  `filter_anchors_and_case_follow_their_scope`, `a_pattern_that_compiles_as_written_keeps_its_reading`,
+  `a_class_it_cannot_respell_keeps_the_original_error`, `name_rewrites_require_exact_match_spans` and
+  `a_hyphen_after_a_class_escape_is_a_literal_inline_and_in_a_rule_set` hold these boundaries.
 
 ## Deliberate Differences
 
