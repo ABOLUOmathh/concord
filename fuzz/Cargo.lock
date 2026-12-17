@@ -1001,6 +1001,7 @@ dependencies = [
  "hex",
  "http",
  "rand",
+ "ruzstd",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
