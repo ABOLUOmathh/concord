@@ -269,6 +269,10 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
 - `PUT /configs` reads a `path` only inside the home directory; `SAFE_PATHS` is not read. The profile, given by
   `path` or `payload` or, with neither, the file `concord run` started with, replaces the working `config.yaml` once
   it is installed, and is not installed when that file cannot be written; mihomo leaves the file alone.
+- `PUT /configs` without `force=true` keeps `port`, `socks-port`, `mixed-port`, `redir-port`, `tproxy-port`,
+  `allow-lan`, `bind-address`, `lan-allowed-ips`, `lan-disallowed-ips` and `skip-auth-prefixes` as they are, as mihomo
+  does; `?force=true` takes them from the profile. The listeners of `ss-config`, `vmess-config` and `tuic-server`
+  follow the profile either way, where mihomo recreates them only with `force`.
 - Connection `id`s are decimal numbers, not UUIDs.
 - Closing a connection, from the API or by ending its SOCKS5 UDP association, stops it, and it leaves
   `/connections` when the task serving it ends, shortly after. A closed UDP connection starts no further send:

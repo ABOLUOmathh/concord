@@ -385,6 +385,11 @@ impl Engine {
     }
 }
 
+/// Whether an [`UpdateRequest`] takes a URL under this `geox-url` key.
+pub fn is_geox_key(key: &str) -> bool {
+    crate::resources::GeoUrls::default().set(key, String::new())
+}
+
 /// Whether `a` and `b` are one home: one directory under one access policy, as an init
 /// tells them apart.
 pub(crate) fn same_home(a: &concord_platform::HomeDir, b: &concord_platform::HomeDir) -> bool {

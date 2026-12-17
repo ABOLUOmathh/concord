@@ -22,6 +22,9 @@ pub struct PeerAdmission {
     /// Where the external controller listens once the request's config is in force, asked once
     /// while the config guard is held.
     pub controller: Box<dyn FnOnce(&General) -> String + Send>,
+    /// Keeps the global ports and LAN settings in force, as mihomo's reload without `force`
+    /// does (`hub/executor/executor.go:186-204`).
+    pub keep_listener_settings: bool,
 }
 
 impl Default for PeerAdmission {
@@ -29,6 +32,7 @@ impl Default for PeerAdmission {
         PeerAdmission {
             host_ports: InboundPorts::default(),
             controller: Box::new(|general| general.external_controller.clone()),
+            keep_listener_settings: false,
         }
     }
 }

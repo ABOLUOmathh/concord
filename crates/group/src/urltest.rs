@@ -240,6 +240,10 @@ impl Outbounds {
         Some(DelayTarget::Exact(Node::Leaf(leaf)))
     }
 
+    pub fn profile_target(&self, name: &str) -> Option<DelayTarget> {
+        self.profile_node(name).map(DelayTarget::Exact)
+    }
+
     /// Every node the group lists, each under its name; namesakes are tested each.
     pub fn group_targets(&self, group: &str) -> Vec<(String, DelayTarget)> {
         let Some(group) = self.group(group) else {

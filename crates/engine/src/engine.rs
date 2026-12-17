@@ -68,6 +68,8 @@ mod update;
 mod views;
 
 pub use peer_ports::PeerAdmission;
+pub use providers::ListedProxyProvider;
+pub use update::is_geox_key;
 
 pub use commit::LifeTicket;
 pub(crate) use commit::{Claim, Lifetime};
@@ -115,6 +117,24 @@ pub struct SetupRequest {
 }
 
 type LifecycleObserver = Arc<dyn Fn() + Send + Sync>;
+
+fn keep_listener_settings(
+    next: &mut concord_config::general::General,
+    current: &concord_config::general::General,
+) {
+    next.port = current.port;
+    next.socks_port = current.socks_port;
+    next.mixed_port = current.mixed_port;
+    next.redir_port = current.redir_port;
+    next.tproxy_port = current.tproxy_port;
+    next.allow_lan = current.allow_lan;
+    next.bind_address.clone_from(&current.bind_address);
+    next.lan_allowed_ips.clone_from(&current.lan_allowed_ips);
+    next.lan_disallowed_ips
+        .clone_from(&current.lan_disallowed_ips);
+    next.skip_auth_prefixes
+        .clone_from(&current.skip_auth_prefixes);
+}
 
 /// How a commit a request handed over ended.
 pub enum Outcome<'a> {
@@ -577,6 +597,12 @@ impl Engine {
         built.restore_selections &= standalone;
         let host_credential = host_credential.filter(|_| rejected.is_none());
         built.applied.inbound_tls = reconcile::InboundTls::from_trust(built.trust.clone());
+        if admission.keep_listener_settings
+            && rejected.is_none()
+            && let Some(previous) = previous
+        {
+            keep_listener_settings(&mut built.applied.general, &previous.general);
+        }
         if !standalone {
             let settled = &mut built.warnings.settled;
             crate::views::host_owns_controller(&mut built.applied.general, settled);
