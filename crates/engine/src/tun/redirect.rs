@@ -6,7 +6,7 @@ use arc_swap::ArcSwapOption;
 use concord_common::Tasks;
 use concord_common::cidr::IpCidrSet;
 use concord_config::tun::TunConfig;
-use concord_tun::{AddressSets, Marks, RedirectOptions, Refusal};
+use concord_tun::{AddressSets, Backend, Marks, RedirectOptions, Refusal};
 use tokio::sync::watch;
 
 use crate::resources::RuleProviders;
@@ -28,7 +28,7 @@ pub(crate) fn resolved(
         tun,
         routing_mark,
         cfg!(target_os = "linux"),
-        concord_tun::redirect_unsupported,
+        concord_tun::redirect_backend,
     )
 }
 
@@ -49,13 +49,13 @@ fn resolve(
     tun: &TunConfig,
     routing_mark: u32,
     desktop_linux: bool,
-    unsupported: impl FnOnce() -> bool,
+    backend: impl FnOnce() -> Backend,
 ) -> Result<Option<RedirectOptions>, Refusal> {
     if !(desktop_linux && tun.enable && tun.auto_redirect) {
         return Ok(None);
     }
-    let supported = || Ok::<_, Refusal>(!unsupported());
-    concord_tun::settle(tun.auto_route, routing_mark, supported, || requested(tun))
+    let backend = || Ok::<_, Refusal>(backend());
+    concord_tun::settle(tun.auto_route, routing_mark, backend, || requested(tun))
 }
 
 fn requested(tun: &TunConfig) -> Result<RedirectOptions, Refusal> {
@@ -239,7 +239,7 @@ mod tests {
     }
 
     fn on_linux(config: &TunConfig, routing_mark: u32) -> Result<Option<RedirectOptions>, Refusal> {
-        resolve(config, routing_mark, true, || false)
+        resolve(config, routing_mark, true, || Backend::Nftables)
     }
 
     #[test]
@@ -256,6 +256,14 @@ mod tests {
             tun.auto_redirect_output_mark = 7;
         });
         assert_eq!(on_linux(&device, 6666), Ok(Some(RedirectOptions::Device)));
+    }
+
+    #[test]
+    fn with_iptables_only_a_tun_without_route_sets_redirects() {
+        let on_iptables = |config: &TunConfig| resolve(config, 6666, true, || Backend::Iptables);
+        assert_eq!(on_iptables(&marking(|_| {})), Ok(None));
+        let plain = marking(|tun| tun.route_exclude_address_set.clear());
+        assert_eq!(on_iptables(&plain), Ok(Some(RedirectOptions::Iptables)));
     }
 
     #[test]
@@ -309,8 +317,14 @@ mod tests {
             tun.auto_redirect_output_mark = 7;
         };
         let config = marking(equal);
-        assert_eq!(resolve(&config, 6666, true, || true), Ok(None));
-        assert_eq!(resolve(&config, 6666, false, || false), Ok(None));
+        assert_eq!(
+            resolve(&config, 6666, true, || Backend::Unavailable),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve(&config, 6666, false, || Backend::Nftables),
+            Ok(None)
+        );
         for off in [
             TunConfig {
                 enable: false,

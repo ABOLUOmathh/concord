@@ -15,7 +15,7 @@ use crate::dns::{DnsHijack, DnsMatcher};
 use crate::options::TunOptions;
 #[cfg(target_os = "linux")]
 use crate::redirect::{self, AutoRedirect};
-use crate::redirect::{RedirectOptions, Refusal};
+use crate::redirect::{Backend, RedirectOptions, Refusal};
 use crate::route::{
     self, IfaceInfo, Op, Os, Plan, RouteBackend, RouteSession, RuleRange, Step, Swept,
 };
@@ -290,6 +290,9 @@ struct Generation {
     session: Option<RouteSession<BoxedBackend>>,
     exclusion: Option<Arc<dyn SelfExclusion>>,
     keeper: Keeper,
+    /// Another `auto-redirect` sweeps by name and by range, so it waits for rules and routes both.
+    #[cfg(target_os = "linux")]
+    lease: Option<redirect::Lease>,
 }
 
 impl Generation {
@@ -316,6 +319,8 @@ impl Generation {
                 tracing::error!(%failure, "route teardown failed");
             }
         }
+        #[cfg(target_os = "linux")]
+        drop(self.lease.take());
         drop(std::mem::take(&mut self.keeper));
         // A route that could not be deleted leads to the device until it closes.
         if let Some(exclusion) = self.exclusion.take() {
@@ -366,6 +371,7 @@ async fn bring_up<D: Device>(
     platform: Platform,
     deps: TunDeps,
     dns: Option<Arc<DnsConfig>>,
+    #[cfg(target_os = "linux")] lease: Option<redirect::Lease>,
 ) -> Result<Live, StartError> {
     let TunDeps {
         sink,
@@ -398,6 +404,8 @@ async fn bring_up<D: Device>(
         session: None,
         exclusion: None,
         keeper,
+        #[cfg(target_os = "linux")]
+        lease,
     };
     #[cfg(target_os = "linux")]
     let redirected = Arc::clone(&sink);
@@ -442,7 +450,7 @@ async fn bring_up<D: Device>(
     };
 
     #[cfg(target_os = "linux")]
-    if let Some(redirect_options) = &options.auto_redirect {
+    if let (Some(redirect_options), Some(_)) = (&options.auto_redirect, &generation.lease) {
         let start = redirect::Start {
             options: &options,
             redirect: redirect_options,
@@ -453,13 +461,7 @@ async fn bring_up<D: Device>(
             sets: address_sets,
             tasks: &tasks,
         };
-        match AutoRedirect::start(start).await {
-            Ok(redirect) => generation.redirect = Some(redirect),
-            Err(err) => {
-                let _ = generation.close().await;
-                return Err(failed(StartStep::Redirect, &err));
-            }
-        }
+        start_redirect(&mut generation, start).await?;
     }
 
     let (close, closed) = oneshot::channel::<()>();
@@ -480,10 +482,30 @@ async fn bring_up<D: Device>(
     })
 }
 
+#[cfg(target_os = "linux")]
+async fn start_redirect(
+    generation: &mut Generation,
+    start: redirect::Start<'_>,
+) -> Result<(), StartError> {
+    let iptables = *start.redirect == RedirectOptions::Iptables;
+    match AutoRedirect::start(start).await {
+        Ok(redirect) => generation.redirect = Some(redirect),
+        // The routes of an iptables generation are a plain TUN's, so it runs as one.
+        Err(err) if iptables => {
+            tracing::warn!("[TUN] auto-redirect is off: {err}; TCP goes through the TUN");
+        }
+        Err(err) => {
+            let _ = generation.close().await;
+            return Err(failed(StartStep::Redirect, &err));
+        }
+    }
+    Ok(())
+}
+
 fn output_mark(options: &TunOptions) -> Option<u32> {
     match options.auto_redirect.as_ref()? {
         RedirectOptions::Mark(marks) => Some(marks.output()),
-        RedirectOptions::Device => None,
+        RedirectOptions::Device | RedirectOptions::Iptables => None,
     }
 }
 
@@ -502,20 +524,18 @@ impl From<Refusal> for StartError {
 fn settle_redirect(
     options: &mut TunOptions,
     os: Os,
-    available: impl FnOnce() -> io::Result<bool>,
+    backend: impl FnOnce() -> io::Result<Backend>,
 ) -> Result<(), StartError> {
     let Some(requested) = options.auto_redirect.take().filter(|_| os == Os::Linux) else {
         return Ok(());
     };
-    let supported = || available().map_err(|err| failed(StartStep::Redirect, &err));
+    let backend = || backend().map_err(|err| failed(StartStep::Redirect, &err));
     options.auto_redirect =
-        crate::redirect::settle(options.auto_route, options.routing_mark, supported, || {
+        crate::redirect::settle(options.auto_route, options.routing_mark, backend, || {
             Ok(requested)
         })?;
     if options.auto_redirect.is_none() {
-        tracing::warn!(
-            "[TUN] auto-redirect is off: this kernel has no nftables, and TCP goes through the TUN"
-        );
+        tracing::warn!("{}", crate::redirect::REDIRECT_OFF);
     }
     Ok(())
 }
@@ -528,16 +548,30 @@ async fn begin(
     let dns = dns_config(&options, &deps)?;
     let os = routes_on(&source);
     #[cfg(target_os = "linux")]
-    {
-        settle_redirect(&mut options, os, redirect::available)?;
-        if os == Os::Linux && options.auto_route && options.auto_redirect.is_none() {
-            redirect::remove_stale();
+    let lease = {
+        settle_redirect(&mut options, os, redirect::backend)?;
+        if os == Os::Linux && options.auto_route {
+            redirect::claim(options.auto_redirect.is_some())
+                .await
+                .map_err(|err| failed(StartStep::Redirect, &err))?
+        } else {
+            None
         }
-    }
+    };
     #[cfg(not(target_os = "linux"))]
-    settle_redirect(&mut options, os, || Ok(false))?;
+    settle_redirect(&mut options, os, || Ok(Backend::Unavailable))?;
     let (device, keeper, platform) = open(&options, source, &deps.tasks).await?;
-    bring_up(options, device, keeper, platform, deps, dns).await
+    bring_up(
+        options,
+        device,
+        keeper,
+        platform,
+        deps,
+        dns,
+        #[cfg(target_os = "linux")]
+        lease,
+    )
+    .await
 }
 
 impl TunRunner {
@@ -564,7 +598,16 @@ impl TunRunner {
         launch(&tasks, move |handoff| {
             run(
                 handoff,
-                bring_up(options, device, keeper, platform, deps, dns),
+                bring_up(
+                    options,
+                    device,
+                    keeper,
+                    platform,
+                    deps,
+                    dns,
+                    #[cfg(target_os = "linux")]
+                    None,
+                ),
             )
         })
     }
@@ -1058,6 +1101,72 @@ mod tests {
         assert_eq!(undone(&recorder), WHOLE_PLAN_UNDONE);
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_redirect_that_takes_over_keeps_its_policy_rules() {
+        let gate = Gate::new(Op::Delete, 1);
+        let recorder = Recorder {
+            gate: Some(Arc::clone(&gate)),
+            ..Recorder::default()
+        };
+        let options = options();
+        let platform = platform(Os::Linux, &options, recorder.clone());
+        let lease = redirect::Lease::take().unwrap();
+        assert!(lease.is_some());
+        let (device, _net) = fake_device(8, 2048);
+        let deps = deps(None);
+        let starting = launch(&deps.tasks.clone(), move |handoff| {
+            let keeper = Keeper::default();
+            run(
+                handoff,
+                bring_up(options, device, keeper, platform, deps, None, lease),
+            )
+        });
+        let runner = starting.wait().await.unwrap();
+        let host = Arc::clone(&recorder.rules);
+        let second = tokio::spawn(async move {
+            loop {
+                if let Some(lease) = redirect::Lease::take().unwrap() {
+                    let rule = route::fake::FakeRule {
+                        priority: 9001,
+                        refuse: false,
+                    };
+                    lock(&host).push(rule);
+                    return lease;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let first = tokio::spawn(runner.stop());
+        gate.reached.notified().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        gate.release.notify_one();
+        first.await.unwrap();
+        let _held = second.await.unwrap();
+        assert_eq!(lock(&recorder.rules).len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "needs root in a network namespace of its own, and nft"]
+    async fn a_generation_without_the_lease_installs_no_firewall_rules() {
+        let netns = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/net")).unwrap();
+        assert_ne!(netns("self"), netns("1"), "run under `unshare -n`");
+        let options = TunOptions {
+            auto_redirect: Some(crate::redirect::RedirectOptions::Device),
+            ..options()
+        };
+        let starting = start(&options, Recorder::default());
+        let runner = starting.wait().await.unwrap();
+        let nft = std::process::Command::new("nft")
+            .args(["list", "tables"])
+            .output()
+            .unwrap();
+        assert!(nft.status.success());
+        assert_eq!(String::from_utf8_lossy(&nft.stdout), "");
+        runner.stop().await;
+    }
+
     struct Held(Arc<AtomicUsize>);
 
     impl Drop for Held {
@@ -1210,12 +1319,12 @@ mod tests {
         let mut o = options();
         o.auto_redirect = Some(crate::RedirectOptions::Device);
         o.auto_route = false;
-        let err = settle_redirect(&mut o, Os::Linux, || Ok(true)).unwrap_err();
+        let err = settle_redirect(&mut o, Os::Linux, || Ok(Backend::Nftables)).unwrap_err();
         assert_eq!(err.step, StartStep::Redirect);
         assert_eq!(err.kind, io::ErrorKind::InvalidInput);
         for os in [Os::Other, Os::MacOs, Os::Windows] {
             o.auto_redirect = Some(crate::RedirectOptions::Device);
-            settle_redirect(&mut o, os, || Ok(true)).unwrap();
+            settle_redirect(&mut o, os, || Ok(Backend::Nftables)).unwrap();
             assert!(o.auto_redirect.is_none(), "{os:?}");
         }
     }
@@ -1237,7 +1346,7 @@ mod tests {
         for routing_mark in [0, 6666] {
             let mut o = marking(routing_mark, true);
             assert_eq!(output_mark(&o), Some(0x2024));
-            settle_redirect(&mut o, Os::Linux, || Ok(false)).unwrap();
+            settle_redirect(&mut o, Os::Linux, || Ok(Backend::Unavailable)).unwrap();
             assert!(o.auto_redirect.is_none());
             assert_eq!(output_mark(&o), None);
         }
@@ -1246,14 +1355,14 @@ mod tests {
     #[test]
     fn a_routing_mark_conflicts_only_with_a_generation_that_marks() {
         let mut o = marking(6666, true);
-        let err = settle_redirect(&mut o, Os::Linux, || Ok(true)).unwrap_err();
+        let err = settle_redirect(&mut o, Os::Linux, || Ok(Backend::Nftables)).unwrap_err();
         assert!(
             err.detail.contains("routing-mark 0x1a0a conflicts"),
             "{err}"
         );
         for (routing_mark, mark_mode) in [(0, true), (0x2024, true), (6666, false)] {
             let mut o = marking(routing_mark, mark_mode);
-            settle_redirect(&mut o, Os::Linux, || Ok(true)).unwrap();
+            settle_redirect(&mut o, Os::Linux, || Ok(Backend::Nftables)).unwrap();
             assert!(o.auto_redirect.is_some());
         }
     }

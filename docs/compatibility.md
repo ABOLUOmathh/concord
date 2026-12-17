@@ -579,7 +579,7 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   The keys that narrow what the TUN captures by package, Android user, uid range, port range or MAC address,
   and `inet6-address` and `loopback-address`, are ignored. The report warns for address changes and capture filters
   as described above. An app that embeds Concord picks the apps that go through its TUN itself.
-- **TUN `auto-redirect`:** desktop Linux with nftables; it needs `auto-route`. TCP that the TUN would capture is
+- **TUN `auto-redirect`:** desktop Linux with nftables or iptables; it needs `auto-route`. TCP that the TUN would capture is
   redirected by the kernel to a listener of the core and routed by its original destination, as `Redir` traffic of
   the TUN inbound; UDP and ICMP stay on the TUN. The rules live in the nftables table `inet concord`, which the kernel
   removes with the process where it supports owned tables (Linux 5.12); otherwise the next start of a TUN with
@@ -596,9 +596,26 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   TUN as they were. In this mode port 53
   traffic to an address of the local networks is sent to the TUN only where `dns-hijack` names that address or
   `any`. An `exclude-interface` that names `lo`, or an `include-interface` that does not, leaves the host's own
-  traffic unredirected and unmarked. Where nftables is not available the TUN starts without redirection, logs a
-  warning and marks nothing. There is no iptables fallback, no nfqueue pre-matching, no OpenWrt fw4 integration and no watching of
-  Docker's firewall rules.
+  traffic unredirected and unmarked.
+
+  With nftables, the TUN device is also accepted in the firewalls that would otherwise drop what the host forwards
+  into it: in OpenWrt's fw4, through `/etc/nftables.d/0-concord-auto-redirect.nft` and an `fw4 reload`, and at the head
+  of Docker's `DOCKER-USER` chain, again whenever Docker rebuilds that chain.
+
+  On a kernel without nftables, or with the environment variable `DISABLE_NFTABLES` set to a true value, the rules are
+  installed with `iptables-restore` as `concord-*` chains, provided `iptables` and `iptables-restore` are in
+  `/usr/sbin`, `/usr/bin`, `/sbin` or `/bin`. Route address sets need nftables. Where neither can be used, or
+  iptables refuses the rules, the TUN starts without redirection, logs a warning and marks nothing. There is no
+  nfqueue pre-matching.
+
+  A network namespace runs one `auto-redirect`, whichever backend it uses, as the rules have fixed names: while one
+  core holds it, a TUN of another that asks for `auto-redirect` fails to start and changes nothing.
+
+  iptables rules, the fw4 file and the accepts in `DOCKER-USER` do not go away with the process. They are removed when
+  the TUN stops, and, after a core that was killed, by the next core running as root that initializes or starts a TUN
+  with `auto-route`, unless another core's `auto-redirect` is running by then. Only the `concord-*` chains Concord
+  creates and its own jumps to them are removed; other chains with that prefix are not touched. Between the kill and
+  that start the rules stay: with iptables, TCP and hijacked DNS that they redirect fail until the core runs again.
 - **System DNS under systemd-resolved:** on Linux, while systemd-resolved forwards its stub to the TUN, `system://`
   asks the servers systemd-resolved lists in `/run/systemd/resolve/resolv.conf`, without the TUN's own, where mihomo
   asks the stub and gets the core's own answers back, fake-ip addresses included. Those lookups do not follow

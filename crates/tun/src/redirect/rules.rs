@@ -1,6 +1,8 @@
 //! The nftables ruleset of `auto-redirect`, after sing-tun `611d83b7` `redirect_nftables.go` and
 //! `redirect_nftables_rules.go`.
 
+pub(crate) mod iptables;
+
 use std::net::{IpAddr, SocketAddr};
 
 use concord_common::cidr::IpCidrSet;
@@ -206,6 +208,13 @@ impl Inputs<'_> {
 
     fn carries(&self, family: Family) -> bool {
         !self.addresses(family).is_empty()
+    }
+
+    pub(crate) fn carried(&self) -> Vec<Family> {
+        FAMILIES
+            .into_iter()
+            .filter(|&family| self.carries(family))
+            .collect()
     }
 
     fn resolver(&self, family: Family) -> Option<IpAddr> {
@@ -503,7 +512,9 @@ pub(crate) fn ruleset(inputs: &Inputs<'_>) -> Ruleset {
     let mut chains = match (inputs.captures_output(), inputs.redirect) {
         (false, _) => Vec::new(),
         (true, RedirectOptions::Mark(marks)) => inputs.output_marked(marks).into(),
-        (true, RedirectOptions::Device) => vec![inputs.output_to_device()],
+        (true, RedirectOptions::Device | RedirectOptions::Iptables) => {
+            vec![inputs.output_to_device()]
+        }
     };
     chains.push(inputs.input());
     chains.push(inputs.prerouting());

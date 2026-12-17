@@ -172,9 +172,7 @@ impl Engine {
         self.faults.set_tun(None);
         let asked = cfg!(target_os = "linux") && applied.tun.enable && applied.tun.auto_redirect;
         if asked && desired.redirect == Ok(None) {
-            tracing::warn!(
-                "[TUN] auto-redirect is off: this kernel has no nftables, and TCP goes through the TUN"
-            );
+            tracing::warn!("{}", concord_tun::REDIRECT_OFF);
         }
         let options = TunOptions {
             routing_mark: applied.general.routing_mark,
