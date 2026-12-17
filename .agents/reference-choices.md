@@ -1187,6 +1187,17 @@ go either, leave the stated length and encoding as they came (`crates/mitm/src/s
 `apply_response_script_result`). The same holds for a request script's own answer, while a `map-local` line's fixed data
 still gives its length (`crates/mitm/src/exchange.rs`, `local_response`).
 
+Modules that name one URL share its stored file and refresh it on their own, and Surge's manual does not say which
+answer such a file keeps (basis O). `ResourceStore` keeps the answer to the latest request, so a slow answer to an
+earlier one cannot put older content, or its own failure, over what a later one published. A request is numbered when
+the local download attempt enters the download pipeline, after its refresh has a download permit, and an answer
+numbered below the last success for its URL is dropped. A success that confirms the file already stored advances the
+number; a failure, or a file held back because it does not compile, keeps the number of the last success. The numbers
+are in memory only, as no request outlives the process
+(`an_older_response_does_not_replace_what_a_later_request_published`,
+`an_older_response_does_not_replace_content_a_later_request_confirmed`,
+`an_older_failure_is_not_recorded_over_what_a_later_request_published`).
+
 A MITM module refresh (`crates/engine/src/engine/mitm/fetch.rs`, `publish`) does not take a file whose content
 makes the profile report an error the profile in force does not: basis O, a product decision the reference row for
 MITM and modules leaves to Concord (Surge's manual does not say what a module update with a broken script does). The
