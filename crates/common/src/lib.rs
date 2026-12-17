@@ -17,6 +17,8 @@ pub mod sync;
 mod timing;
 pub mod tls_wire;
 pub mod xhttp;
+#[cfg(any(test, feature = "zstd"))]
+pub mod zstd;
 
 #[cfg(feature = "io")]
 pub mod addr_codec;
