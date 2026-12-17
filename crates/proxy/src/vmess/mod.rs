@@ -72,6 +72,10 @@ impl Outbound for Vmess {
         self.link.egress.underlay()
     }
 
+    fn reset_sessions(&self) {
+        self.link.stack.reset_sessions();
+    }
+
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let io = self.link.open(cx).await?;
         Ok(Box::new(Kick::new(

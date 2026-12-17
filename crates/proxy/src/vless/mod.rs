@@ -89,6 +89,10 @@ impl Outbound for Vless {
         self.link.egress.underlay()
     }
 
+    fn reset_sessions(&self) {
+        self.link.stack.reset_sessions();
+    }
+
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         Ok(Box::new(Kick::new(self.stream(cx, CMD_TCP, dst).await?)))
     }
