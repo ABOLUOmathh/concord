@@ -28,6 +28,9 @@ full tier runs only when the user asks for it; `performance.md` says what a chan
 `target/bench/runs/<time>/`: `report.md`, `results.json` with every trial, `logs/`, and copies of the binaries that were
 measured.
 
+`concord-bench run` exits 1 when no cell completed a trial. A run in which only some cells failed exits 0, so a script
+that needs every cell reads `errors` in `results.json`.
+
 `concord-bench compare <base.json> <new.json>` matches two runs by case and workload. It exits 1 when a headline metric
 got worse beyond `--threshold` (5% by default) with significance, so CI can use it as a gate.
 

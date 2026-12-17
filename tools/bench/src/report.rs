@@ -46,6 +46,15 @@ impl Results {
         })
     }
 
+    pub fn verdict(&self) -> bool {
+        let cells = self.cells.len();
+        let failed = cells > 0 && self.cells.iter().all(|c| c.trials.is_empty());
+        if failed {
+            eprintln!("error: no trial completed in any of {cells} cells");
+        }
+        !failed
+    }
+
     pub fn cell(&mut self, case: &str, workload: Workload, core: &str) -> &mut Cell {
         let name = workload.name();
         let index = match self
@@ -693,6 +702,16 @@ mod tests {
         assert_eq!(far_state(&trial(53_000.0, 7.0)), Some("large"));
         assert_eq!(far_state(&trial(16_400.0, 7.0)), Some("between"));
         assert_eq!(far_state(&Metrics::new()), None);
+    }
+
+    #[test]
+    fn a_run_fails_only_when_it_has_cells_and_none_completed_a_trial() {
+        let mut results = Results::default();
+        assert!(results.verdict());
+        results.cell("direct", Workload::TcpDown, "a").errors = vec!["refused".into()];
+        assert!(!results.verdict());
+        results.cell("direct", Workload::TcpDown, "b").trials = vec![Metrics::new()];
+        assert!(results.verdict());
     }
 
     #[test]

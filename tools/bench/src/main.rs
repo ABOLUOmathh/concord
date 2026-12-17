@@ -777,5 +777,5 @@ fn run(args: RunArgs) -> Result<bool, String> {
         out.join("report.md").display(),
         out.join("results.json").display()
     );
-    outcome.map(|()| true)
+    outcome.map(|()| results.verdict())
 }
