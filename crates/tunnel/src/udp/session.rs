@@ -448,7 +448,7 @@ async fn drain_overflow(inner: Arc<Inner>, session: Arc<Session>) {
         let send = if target.exit {
             wire.send(&mut packet, &dst)
         } else {
-            Box::pin(poll_fn(|cx| wire.poll_target(cx, &mut packet, target)))
+            wire.send_target(&mut packet, target)
         };
         match until_cancelled(&closed, send).await {
             None => return session.overflow.clear(),

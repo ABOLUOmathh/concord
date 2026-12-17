@@ -23,6 +23,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 pub use stream::IpStream;
 
+use concord_common::waiters::{Ticket, Waiters, send_future};
 use concord_common::{Stream, Tasks};
 use concord_netstack::frag::Reassembler;
 use concord_netstack::wire::{IpView, L4Kind, Parsed, build_echo_reply, parse_packet, parse_udp};
@@ -77,7 +78,7 @@ struct Inner {
     direct: Option<Direct>,
     tx: TxState,
     next_port: u16,
-    send_wakers: Vec<Waker>,
+    send_wakers: Waiters,
 }
 
 impl Inner {
@@ -243,9 +244,7 @@ impl Inner {
             }
         }
         if self.tx.has_room() {
-            for waker in self.send_wakers.drain(..) {
-                waker.wake();
-            }
+            self.send_wakers.wake_all();
         }
     }
 }
@@ -396,7 +395,7 @@ impl Stack {
                 direct,
                 tx: TxState::new(gso_pool.clone(), config.mtu, config.gso),
                 next_port: rand::random_range(EPHEMERAL_START..=EPHEMERAL_END),
-                send_wakers: Vec::new(),
+                send_wakers: Waiters::default(),
             }),
             wake,
             tx_space: tx_space.clone(),
@@ -548,9 +547,11 @@ struct Stopped {
 impl Drop for Stopped {
     fn drop(&mut self) {
         let admitted;
+        let senders;
         {
             let mut inner = lock(&self.stack.inner);
             admitted = inner.inbound.stop();
+            senders = inner.send_wakers.take();
             if let Some(direct) = inner.direct.take() {
                 direct.close_and_return();
             }
@@ -563,6 +564,7 @@ impl Drop for Stopped {
             }
         }
         drop(admitted);
+        senders.into_iter().for_each(Waker::wake);
         let _ = self.done.send(true);
     }
 }
@@ -720,20 +722,23 @@ impl UdpPort {
         {
             waker.wake();
         }
-        for waker in inner.send_wakers.drain(..) {
-            waker.wake();
-        }
+        inner.send_wakers.wake_all();
     }
 
-    pub(crate) fn poll_send_to(
+    pub(crate) async fn send_to(&self, data: &[u8], dst: SocketAddr) -> io::Result<()> {
+        send_future(move |cx, ticket| self.poll_send_with(cx, ticket, data, dst)).await
+    }
+
+    fn poll_send_with(
         &self,
         cx: &mut Context<'_>,
+        ticket: Option<&mut Ticket>,
         data: &[u8],
         dst: SocketAddr,
     ) -> Poll<io::Result<()>> {
         let port = self.port;
         let src = |inner: &Inner| Ok(SocketAddr::new(inner.local_for(dst.ip())?, port));
-        self.stack.poll_send_udp(cx, data, src, dst)
+        self.stack.poll_send_udp(cx, ticket, data, src, dst)
     }
 
     pub(crate) fn poll_recv_from(
