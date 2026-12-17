@@ -205,7 +205,7 @@ impl Session {
             return Ok(());
         }
         let host = &sent.url.host;
-        let mut data_seen = if script.requires_body {
+        let data_seen = if script.requires_body {
             let read = self.buffer_for_script(script, host, &mut head.headers, body);
             let Some(read) = read.await else {
                 return Ok(());
@@ -214,7 +214,6 @@ impl Session {
         } else {
             None
         };
-        let encoded = data_seen.as_mut().and_then(|read| read.encoded.take());
         finalize_outbound_headers(&mut head.headers, body);
         let request = ScriptRequest {
             id: target.request_id(),
@@ -234,8 +233,8 @@ impl Session {
         let mut invocation = self.base_invocation(target);
         invocation.request = Some(request);
         invocation.response = Some(response);
-        let Some((mut result, _slot)) = self.run_script(script, host, invocation).await else {
-            if let Some(encoded) = encoded {
+        let Some((result, _slot)) = self.run_script(script, host, invocation).await else {
+            if let Some(encoded) = data_seen.and_then(|read| read.encoded) {
                 encoded.restore(&mut head.headers, body);
             }
             return Ok(());
@@ -246,28 +245,7 @@ impl Session {
             &script.name,
             script.module.as_deref(),
         );
-        let status = StatusCode::from_u16(result.status).unwrap_or(head.status);
-        let sent = result.body.as_ref().filter(|body| {
-            !result.abort
-                && data_seen.is_some()
-                && has_response_body(&target.method, status)
-                && !encoded.as_ref().is_some_and(|it| it.decoded == body[..])
-        });
-        let sent = sent.map(Vec::len);
-        if !Self::has_room(script, host, body.lease_mut(), sent) {
-            if let Some(encoded) = encoded {
-                encoded.restore(&mut head.headers, body);
-            }
-            return Ok(());
-        }
-        let encoded = encoded.and_then(|it| it.unchanged_by(&mut result.body));
-        apply_response_script_result(head, body, &target.method, host, script, data_seen, result)?;
-        if let Some(encoded) = encoded
-            && has_response_body(&target.method, head.status)
-        {
-            encoded.restore(&mut head.headers, body);
-        }
-        Ok(())
+        apply_response_script_result(head, body, &target.method, host, script, data_seen, result)
     }
 
     /// Reads the body for a script that requires it, or leaves it to go on and the script
@@ -507,8 +485,8 @@ fn apply_response_script_result(
     asked: &Method,
     host: &str,
     script: &Script,
-    data_seen: Option<ScriptBody>,
-    result: crate::script::ScriptResult,
+    mut data_seen: Option<ScriptBody>,
+    mut result: crate::script::ScriptResult,
 ) -> Result<(), ReplyError> {
     if result.abort {
         tracing::info!(
@@ -524,21 +502,31 @@ fn apply_response_script_result(
         );
         return Err(ReplyError::Abort);
     }
-    let mut changed = false;
-    if result.status != 0 {
-        match StatusCode::from_u16(result.status).ok() {
-            Some(status) => {
-                head.status = status;
-                changed = true;
-            }
-            None => tracing::warn!(
-                "[MITM] script {} gave status {} for a response from {host}",
-                script.name,
-                result.status
-            ),
-        }
+    let status = StatusCode::from_u16(result.status).ok();
+    if status.is_none() && result.status != 0 {
+        tracing::warn!(
+            "[MITM] script {} gave status {} for a response from {host}",
+            script.name,
+            result.status
+        );
     }
-    let carries = has_response_body(asked, head.status);
+    let carries = has_response_body(asked, status.unwrap_or(head.status));
+    let encoded = data_seen.as_mut().and_then(|read| read.encoded.take());
+    let sent = result
+        .body
+        .as_ref()
+        .filter(|body| carries && !encoded.as_ref().is_some_and(|it| it.decoded == body[..]));
+    if !Session::has_room(script, host, body.lease_mut(), sent.map(Vec::len)) {
+        if let Some(encoded) = encoded {
+            encoded.restore(&mut head.headers, body);
+        }
+        return Ok(());
+    }
+    let encoded = encoded
+        .filter(|_| carries)
+        .and_then(|it| it.unchanged_by(&mut result.body));
+    let mut changed = status.is_some();
+    head.status = status.unwrap_or(head.status);
     if carries && result.body.is_some() {
         head.headers.remove(http::header::CONTENT_ENCODING);
     }
@@ -565,6 +553,9 @@ fn apply_response_script_result(
         };
         body.replace(data, trailers);
         changed = true;
+    }
+    if let Some(encoded) = encoded {
+        encoded.restore(&mut head.headers, body);
     }
     if changed {
         tracing::info!(

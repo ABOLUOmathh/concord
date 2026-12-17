@@ -674,6 +674,40 @@ async fn a_compressed_body_goes_on_as_it_came_unless_a_script_changes_it() {
 }
 
 #[tokio::test]
+async fn a_compressed_response_made_a_304_states_no_length_of_the_decoded_body() {
+    let back = sync_program(|invocation| {
+        let read = invocation.response.as_ref().unwrap().body.as_ref();
+        Ok(ScriptResult {
+            status: 304,
+            body: read.map(|body| body.to_vec()),
+            ..ScriptResult::default()
+        })
+    });
+    let wire = gzipped(&[b'a'; 4096]);
+    let handler: Handler = Arc::new(move |_| Reply {
+        status: 200,
+        headers: vec![("Content-Encoding".into(), "gzip".into())],
+        body: wire.clone(),
+    });
+    // Over h2: an HTTP/1 server leaves the length off a 304 by itself.
+    let server = start_server(true, &["h2"], handler).await;
+    let rig = scripted_on(&server, vec![("back", back)]);
+    let mut raw = config(json!([
+        r"B = type=http-response,pattern=^https://example\.test/,requires-body=1,script-path=back.js",
+    ]));
+    raw["h2"] = json!(true);
+    rig.config(raw).await;
+    let mut client = Client::tls(&rig, "example.test", 443, &["h2"])
+        .await
+        .unwrap();
+    let answer = client.get("/p").await;
+    assert_eq!(answer.status.as_u16(), 304);
+    let length = answer.headers.get("content-length");
+    assert!(length.is_none(), "{length:?}");
+    assert!(answer.body.is_empty());
+}
+
+#[tokio::test]
 async fn a_compressed_body_goes_on_with_its_trailers_or_those_a_script_gives() {
     let wire = gzipped(&[b'a'; 400]);
     let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
