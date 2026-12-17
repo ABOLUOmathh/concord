@@ -670,7 +670,7 @@ mod tests {
     use super::*;
 
     use crate::options::Prefix;
-    use crate::route::fake::{Gate, Recorder};
+    use crate::route::fake::{FakeRule, Gate, Recorder, SweepHold, SweepPoint};
     use crate::testing::{FakeDevice, fake_device};
 
     struct Null;
@@ -1123,6 +1123,41 @@ mod tests {
         ended(finished).await;
         assert_eq!(undone(&recorder), WHOLE_PLAN_UNDONE);
         probe.closed_in_order(count(&recorder, Op::Add) + 1);
+    }
+
+    #[tokio::test]
+    async fn a_start_dropped_inside_its_sweep_closes_only_after_the_sweep() {
+        for point in [SweepPoint::List, SweepPoint::DeleteRule] {
+            let hold = SweepHold::new(point);
+            let recorder = Recorder {
+                sweep_hold: Some(Arc::clone(&hold)),
+                ..Recorder::default()
+            };
+            let stale = FakeRule {
+                priority: 9001,
+                refuse: false,
+            };
+            lock(&recorder.rules).push(stale);
+            let (starting, probe) = probed(recorder.clone(), Os::Linux);
+            let finished = starting.finished();
+            tokio::select! {
+                biased;
+                () = hold.reached.notified() => {}
+                _ = starting.wait() => panic!("the start finished past the sweep"),
+            }
+            for _ in 0..32 {
+                tokio::task::yield_now().await;
+            }
+            assert!(!done(&finished), "{point:?}");
+            assert_eq!(*lock(&probe.device_closed), None, "{point:?}");
+            assert_eq!(*lock(&probe.excluded.seen), [("exclude", 0)], "{point:?}");
+            assert_eq!(lock(&recorder.rules).len(), 1, "{point:?}");
+            hold.release.notify_one();
+            ended(finished).await;
+            assert!(lock(&recorder.rules).is_empty(), "{point:?}");
+            assert_eq!(undone(&recorder), WHOLE_PLAN_UNDONE, "{point:?}");
+            probe.closed_in_order(count(&recorder, Op::Add) + 1);
+        }
     }
 
     #[tokio::test]

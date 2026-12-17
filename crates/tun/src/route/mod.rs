@@ -494,6 +494,7 @@ async fn delete<B: RouteBackend>(backend: &mut B, step: &Step, failures: &mut Ve
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fake {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -525,6 +526,39 @@ pub mod fake {
         }
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SweepPoint {
+        List,
+        DeleteRule,
+    }
+
+    /// Holds the first sweep that reaches `point`, before its effect there: `reached` fires,
+    /// and it waits for `release`.
+    pub struct SweepHold {
+        point: SweepPoint,
+        taken: AtomicBool,
+        pub reached: tokio::sync::Notify,
+        pub release: tokio::sync::Notify,
+    }
+
+    impl SweepHold {
+        pub fn new(point: SweepPoint) -> Arc<Self> {
+            Arc::new(SweepHold {
+                point,
+                taken: AtomicBool::new(false),
+                reached: tokio::sync::Notify::new(),
+                release: tokio::sync::Notify::new(),
+            })
+        }
+
+        async fn pass(&self, point: SweepPoint) {
+            if self.point == point && !self.taken.swap(true, Ordering::SeqCst) {
+                self.reached.notify_one();
+                self.release.notified().await;
+            }
+        }
+    }
+
     #[derive(Clone, Default)]
     pub struct Recorder {
         pub log: Arc<Mutex<Vec<(Op, String)>>>,
@@ -533,6 +567,7 @@ pub mod fake {
         pub rules: Arc<Mutex<Vec<FakeRule>>>,
         pub unlisted: bool,
         pub gate: Option<Arc<Gate>>,
+        pub sweep_hold: Option<Arc<SweepHold>>,
     }
 
     #[async_trait]
@@ -566,25 +601,38 @@ pub mod fake {
             if self.unlisted {
                 return Err(io::Error::from_raw_os_error(105));
             }
-            sweep(&mut FakeTable(Arc::clone(&self.rules)), priorities).await
+            let mut table = FakeTable {
+                rules: Arc::clone(&self.rules),
+                hold: self.sweep_hold.clone(),
+            };
+            sweep(&mut table, priorities).await
         }
     }
 
-    struct FakeTable(Arc<Mutex<Vec<FakeRule>>>);
+    struct FakeTable {
+        rules: Arc<Mutex<Vec<FakeRule>>>,
+        hold: Option<Arc<SweepHold>>,
+    }
 
     #[async_trait]
     impl RuleTable for FakeTable {
         type Rule = u32;
 
         async fn list(&mut self) -> io::Result<Vec<(u32, u32)>> {
-            Ok(lock(&self.0)
+            if let Some(hold) = &self.hold {
+                hold.pass(SweepPoint::List).await;
+            }
+            Ok(lock(&self.rules)
                 .iter()
                 .map(|rule| (rule.priority, rule.priority))
                 .collect())
         }
 
         async fn delete(&mut self, priority: u32) -> io::Result<bool> {
-            let mut rules = lock(&self.0);
+            if let Some(hold) = &self.hold {
+                hold.pass(SweepPoint::DeleteRule).await;
+            }
+            let mut rules = lock(&self.rules);
             let Some(at) = rules.iter().position(|rule| rule.priority == priority) else {
                 return Ok(false);
             };

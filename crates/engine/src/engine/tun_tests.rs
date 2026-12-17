@@ -11,7 +11,7 @@ use concord_test_support::port_to_bind_later;
 use concord_tun::route::Op;
 use concord_tun::route::fake::{Gate, Recorder};
 use concord_tun::testing::{adoptable, start_fake, start_fake_excluding};
-use concord_tun::{Finished, Prefix, Starting, TunOptions};
+use concord_tun::{Finished, Prefix, StartError, StartStep, Starting, TunOptions};
 use futures_util::FutureExt;
 use tempfile::TempDir;
 
@@ -84,7 +84,14 @@ async fn admitted(engine: &Arc<super::Engine>) -> bool {
     let fd: OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
     let result = engine.start_inherited_tun(fd, inherited()).await;
     engine.stop_vpn_tun().await;
-    !matches!(result, Err(TunStartError::Unavailable(_)))
+    match result {
+        Err(TunStartError::Unavailable(_)) => false,
+        Err(TunStartError::Start(StartError {
+            step: StartStep::Device,
+            ..
+        })) => true,
+        other => panic!("neither refused nor failed on the device: {other:?}"),
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -122,6 +129,58 @@ async fn an_inherited_start_is_admitted_only_between_init_and_shutdown() {
         .await
         .unwrap();
     assert!(admitted(&engine).await);
+}
+
+#[tokio::test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "needs root in a network namespace of its own; creates a TUN interface"
+)]
+async fn an_inherited_start_with_a_usable_device_holds_it_until_the_vpn_stops() {
+    loopback_up();
+    let (engine, _home) = android_initialized("rules:\n  - MATCH,DIRECT\n").await;
+    engine.setup(setup_request()).await.unwrap();
+    let (theirs, still_held) = adoptable().unwrap();
+    engine
+        .start_inherited_tun(theirs, inherited())
+        .await
+        .unwrap();
+    assert!(engine.is_running());
+    assert!(still_held());
+    engine.stop_vpn_tun().await;
+    assert!(!still_held());
+    assert!(!engine.is_running());
+    engine.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_and_a_vpn_stop_wait_for_a_start_held_in_the_slot() {
+    for shutdown in [false, true] {
+        let (engine, _home) = android_initialized("").await;
+        let (starting, gate) = gated(Op::Add, 1);
+        let finished = starting.finished();
+        {
+            let mut slot = engine.tun.lock().await;
+            tokio::select! {
+                biased;
+                () = gate.reached.notified() => {}
+                _ = slot.admit(starting) => panic!("the start finished past the gate"),
+            }
+        }
+        let mut call = pin!(async {
+            if shutdown {
+                engine.shutdown().await;
+            } else {
+                engine.stop_vpn_tun().await;
+            }
+        });
+        assert!(stuck(&mut call).await, "shutdown: {shutdown}");
+        assert!(finished.wait().now_or_never().is_none());
+        gate.release.notify_one();
+        call.await;
+        assert!(finished.wait().now_or_never().is_some());
+        engine.shutdown().await;
+    }
 }
 
 fn inherited() -> InheritedTun {
@@ -291,6 +350,7 @@ struct NamedServers {
     native: concord_platform::NativePlatform,
     servers: std::sync::Mutex<Vec<SocketAddr>>,
     tun_dns: std::sync::Mutex<Vec<IpAddr>>,
+    excluded: std::sync::Mutex<Vec<String>>,
 }
 
 impl NamedServers {
@@ -323,6 +383,10 @@ impl concord_platform::Platform for NamedServers {
     fn set_tun_dns_servers(&self, servers: Vec<IpAddr>) {
         *lock(&self.tun_dns) = servers;
     }
+
+    fn set_excluded_interfaces(&self, names: Vec<String>) {
+        *lock(&self.excluded) = names;
+    }
 }
 
 async fn ask(engine: &super::Engine, host: &str) {
@@ -331,21 +395,77 @@ async fn ask(engine: &super::Engine, host: &str) {
     let _ = tokio::time::timeout(Duration::from_secs(10), lookup).await;
 }
 
-/// A generation on a fake device whose routes publish 198.18.0.2, kept off as the engine keeps
-/// a real one.
-fn publishing(engine: &super::Engine) -> Starting {
-    let exclusion = Arc::new(KeepOffDevice {
+fn keep_off(engine: &super::Engine, auto_detect: bool) -> KeepOffDevice {
+    KeepOffDevice {
         platform: engine.shared.platform.clone(),
         sockets: engine.shared.sockets.clone(),
         tunnel: engine.shared.tunnel.clone(),
-        auto_detect: false,
-    });
+        auto_detect,
+    }
+}
+
+/// A generation on a fake device whose routes publish 198.18.0.2, kept off as the engine keeps
+/// a real one.
+fn publishing(engine: &super::Engine) -> Starting {
+    kept_off(engine, false)
+}
+
+fn kept_off(engine: &super::Engine, auto_detect: bool) -> Starting {
+    let exclusion = Arc::new(keep_off(engine, auto_detect));
     let options = TunOptions {
         auto_route: true,
         inet4_address: vec![Prefix::parse("198.18.0.1/30").unwrap()],
         ..TunOptions::default()
     };
     start_fake_excluding(&options, exclusion).unwrap()
+}
+
+#[tokio::test]
+async fn the_cores_sockets_are_kept_off_a_device_only_while_it_is_held() {
+    let platform = Arc::new(NamedServers::default());
+    let engine = super::Engine::new(super::EngineConfig {
+        platform: platform.clone(),
+        ..quiet_config()
+    });
+    let held = || {
+        let detecting = engine.shared.sockets.auto_detect_interface();
+        (detecting, lock(&platform.excluded).clone())
+    };
+    // Each generation takes over with the other setting than the one before it had.
+    for auto_detect in [true, false, true] {
+        assert_eq!(held(), (false, Vec::new()));
+        let starting = kept_off(&engine, auto_detect);
+        engine.tun.lock().await.admit(starting).await.unwrap();
+        assert_eq!(held(), (auto_detect, vec!["tun0".to_owned()]));
+        engine.tun.lock().await.close().await;
+    }
+    assert_eq!(held(), (false, Vec::new()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs root in a network namespace of its own; marks sockets"]
+fn a_released_exclusion_takes_its_mark_off_new_sockets() {
+    use concord_common::SocketFactory;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let engine = bare_engine();
+    let exclusion = keep_off(&engine, false);
+    let mark = || {
+        let peer = IpAddr::from(Ipv4Addr::new(192, 0, 2, 1));
+        let sockets = &engine.shared.sockets;
+        let socket = sockets.bind_udp(peer, &Default::default()).unwrap();
+        socket2::SockRef::from(&socket).mark().unwrap()
+    };
+    assert_eq!(mark(), 0);
+    concord_tun::SelfExclusion::exclude(&exclusion, "tun0", Some(0x2024));
+    assert_eq!(mark(), 0x2024);
+    concord_tun::SelfExclusion::release(&exclusion);
+    assert_eq!(mark(), 0);
 }
 
 /// Runs `change` while the resolver holds the system servers it read before, and checks that

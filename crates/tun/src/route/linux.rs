@@ -793,6 +793,71 @@ mod netlink {
             run_dns("/bin/false", Op::Delete, NO_LINK).await.unwrap();
         }
 
+        fn ip(args: &[&str]) {
+            let status = std::process::Command::new("ip")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "ip {args:?}");
+        }
+
+        #[tokio::test]
+        #[ignore = "needs root in a network namespace of its own"]
+        async fn what_the_kernel_says_is_gone_counts_as_deleted() {
+            let netns = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/net")).unwrap();
+            assert_ne!(netns("self"), netns("1"), "run under `unshare -n`");
+            ip(&["link", "set", "lo", "up"]);
+            let tasks = Tasks::current(Default::default(), Default::default());
+            let mut backend = NetlinkBackend::connect(&tasks).unwrap();
+
+            let add = [
+                "rule",
+                "add",
+                "priority",
+                "9005",
+                "from",
+                "10.99.0.0/16",
+                "lookup",
+                "2022",
+            ];
+            let handle = backend.handle.clone();
+            let mut rules = Rules(&handle);
+            let found = |listed: Vec<(u32, RuleMessage)>| {
+                let at = listed.into_iter().find(|(priority, _)| *priority == 9005);
+                at.map(|(_, rule)| rule)
+            };
+            ip(&add);
+            let rule = found(rules.list().await.unwrap()).unwrap();
+            assert!(rules.delete(rule).await.unwrap(), "a rule that was there");
+            assert!(found(rules.list().await.unwrap()).is_none());
+            ip(&add);
+            let rule = found(rules.list().await.unwrap()).unwrap();
+            ip(&["rule", "del", "priority", "9005"]);
+            assert!(
+                !rules.delete(rule).await.unwrap(),
+                "a rule gone since it was listed"
+            );
+
+            let absent = Step::Rule(RuleSpec::new(
+                Family::V4,
+                RulePriority::Fixed(9005),
+                RuleAction::Table(2022),
+            ));
+            backend.apply(Op::Delete, &absent).await.unwrap();
+
+            let route = Step::Route(RouteSpec {
+                dest: crate::options::Prefix::parse("10.99.0.0/16").unwrap(),
+                gateway: None,
+                if_index: LO,
+                table: Some(2022),
+            });
+            backend.apply(Op::Add, &route).await.unwrap();
+            let taken = backend.apply(Op::Add, &route).await.unwrap_err();
+            assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+            backend.apply(Op::Delete, &route).await.unwrap();
+            backend.apply(Op::Delete, &route).await.unwrap();
+        }
+
         #[tokio::test]
         async fn only_a_dump_the_kernel_finished_cleanly_is_a_list() {
             assert_eq!(listed(vec![rule(), rule(), done(0)]).await.unwrap(), 2);
