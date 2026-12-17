@@ -790,8 +790,20 @@ mod tests {
                 .is_ok()
         );
         assert!(
-            provider(8, grow_then_shrink)
+            provider(8, grow_then_shrink.clone())
                 .select_proxies(nodes())
+                .is_err()
+        );
+        // Alone, `blue` publishes 4 bytes: only the 9 between the rewrites can exceed the limit.
+        let blue = || vec![map(json!({"name": "blue", "type": "direct"}))];
+        assert!(
+            provider(9, grow_then_shrink.clone())
+                .select_proxies(blue())
+                .is_ok()
+        );
+        assert!(
+            provider(8, grow_then_shrink)
+                .select_proxies(blue())
                 .is_err()
         );
         let growing = json!([{"pattern": "^(.*)$", "target": "$1$1"}]);

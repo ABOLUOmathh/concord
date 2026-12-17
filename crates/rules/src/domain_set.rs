@@ -805,6 +805,16 @@ mod tests {
 
     #[test]
     fn binary_domain_set_enumerates_a_deep_branch() {
+        // A frame per label would not fit in this stack.
+        std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(enumerate_a_deep_branch)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn enumerate_a_deep_branch() {
         let key = vec![b'a'; 4096];
         let set = DomainSet::from_keys(vec![&key]).unwrap();
         let mut bytes = Vec::new();
