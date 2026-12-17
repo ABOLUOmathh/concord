@@ -282,6 +282,8 @@ The package archive checksum is `5e37c2134d46523ed5b3c4bbdb578225e2e7379d03aea65
   public API changes with them: `gotatun::x25519` re-exports x25519-dalek 3, and the generator bounds of `IndexTable`
   and `Tunn` are rand 0.10's. `daita` keeps `rand` 0.9 as `rand09`, the version `maybenot` 2.2.2 takes. Upstream
   gotatun 0.10.2 is on the previous releases, which put a second copy of each of these crates in the binary.
+  `src/device/integration_tests/` compiles only off macOS and Windows, so a change to its call sites is checked by
+  `cargo xtask test-vendor gotatun` on Linux.
 - `Cargo.toml`, `benches/`, `tests/`: the `[[test]]` and `[[bench]]` targets are removed with their sources.
 - `.cargo_vcs_info.json`, `Cargo.lock`, `Cargo.toml.orig`: crates.io packaging metadata, omitted.
 
