@@ -3,14 +3,13 @@
 # load.rs is over the limit for the first time, which a `raised from` note cannot record: its UDP stream now waits out
 # Darwin's `ENOBUFS`. Back down when the UDP workloads leave load.rs.
 file-lines tools/bench/src/load.rs 808
-file-lines tools/bench/src/runner.rs 856 raised from 852: the TUN device check takes macOS `utun*` too, as `is_tun` with its test; back down when the `--attach` checks leave runner.rs
+file-lines tools/bench/src/runner.rs 858 raised from 852: the TUN device check takes macOS `utun*` too, as `is_tun` with its test, and a launch carries the `mesh` section of the case it profiles; back down when the `--attach` checks leave runner.rs
 fn-lines crates/config/src/profile.rs::load_raw 159
 fn-lines crates/config/src/profile.rs::resolve_groups 130
 fn-lines crates/dns/src/build.rs::Resolver::assemble 130
 fn-lines crates/rules/src/compile.rs::node_for_cond 160 raised from 158: deferred ASN rules, REMATCH-NAME, and URL-REGEX and USER-AGENT compilation; back down when metadata predicates leave node_for_cond
 fn-lines crates/rules/src/eval.rs::Ev::eval 151 raised from 132: deferred ASN negation, REMATCH-NAME evaluation, and the dispatch to the HTTP rules; back down when metadata predicates leave eval
 fn-lines tools/bench/src/cases.rs::build 274
-fn-lines tools/bench/src/core.rs::Running::start 137
 fn-lines tools/bench/src/main.rs::run 280
 string-errors bins/desktop 3
 string-errors crates/group 4
