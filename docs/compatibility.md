@@ -185,6 +185,12 @@ the local fake-IP listener, the listener can return a synthetic address for a pr
 enabled. A connection to that address may fail. Use a DNS server that can resolve the proxy host directly or exclude
 the host from fake-IP synthesis with `fake-ip-filter`.
 
+**Android VPN.** Like sing-box's Go stack, Concord retries temporary TUN read failures with backoff.
+If a permanent read error or a poller failure ends the running stack, sing-box logs the error without
+notifying its Android client (SFA) to stop the VPN. Concord reports the fault to its host so the Android
+service can end the affected run, remove the running notification and show the reason. It does not
+automatically restart the VPN or change the user's settings.
+
 ## Local storage
 
 With `concord run`, `profile.store-selected` defaults to true. When storage is available, a change or clear is synced

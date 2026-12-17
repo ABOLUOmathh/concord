@@ -23,7 +23,8 @@ pub use dns::{DnsHijack, DnsMatcher, DnsRuleError};
 pub use options::{IdRange, Prefix, TunOptions};
 pub use redirect::{AddressSets, Marks, RedirectOptions, Refusal, redirect_unsupported, settle};
 pub use runner::{
-    DeviceSource, Finished, SelfExclusion, StartError, StartStep, Starting, TunDeps, TunRunner,
+    DeviceSource, Finished, SelfExclusion, StackExit, StartError, StartStep, Starting, TunDeps,
+    TunRunner,
 };
 pub use stack::{
     Congestion, DnsConfig, FlowSink, HandlerSink, IpStack, NetStack, StackOptions, StackStats,
