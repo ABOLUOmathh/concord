@@ -808,7 +808,7 @@ behavior change. ShadowQUIC uses it when claiming an authenticating capture.
   the controller's own packets changes nothing. BBR publishes an explicit pacing rate from its first packet, with a
   65,536 B/s floor, 1 ms minimum pacing delay, 100 ms unmeasured-RTT fallback, and a unified 4 ms burst of that rate
   (at least 10 packets, matching mihomo `bbr_sender.go:26,606-653`, `pacer.go:12,53-58`; the runtime-bound difference
-  from sing-quic's 2 ms burst is recorded in `.agents/reference-choices.md`). Contracts are in
+  from sing-quic's 2 ms burst is recorded in `.agents/reference-choices/deliberate/quic.md`). Contracts are in
   `crates/quic/tests/{quinn_bbr,bbr_startup}.rs`.
 - `src/congestion/bbr/min_max.rs`: the three-choice max filter follows mihomo `3c0d10a5`
   `congestion_v2/windowed_filter.go:102-149` and sing-quic `7e0a5869a5f4` `congestion_meta2/windowed_filter.go:104-151`:

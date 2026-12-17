@@ -147,7 +147,8 @@ asks for `RX_BATCH_START` at first, twice as many after a full read and half as 
 scheduler. On Linux and Android the device and the sockets of adopted sessions sit on a queue poller
 (`tun/src/reactor.rs`): while the driver is busy they stay there, and when it goes idle `Reactor::set_busy` parks on
 that poller until the waits have cost what moving each descriptor back to Tokio would, then moves them. The
-trade-offs against sing-tun's engine goroutine are under "TUN driver scheduling" in `reference-choices.md`.
+trade-offs against sing-tun's engine goroutine are under "TUN driver scheduling" in
+`.agents/reference-choices/deliberate/tun.md`.
 
 ## Engine And Control Plane
 

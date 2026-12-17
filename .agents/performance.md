@@ -131,7 +131,7 @@ held to and what goes wrong when measuring.
   - when the choice is forced, CPU outranks throughput and throughput outranks memory;
   - no metric falls more than 10% behind Go, and the protocol still leads Go over its cases as a whole.
   A gap that is fixable but not yet fixed, or whose cause is unknown, is not a trade-off. Each trade-off is a row
-  in `reference-choices.md` (Deliberate Differences) and a known gap.
+  under `.agents/reference-choices/deliberate/` and a known gap.
 
 ## Known Gaps
 
