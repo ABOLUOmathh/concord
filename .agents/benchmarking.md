@@ -344,6 +344,9 @@ rate (the server's CPU per GB at the slower core's rate, say); the origin paces 
 core takes the data. `--background W` runs workload `W` through the same core for the whole of every trial of the
 others, to read one flow's latency while another loads the core (`--workloads tcp-rr --background udp-stream`); its
 figures are kept with a `bg_` prefix, and the core's CPU figures then cover both loads.
+In `tcp-duplex` the server divides its capacity between the two directions, so a core that takes the download faster
+can show a slower upload: cap both arms' download at one rate with `--origin-rate` before reading an upload gap as the
+core's.
 
 ## Counters
 
