@@ -33,6 +33,7 @@ The exact edges are in `xtask/src/layers.rs`. From the bottom up:
 | Edges | `inbound`, `tun`, `mitm` | mixed/http/socks/redir/tproxy listeners, a profile's named listeners and tunnels, and the sockets protocol servers run on; TUN device, routes and stack driver; MITM, scripts, capture |
 | Root | `engine` | Composition, lifecycle, apply, background tasks, state that outlives a config |
 | Control | `proto`, `api`, `controller`, `rpc`, `ipc`, `ffi` | Wire types and registry; one typed function per method; the Clash REST and WebSocket API for dashboards; JSON-RPC; socket framing and handshake; the C ABI |
+| Embedding | `embed` | Runtime, engine and control assembled for a host's process, and the once-per-process start the in-process binaries share |
 | Binaries | `bins/desktop`, `bins/android` | The `concord` executable and the C ABI `cdylib` `libconcord.so` |
 
 Inversions that keep it acyclic: inbound and tun hand flows to the tunnel through `FlowHandler`; proxy dials named

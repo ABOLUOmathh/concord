@@ -209,6 +209,18 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
         Opt::Inherit,
         &["concord-api", "concord-common", "concord-rpc"],
     ),
+    (
+        "concord-embed",
+        Opt::Inherit,
+        &[
+            "concord-api",
+            "concord-controller",
+            "concord-engine",
+            "concord-ffi",
+            "concord-platform",
+            "concord-rpc",
+        ],
+    ),
     ("concord-test-support", Opt::Inherit, &[]),
 ];
 

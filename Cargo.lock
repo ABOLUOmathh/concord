@@ -878,19 +878,15 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "async-trait",
- "concord-api",
  "concord-common",
- "concord-controller",
+ "concord-embed",
  "concord-engine",
  "concord-ffi",
  "concord-platform",
- "concord-rpc",
  "log",
  "serde_json",
  "tokio",
- "tokio-util",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -1087,6 +1083,24 @@ dependencies = [
  "libloading 0.9.0",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "concord-embed"
+version = "0.1.0"
+dependencies = [
+ "concord-api",
+ "concord-common",
+ "concord-controller",
+ "concord-engine",
+ "concord-ffi",
+ "concord-platform",
+ "concord-rpc",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

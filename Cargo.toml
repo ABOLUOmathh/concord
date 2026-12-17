@@ -30,6 +30,7 @@ members = [
     "crates/rpc",
     "crates/ipc",
     "crates/ffi",
+    "crates/embed",
     "crates/test-support",
     "bins/desktop",
     "bins/android",
@@ -77,6 +78,7 @@ concord-controller = { path = "crates/controller" }
 concord-rpc = { path = "crates/rpc" }
 concord-ipc = { path = "crates/ipc" }
 concord-ffi = { path = "crates/ffi" }
+concord-embed = { path = "crates/embed" }
 concord-test-support = { path = "crates/test-support" }
 
 # Runtime. tokio >= 1.54.1 fixes a timer race that caused a use-after-free

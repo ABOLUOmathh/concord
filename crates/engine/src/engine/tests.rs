@@ -76,6 +76,21 @@ async fn repeated_applies_release_the_runtimes_they_replace() {
 }
 
 #[tokio::test]
+async fn the_loopback_guard_is_on_where_the_host_profile_says() {
+    for loopback_guard in [true, false] {
+        let engine = Engine::new(EngineConfig {
+            host: crate::HostProfile {
+                loopback_guard,
+                ..crate::HostProfile::native()
+            },
+            ..quiet_config()
+        });
+        assert_eq!(engine.shared.loopback.is_some(), loopback_guard);
+        engine.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn a_panicked_holder_of_the_answer_token_still_lets_first_loads_wait() {
     let engine = Engine::new(EngineConfig {
         sink: Arc::new(NoEvents),

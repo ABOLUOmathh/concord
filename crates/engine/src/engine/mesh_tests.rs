@@ -979,8 +979,7 @@ fn engine_with_mesh_starter(
     config: EngineConfig,
     starter: concord_mesh::test_support::TestNodeStarter,
 ) -> Arc<Engine> {
-    let loopback_enabled = config.host.loopback_guard;
-    Engine::build_with(config, loopback_enabled, None, move |platform, tasks| {
+    Engine::build_with(config, None, move |platform, tasks| {
         concord_mesh::test_support::mesh_with_starter(platform, tasks, starter)
     })
 }

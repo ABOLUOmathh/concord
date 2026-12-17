@@ -232,23 +232,14 @@ pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 impl Engine {
     /// Call inside the runtime that should carry the flows.
     pub fn new(config: EngineConfig) -> Arc<Self> {
-        let loopback_enabled = config.host.loopback_guard;
-        Self::build(config, loopback_enabled, None)
-    }
-
-    /// For integration tests only: like [`Engine::new`], with the loopback guard off for
-    /// localhost harness setups where unrelated local sockets share a port number with DIRECT.
-    #[doc(hidden)]
-    pub fn without_loopback_guard(config: EngineConfig) -> Arc<Self> {
-        Self::build(config, false, None)
+        Self::build(config, None)
     }
 
     /// For integration tests only: like [`Engine::new`], joined to a network whose claims the
     /// test writes.
     #[doc(hidden)]
     pub fn with_mesh(config: EngineConfig, mesh: Arc<dyn MeshClaims>) -> Arc<Self> {
-        let loopback_enabled = config.host.loopback_guard;
-        Self::build(config, loopback_enabled, Some(mesh))
+        Self::build(config, Some(mesh))
     }
 
     /// The device's mesh controller for `mesh.*` status, watch, and runtime controls.
@@ -257,24 +248,19 @@ impl Engine {
         self.shared.mesh.clone()
     }
 
-    fn build(
-        config: EngineConfig,
-        loopback_enabled: bool,
-        mesh: Option<Arc<dyn MeshClaims>>,
-    ) -> Arc<Self> {
-        Self::build_with(config, loopback_enabled, mesh, concord_mesh::Mesh::new)
+    fn build(config: EngineConfig, mesh: Option<Arc<dyn MeshClaims>>) -> Arc<Self> {
+        Self::build_with(config, mesh, concord_mesh::Mesh::new)
     }
 
     pub(crate) fn build_with(
         config: EngineConfig,
-        loopback_enabled: bool,
         mesh: Option<Arc<dyn MeshClaims>>,
         make_mesh: impl FnOnce(Arc<dyn Platform>, Tasks) -> Arc<concord_mesh::Mesh>,
     ) -> Arc<Self> {
         let events = config.sink;
         let route = Arc::new(RouteCounters::new(events.clone()));
-        let loopback_guard = LoopbackGuard::new(loopback_enabled);
-        let loopback = loopback_enabled.then(|| loopback_guard.clone());
+        let loopback_guard = LoopbackGuard::new(config.host.loopback_guard);
+        let loopback = config.host.loopback_guard.then(|| loopback_guard.clone());
         let sockets = Arc::new(Sockets::new(config.platform.clone()));
         let tasks = TaskTracker::new();
         let own = Tasks::current(tasks.clone(), CancellationToken::new());
