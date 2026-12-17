@@ -444,7 +444,7 @@ async fn bring_up<D: Device>(
         Ok(notes) => notes,
         Err(err) => {
             let _ = generation.close().await;
-            let err = io::Error::other(err.to_string());
+            let err = io::Error::new(err.source.kind(), err.to_string());
             return Err(failed(StartStep::Routes, &err));
         }
     };
@@ -794,6 +794,63 @@ mod tests {
             WHOLE_PLAN_UNDONE[1..],
             "all but the DNS step went in"
         );
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Refused {
+        RouteAdd,
+        RuleList,
+        RuleDelete,
+    }
+
+    struct Refusing(Refused, io::ErrorKind);
+
+    #[async_trait]
+    impl RouteBackend for Refusing {
+        async fn apply(&mut self, op: Op, step: &Step) -> io::Result<()> {
+            match (self.0, op, step) {
+                (Refused::RouteAdd, Op::Add, Step::Route(_)) => Err(self.1.into()),
+                _ => Ok(()),
+            }
+        }
+
+        async fn sweep_rules(&mut self, _range: RuleRange) -> io::Result<Swept> {
+            match self.0 {
+                Refused::RouteAdd => Ok(Swept::default()),
+                Refused::RuleList => Err(self.1.into()),
+                Refused::RuleDelete => Ok(Swept {
+                    removed: 0,
+                    failures: vec![self.1.into()],
+                }),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_route_install_reports_the_kind_of_its_cause() {
+        for (refused, kind) in [
+            (Refused::RouteAdd, io::ErrorKind::PermissionDenied),
+            (Refused::RouteAdd, io::ErrorKind::AlreadyExists),
+            (Refused::RuleList, io::ErrorKind::Interrupted),
+            (Refused::RuleList, io::ErrorKind::PermissionDenied),
+            (Refused::RuleDelete, io::ErrorKind::PermissionDenied),
+        ] {
+            let options = options();
+            let mut platform = platform(Os::Linux, &options, Recorder::default());
+            platform.backend = Box::new(Refusing(refused, kind));
+            let (device, _net) = fake_device(8, 2048);
+            let keeper = Keeper::default();
+            let starting =
+                TunRunner::start_with(&options, device, keeper, platform, deps(None), None);
+            let Err(err) = starting.wait().await else {
+                panic!("{refused:?} did not fail the start");
+            };
+            assert_eq!(
+                (err.step, err.kind),
+                (StartStep::Routes, kind),
+                "{refused:?}"
+            );
+        }
     }
 
     /// A fake device whose stack can be made to fail, and which logs how many route

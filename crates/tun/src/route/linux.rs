@@ -63,6 +63,7 @@ pub fn plan_linux(options: &TunOptions, iface: &IfaceInfo) -> io::Result<Plan> {
     if !servers.is_empty() {
         plan.steps.push(Step::Dns {
             ifname: iface.name.clone(),
+            if_index: iface.index,
             servers,
         });
     }
@@ -501,8 +502,22 @@ mod netlink {
         .find(|path| is_trusted_root_executable(std::path::Path::new(path)))
     }
 
-    async fn dns(op: Op, ifname: &str, servers: &[IpAddr]) -> io::Result<()> {
-        let Some(resolvectl) = resolvectl_path() else {
+    async fn link_is_gone(handle: &Handle, index: u32) -> bool {
+        let links = handle.link().get().match_index(index).execute();
+        match std::pin::pin!(links).next().await {
+            Some(Err(err)) => nl_error(err).raw_os_error() == Some(libc::ENODEV),
+            _ => false,
+        }
+    }
+
+    async fn dns(
+        handle: &Handle,
+        resolvectl: Option<&str>,
+        op: Op,
+        if_index: u32,
+        servers: &[IpAddr],
+    ) -> io::Result<()> {
+        let Some(resolvectl) = resolvectl else {
             return match op {
                 Op::Add => Err(io::Error::other(
                     "resolvectl not found in trusted system paths",
@@ -510,16 +525,23 @@ mod netlink {
                 Op::Delete => Ok(()),
             };
         };
+        if if_index == 0 {
+            return Err(io::Error::other("the device has no interface index"));
+        }
+        // A name can pass to another link, and resolvectl reads a numeric name as an index.
+        let link = if_index.to_string();
         match op {
             Op::Add => {
-                run(resolvectl, &["domain", ifname, "~."]).await?;
-                run(resolvectl, &["default-route", ifname, "true"]).await?;
-                let mut args = vec!["dns".to_owned(), ifname.to_owned()];
+                run(resolvectl, &["domain", &link, "~."]).await?;
+                run(resolvectl, &["default-route", &link, "true"]).await?;
+                let mut args = vec!["dns".to_owned(), link];
                 args.extend(servers.iter().map(ToString::to_string));
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 run(resolvectl, &refs).await
             }
-            Op::Delete => run(resolvectl, &["revert", ifname]).await,
+            // systemd-resolved drops a link's settings with the link.
+            Op::Delete if link_is_gone(handle, if_index).await => Ok(()),
+            Op::Delete => run(resolvectl, &["revert", &link]).await,
         }
     }
 
@@ -584,7 +606,15 @@ mod netlink {
                     libc::ENOENT,
                 )
                 .map(drop),
-                (op, Step::Dns { ifname, servers }) => dns(op, ifname, servers).await,
+                (
+                    op,
+                    Step::Dns {
+                        if_index, servers, ..
+                    },
+                ) => {
+                    let resolvectl = resolvectl_path();
+                    dns(&self.handle, resolvectl, op, *if_index, servers).await
+                }
                 (Op::Add, Step::RpFilter { ifname }) => {
                     rp_filter(ifname);
                     Ok(())
@@ -719,6 +749,48 @@ mod netlink {
             whole_dump(futures_util::stream::iter(messages))
                 .await
                 .map(|rules| rules.len())
+        }
+
+        const LO: u32 = 1;
+        const NO_LINK: u32 = i32::MAX as u32;
+
+        async fn run_dns(resolvectl: &str, op: Op, if_index: u32) -> io::Result<()> {
+            let tasks = Tasks::current(Default::default(), Default::default());
+            let backend = NetlinkBackend::connect(&tasks).unwrap();
+            dns(&backend.handle, Some(resolvectl), op, if_index, &[]).await
+        }
+
+        #[tokio::test]
+        async fn a_dns_install_names_its_link_by_index() {
+            let failed = run_dns("/bin/false", Op::Add, LO).await.unwrap_err();
+            assert!(
+                failed.to_string().contains("domain 1 ~. failed"),
+                "{failed}"
+            );
+        }
+
+        #[tokio::test]
+        async fn no_dns_command_runs_without_an_interface_index() {
+            for op in [Op::Add, Op::Delete] {
+                let refused = run_dns("/bin/true", op, 0).await.unwrap_err();
+                assert!(
+                    refused.to_string().contains("no interface index"),
+                    "{refused}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_failing_revert_of_a_link_that_is_there_is_reported() {
+            let failed = run_dns("/bin/false", Op::Delete, LO).await.unwrap_err();
+            assert!(failed.to_string().contains("revert 1 failed"), "{failed}");
+            let unstarted = run_dns("/nonexistent/resolvectl", Op::Delete, LO).await;
+            assert_eq!(unstarted.unwrap_err().kind(), io::ErrorKind::NotFound);
+        }
+
+        #[tokio::test]
+        async fn a_link_that_is_gone_is_not_reverted() {
+            run_dns("/bin/false", Op::Delete, NO_LINK).await.unwrap();
         }
 
         #[tokio::test]

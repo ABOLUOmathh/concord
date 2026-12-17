@@ -116,6 +116,7 @@ pub enum Step {
     /// dynamic store entry on macOS.
     Dns {
         ifname: String,
+        if_index: u32,
         servers: Vec<IpAddr>,
     },
     /// Loose reverse-path filtering on the interface when the system runs it strict.
@@ -621,6 +622,7 @@ mod tests {
     fn dns() -> Step {
         Step::Dns {
             ifname: "tun0".into(),
+            if_index: 1,
             servers: vec!["198.18.0.2".parse().unwrap()],
         }
     }
