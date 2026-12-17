@@ -51,7 +51,7 @@ pub(super) struct Admitted {
     tcp: HashMap<u16, TcpEntry>,
     udp: HashMap<u16, Arc<dyn UdpAssoc>>,
     next_tag: u32,
-    stopped: bool,
+    pub(super) stopped: bool,
     arrivals: Vec<Arrival>,
 }
 
@@ -225,11 +225,9 @@ impl Stack {
     ) -> Poll<io::Result<()>> {
         let mut guard = lock(&self.inner);
         let inner = &mut *guard;
+        inner.live()?;
         let src = src(inner)?;
         if !inner.tx.has_room() {
-            if inner.inbound.stopped {
-                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
-            }
             inner.send_wakers.register(ticket, cx.waker());
             return Poll::Pending;
         }

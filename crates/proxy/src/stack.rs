@@ -82,6 +82,13 @@ struct Inner {
 }
 
 impl Inner {
+    fn live(&self) -> io::Result<()> {
+        if self.inbound.stopped {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(())
+    }
+
     fn local_for(&self, remote: IpAddr) -> io::Result<IpAddr> {
         let local = if remote.is_ipv4() { self.v4 } else { self.v6 };
         local.ok_or_else(|| {
@@ -468,6 +475,7 @@ impl Stack {
         congestion: Congestion,
     ) -> io::Result<TcpConn> {
         let mut inner = lock(&self.inner);
+        inner.live()?;
         let ip = inner.local_for(remote.ip())?;
         let mut local = SocketAddr::new(ip, inner.port());
         while inner.tcp.is_bound(local, remote) {
@@ -486,12 +494,16 @@ impl Stack {
     /// The connections peers open to `port` from now on, until the stack stops.
     pub fn listen_tcp(&self, port: u16) -> mpsc::UnboundedReceiver<NetStream> {
         let (accepted, streams) = mpsc::unbounded_channel();
-        lock(&self.inner).listeners.insert(port, accepted);
+        let mut inner = lock(&self.inner);
+        if inner.live().is_ok() {
+            inner.listeners.insert(port, accepted);
+        }
         streams
     }
 
     pub fn bind_udp(self: &Arc<Self>) -> io::Result<UdpPort> {
         let mut inner = lock(&self.inner);
+        inner.live()?;
         for _ in EPHEMERAL_START..=EPHEMERAL_END {
             let port = inner.port();
             if inner.udp.contains_key(&port) || inner.inbound.holds_udp(port) {
@@ -747,6 +759,7 @@ impl UdpPort {
         buf: &mut [u8],
     ) -> Poll<io::Result<(usize, SocketAddr)>> {
         let mut inner = lock(&self.stack.inner);
+        inner.live()?;
         let Some(slot) = inner.udp.get_mut(&self.port) else {
             return Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected)));
         };
