@@ -98,6 +98,10 @@ impl Outbound for HttpProxy {
         &self.info
     }
 
+    fn underlay(&self) -> concord_common::Underlay<'_> {
+        self.link.egress.underlay()
+    }
+
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let mut stream = self.link.open(cx).await?;
         let auth = self.auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str()));

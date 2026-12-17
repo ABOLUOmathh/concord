@@ -1202,6 +1202,7 @@ fn direct_decision(leaf: Arc<dyn Outbound>) -> Decision {
         provider_chain: Box::new([Arc::from("")]),
         exit_group: None,
         rule: None,
+        rematched: false,
         http_pending: false,
         smart: false,
         claim: None,

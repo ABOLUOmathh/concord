@@ -55,6 +55,10 @@ impl Outbound for Shadowsocks {
         &self.info
     }
 
+    fn underlay(&self) -> concord_common::Underlay<'_> {
+        self.link.egress.underlay()
+    }
+
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         Ok(Box::new(Kick::new(self.open(cx, dst).await?)))
     }

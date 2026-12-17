@@ -5743,6 +5743,13 @@
           "format": "uint64",
           "minimum": 0,
           "description": "Milliseconds."
+        },
+        "reuse": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`route` of an earlier answer for this `proxy`. When that answer still stands,\nnothing is asked and the answer is `reused`."
         }
       },
       "required": [
@@ -5784,6 +5791,17 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "route": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Opaque, sent back as `reuse`. Absent where the core cannot tell later whether\nthe answer stands."
+        },
+        "reused": {
+          "type": "boolean",
+          "description": "The answer `reuse` came with stands at `epoch` and `version`; `body` is empty."
         }
       },
       "required": [

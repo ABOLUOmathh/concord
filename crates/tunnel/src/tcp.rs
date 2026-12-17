@@ -439,6 +439,26 @@ pub(crate) async fn dial_inner(
     runtime: &Arc<Runtime>,
     own: Own<'_>,
 ) -> io::Result<(BoxStream, Box<[Arc<str>]>)> {
+    let (stream, decision, _) = dial_own(inner, runtime, own).await?;
+    Ok((stream, decision.chain))
+}
+
+/// As `dial_inner`, with the connection's [Decision::reuse_key].
+pub(crate) async fn dial_probe(
+    inner: &Arc<Inner>,
+    runtime: &Arc<Runtime>,
+    own: Own<'_>,
+) -> io::Result<(BoxStream, Box<[Arc<str>]>, Option<String>)> {
+    let (stream, decision, flow) = dial_own(inner, runtime, own).await?;
+    let key = decision.reuse_key(runtime, &flow);
+    Ok((stream, decision.chain, key))
+}
+
+async fn dial_own(
+    inner: &Arc<Inner>,
+    runtime: &Arc<Runtime>,
+    own: Own<'_>,
+) -> io::Result<(BoxStream, Decision, FlowState)> {
     let mut flow = own.flow(Network::Tcp, runtime)?;
     let mut decision = route_traced(runtime, &mut flow, &own.live).await?;
     let mut upstream = own.lookup.map(|lookup| Upstream {
@@ -470,10 +490,8 @@ pub(crate) async fn dial_inner(
     let registration = inner
         .table
         .register(record_of(&flow, &decision, &remote), 0);
-    Ok((
-        Box::new(MeteredStream::new(remote, registration)),
-        decision.chain,
-    ))
+    let stream = Box::new(MeteredStream::new(remote, registration));
+    Ok((stream, decision, flow))
 }
 
 /// A UDP session the core uses itself, with the same bookkeeping as `dial_inner`.

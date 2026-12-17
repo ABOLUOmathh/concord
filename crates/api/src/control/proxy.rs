@@ -183,7 +183,7 @@ impl Control {
             .map_or(0, |ms| i64::try_from(ms).unwrap_or(i64::MAX));
         let result = self
             .engine
-            .probe_outbound_ip(params.proxy, params.urls, timeout)
+            .probe_outbound_ip(params.proxy, params.urls, timeout, params.reuse)
             .await;
         Ok(convert::outbound_ip(result))
     }

@@ -6,6 +6,8 @@
 
 - TUN `auto-redirect` works on Linux hosts without nftables, using iptables, and accepts the TUN in OpenWrt's fw4 and
   in Docker's forward chain.
+- `probe.outboundIp` can keep an earlier answer: a host sends the answer's `route` back as `reuse`, and while the
+  target still takes the same route the core answers `reused` without asking the address source again, for up to 30 minutes.
 
 ### Fixes
 

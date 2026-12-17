@@ -239,8 +239,10 @@ impl Engine {
         proxy: String,
         urls: Vec<String>,
         timeout: i64,
+        reuse: Option<String>,
     ) -> OutboundIpResult {
-        self.prober.outbound_ip(&proxy, &urls, timeout).await
+        let reuse = reuse.as_deref();
+        self.prober.outbound_ip(&proxy, &urls, timeout, reuse).await
     }
 
     pub async fn probe_services(

@@ -102,6 +102,10 @@ impl Outbound for Socks5 {
         &self.info
     }
 
+    fn underlay(&self) -> concord_common::Underlay<'_> {
+        self.link.egress.underlay()
+    }
+
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let mut stream = self.link.open(cx).await?;
         client_handshake(&mut stream, CMD_CONNECT, dst, self.user()).await?;

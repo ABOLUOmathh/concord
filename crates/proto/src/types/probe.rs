@@ -12,6 +12,10 @@ dto! {
         /// Milliseconds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub timeout: Option<u64>,
+        /// `route` of an earlier answer for this `proxy`. When that answer still stands,
+        /// nothing is asked and the answer is `reused`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub reuse: Option<String>,
     }
 
     pub struct OutboundIp {
@@ -23,6 +27,13 @@ dto! {
         pub error: Option<String>,
         pub epoch: u64,
         pub version: u64,
+        /// Opaque, sent back as `reuse`. Absent where the core cannot tell later whether
+        /// the answer stands.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub route: Option<String>,
+        /// The answer `reuse` came with stands at `epoch` and `version`; `body` is empty.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub reused: bool,
     }
 
     pub struct ServicesParams {

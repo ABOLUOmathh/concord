@@ -154,6 +154,8 @@ pub enum Underlay<'a> {
     Device,
     /// A policy by name.
     Policy(&'a str),
+    /// A policy by name that carries the node to its server; what it sends counts as the node's.
+    Dialer,
 }
 
 #[async_trait]
@@ -428,6 +430,17 @@ pub trait HostResolver: Send + Sync {
         version: IpVersion,
         initiator: Initiator,
     ) -> io::Result<LookupIps>;
+
+    /// What `lookup` would answer from what is already held, or `None` where it would have to ask.
+    fn cached(
+        &self,
+        host: &str,
+        version: IpVersion,
+        initiator: Initiator,
+    ) -> Option<io::Result<LookupIps>> {
+        let _ = (host, version, initiator);
+        None
+    }
 
     /// The `ECHConfigList` of the HTTPS record for `host`.
     async fn resolve_ech(&self, host: &str, initiator: Initiator) -> io::Result<Vec<u8>> {

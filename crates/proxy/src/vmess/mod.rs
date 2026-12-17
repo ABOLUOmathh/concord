@@ -69,6 +69,10 @@ impl Outbound for Vmess {
         &self.info
     }
 
+    fn underlay(&self) -> concord_common::Underlay<'_> {
+        self.link.egress.underlay()
+    }
+
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let io = self.link.open(cx).await?;
         Ok(Box::new(Kick::new(

@@ -79,6 +79,13 @@ impl Egress {
         self.version
     }
 
+    pub(crate) fn underlay(&self) -> concord_common::Underlay<'_> {
+        match self.via {
+            Some(_) => concord_common::Underlay::Dialer,
+            None => concord_common::Underlay::Own,
+        }
+    }
+
     pub(crate) fn is_via(&self) -> bool {
         self.via.is_some()
     }

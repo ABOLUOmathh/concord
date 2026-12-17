@@ -270,7 +270,7 @@ impl Outbounds {
 
     pub fn counts_direct(&self, leaf: &dyn Outbound) -> bool {
         match leaf.underlay() {
-            Underlay::Own => leaf.info().kind.is_direct(),
+            Underlay::Own | Underlay::Dialer => leaf.info().kind.is_direct(),
             Underlay::Device => true,
             Underlay::Policy(name) => self.node(name).is_some_and(|node| node.only_direct()),
         }
