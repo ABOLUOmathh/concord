@@ -1162,11 +1162,16 @@ dependencies = [
  "concord-api",
  "concord-common",
  "concord-engine",
+ "concord-ffi",
+ "concord-inbound",
+ "concord-ipc",
  "concord-platform",
  "concord-rpc",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

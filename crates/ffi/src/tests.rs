@@ -57,6 +57,11 @@ fn world() -> &'static World {
     })
 }
 
+#[cfg(all(unix, feature = "listen"))]
+pub(crate) fn install_world() {
+    world();
+}
+
 struct Host {
     inbox: Inbox<Vec<u8>>,
     alive: Arc<AtomicBool>,

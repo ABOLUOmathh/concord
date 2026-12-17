@@ -40,6 +40,24 @@ glue, its class names and attaching core threads to the JVM are the host's. `bin
 Callbacks may run on any core thread; a `release` callback runs once the core lets go of its context. The doc comments
 on the exported functions are the contract.
 
+## In Another Process Of The App (VPN Extension)
+
+Where the system runs the tunnel in an extension, which can start with no UI alive, the core runs in the extension and
+listens, and the app dials it: the reverse of the desktop. `concord-ffi` adds two functions under its `listen` feature,
+which the desktop and Android binaries leave off:
+
+| Function | Purpose |
+|---|---|
+| `concord_listen(path, token)` | Serve sessions on a Unix socket at `path` (mode 0600, replacing a socket left there) to clients that complete the handshake with `token` |
+| `concord_listen_stop()` | Stop accepting, end the sessions accepted and remove the socket, without waiting for requests already running |
+
+The extension generates nothing: the host makes a new token for every tunnel it starts and hands it over with the
+start options. The app is the initiator (`concord_ipc::initiate`), the core the responder, and the frames are the
+desktop's. Any number of sessions run at once, so an app that reconnects does not wait for its old connection to die,
+and a session ending does not stop the core. A connection that has not finished the handshake within
+`concord_ipc::HANDSHAKE_TIMEOUT` is closed. A core listens on one socket, once: stopping is part of ending the core,
+the next tunnel is a new extension process, and a `concord_listen` after `concord_listen_stop` is refused.
+
 ## Session
 
 A host sends `core.hello` (version and capabilities) and `core.init` (its home directory, and the SDK level on Android),
