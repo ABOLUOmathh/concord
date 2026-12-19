@@ -55,7 +55,7 @@ pub use host::{
 };
 pub use oom::WatchdogConfig;
 pub use probe::{OutboundIpResult, ServiceItem};
-pub use route::RouteCounters;
+pub use route::{RouteCounters, RouteWatch};
 pub use tun::TunStartError;
 #[cfg(unix)]
 pub use tun::{InheritedTun, InheritedTunError};
