@@ -92,7 +92,7 @@ fn grpc_options(opts: &GrpcOpts, authority: String) -> GrpcOptions {
     }
 }
 
-fn h2_options(opts: &H2Opts) -> H2Options {
+fn h2_options(opts: &H2Opts, ctx: &BuildCtx) -> H2Options {
     let hosts = if opts.host.is_empty() {
         vec!["www.example.com".to_string()]
     } else {
@@ -101,6 +101,7 @@ fn h2_options(opts: &H2Opts) -> H2Options {
     H2Options {
         hosts,
         path: opts.path.clone(),
+        windows: ctx.h2_windows,
     }
 }
 
@@ -365,7 +366,7 @@ pub(crate) fn build_link(spec: LinkSpec<'_>, ctx: &BuildCtx) -> Result<Link, Bui
             if !tls_on {
                 return Err(BuildError::invalid("the h2 network requires tls"));
             }
-            Some(Layer::H2(h2_options(h2)))
+            Some(Layer::H2(h2_options(h2, ctx)))
         }
         Transport::Grpc(grpc) => {
             let secure = secure_for(alpn.clone(), &sni)?;
@@ -452,10 +453,11 @@ fn grpc_layer(
         Some(secure) => secure.wrap(raw, sni.to_string(), required_alpn),
         None => raw,
     };
-    Layer::Grpc(GunClient::new(
+    Layer::Grpc(GunClient::with_windows(
         grpc_options(grpc, authority),
         dial,
         ctx.tasks.clone(),
+        ctx.h2_windows,
     ))
 }
 
@@ -686,8 +688,9 @@ fn xhttp_layer(
         http1,
         has_reality,
     };
-    let client = XhttpClient::new(options, dial, download, ctx.tasks.clone())
-        .map_err(|err| BuildError::invalid(err.to_string()))?;
+    let client =
+        XhttpClient::with_windows(options, dial, download, ctx.tasks.clone(), ctx.h2_windows)
+            .map_err(|err| BuildError::invalid(err.to_string()))?;
     Ok(Layer::Xhttp(client))
 }
 

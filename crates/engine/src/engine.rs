@@ -262,11 +262,13 @@ impl Engine {
         let route = Arc::new(RouteCounters::new(events.clone()));
         let loopback_guard = LoopbackGuard::new(config.host.loopback_guard);
         let loopback = config.host.loopback_guard.then(|| loopback_guard.clone());
-        let sockets = Arc::new(Sockets::new(config.platform.clone()));
+        let sockets = Sockets::new(config.platform.clone());
+        let sockets = Arc::new(sockets.with_udp_buffer(config.host.resources.udp_socket_buffer));
         let tasks = TaskTracker::new();
         let own = Tasks::current(tasks.clone(), CancellationToken::new());
         let table = ConnTable::new(events.clone(), own.clone());
-        let tunnel = Tunnel::new(table.clone(), loopback_guard, own.clone());
+        let udp_flows = config.host.resources.udp_flows;
+        let tunnel = Tunnel::with_udp_flows(table.clone(), loopback_guard, own.clone(), udp_flows);
         let options = Arc::new(ArcSwap::from_pointee(CoreOptions::default()));
         let fetcher = Arc::new(TunnelFetcher {
             tunnel: tunnel.clone(),
@@ -329,6 +331,7 @@ impl Engine {
             scripts: Arc::default(),
             test_mesh: mesh,
         };
+        let startup_options = shared.host.resources.startup_options();
         Arc::new_cyclic(|owner| Engine {
             initialized: AtomicBool::new(false),
             configured: AtomicBool::new(false),
@@ -352,7 +355,7 @@ impl Engine {
             lifetime,
             pressure,
             watchdog,
-            cli_watchdog: ArcSwap::from_pointee(CoreOptions::default()),
+            cli_watchdog: ArcSwap::from_pointee(startup_options),
             #[cfg(any(test, feature = "test-support"))]
             pause_after_setup_read_before_prepare: StdMutex::new(None),
             own,

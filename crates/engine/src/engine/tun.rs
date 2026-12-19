@@ -176,7 +176,12 @@ impl Engine {
         }
         let options = TunOptions {
             auto_redirect: desired.redirect.clone().unwrap_or_default(),
-            ..options_of(&desired.config, desired.inet4, desired.ipv6)
+            ..options_of(
+                &desired.config,
+                desired.inet4,
+                desired.ipv6,
+                &self.shared.host.resources,
+            )
         };
         let providers = self.shared.rule_providers.load();
         let sets = RouteSets::of(&desired.config, providers.as_deref());
@@ -234,7 +239,7 @@ impl Engine {
     ) -> Result<(), TunStartError> {
         let mut slot = self.tun.lock().await;
         slot.close().await;
-        let (options, congestion) = vpn_options(&tun)?;
+        let (options, congestion) = vpn_options(&tun, &self.shared.host.resources)?;
         let starting = self.begin_tun(
             &options,
             DeviceSource::Adopt(fd),

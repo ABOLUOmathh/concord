@@ -46,7 +46,10 @@ pub use engine::{
 };
 pub use error::Failure;
 pub use faults::{Service, ServiceFault};
-pub use host::{HostProfile, Platform, ResourceProfile, TunOwner};
+pub use host::{
+    EventCapacities, H2WindowLimit, HostProfile, MemoryBudget, Platform, QuicWindowLimit,
+    ResourceProfile, TcpBufferCeilings, TunOwner,
+};
 pub use oom::WatchdogConfig;
 pub use probe::{OutboundIpResult, ServiceItem};
 pub use route::RouteCounters;

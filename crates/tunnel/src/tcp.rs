@@ -908,7 +908,8 @@ mod tests {
         use tokio::io::AsyncWriteExt as _;
 
         let table = ConnTable::new(Arc::new(NullSink), crate::test_tasks());
-        let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+        let tunnel =
+            Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
         let direct = Arc::new(Plain(concord_common::OutboundInfo {
             name: Arc::from("DIRECT"),
             kind: concord_common::OutboundKind::Direct,
@@ -968,7 +969,8 @@ mod tests {
     #[tokio::test]
     async fn a_flow_holds_its_setup_and_its_dial_once() {
         let table = ConnTable::new(Arc::new(NullSink), crate::test_tasks());
-        let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+        let tunnel =
+            Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
         let inner = tunnel.inner().clone();
         let runtime = test_runtime(&tunnel, &inner, GateOutbound::arc(false, []));
         let live = runtime.live();

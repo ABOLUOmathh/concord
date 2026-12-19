@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -323,13 +324,20 @@ impl Tunnel {
     }
 
     /// Flows run on `tasks`; they end when the connection table closes them, not when the engine
-    /// stops.
-    pub fn new(table: Arc<ConnTable>, loopback: Arc<LoopbackGuard>, tasks: Tasks) -> Self {
+    /// stops. `udp_flows` is how many UDP flows it holds at once; unset keeps its own.
+    pub fn with_udp_flows(
+        table: Arc<ConnTable>,
+        loopback: Arc<LoopbackGuard>,
+        tasks: Tasks,
+        udp_flows: Option<NonZeroUsize>,
+    ) -> Self {
+        let nat =
+            udp_flows.map_or_else(UdpNat::default, |flows| UdpNat::with_max_flows(flows.get()));
         Tunnel {
             inner: Arc::new(Inner {
                 table,
                 loopback,
-                nat: UdpNat::default(),
+                nat,
                 tasks,
                 interceptor: ArcSwapOption::empty(),
                 runtime: ArcSwapOption::empty(),
@@ -640,7 +648,8 @@ mod status_tests {
     #[tokio::test(start_paused = true)]
     async fn a_waiter_resumes_on_the_status_change_and_not_before() {
         let table = ConnTable::new(Arc::new(NullSink), crate::test_tasks());
-        let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+        let tunnel =
+            Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
         let waiter = tokio::spawn({
             let tunnel = tunnel.clone();
             async move {

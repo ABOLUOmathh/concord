@@ -23,6 +23,7 @@ use tokio::time::{sleep, timeout};
 
 use super::mesh_tests::nameserver;
 use super::tests::{bare_engine, running, socks};
+#[cfg(feature = "script")]
 use super::tests::{block_index, unblock_index};
 use super::*;
 
@@ -791,6 +792,7 @@ rules:
     timeout(PATIENCE, engine.shutdown()).await.unwrap();
 }
 
+#[cfg(feature = "script")]
 #[tokio::test]
 async fn setup_as_succeeds_while_script_slot_busy_and_isolates_interleaved_module_download() {
     let empty_setup = || SetupRequest {
@@ -1028,6 +1030,7 @@ impl concord_common::EventSink for RecordEvents {
     }
 }
 
+#[cfg(feature = "script")]
 #[tokio::test]
 async fn superseded_module_download_cancels_cleanly_and_leaves_no_side_effects() {
     use concord_common::ResourcePhase;
@@ -1238,6 +1241,7 @@ async fn superseded_module_download_cancels_cleanly_and_leaves_no_side_effects()
     timeout(PATIENCE, engine.shutdown()).await.unwrap();
 }
 
+#[cfg(feature = "script")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mitm_old_gen_download_finishing_inside_a_setup_never_reaches_the_new_profile() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1392,6 +1396,7 @@ async fn mitm_old_gen_download_finishing_inside_a_setup_never_reaches_the_new_pr
     timeout(PATIENCE, engine.shutdown()).await.unwrap();
 }
 
+#[cfg(feature = "script")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mitm_refresh_installs_new_content_and_refuses_content_that_does_not_compile() {
     use concord_config::mitm::modules::{MANAGED_DIR, MITM_DIR};
@@ -2172,6 +2177,7 @@ fn seed_fetched(home: &std::path::Path, url: &str, content: &str) {
     .unwrap();
 }
 
+#[cfg(feature = "script")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_cancelled_before_handover_preserves_old_services_options_and_events() {
     use concord_common::{Change, CoreEvent, EventSink};

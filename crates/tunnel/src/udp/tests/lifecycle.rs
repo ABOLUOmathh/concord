@@ -1132,6 +1132,7 @@ fn test_runtime_built(
             sock_opts: SockOpts::default(),
             ipv6: true,
             store_fake_ip: false,
+            cache_entries: None,
             tasks: Tasks::current(Default::default(), Default::default()),
             scripts: scripts.clone(),
             mesh: None,
@@ -2505,7 +2506,8 @@ async fn plain_session_early_receive_exit_does_not_publish_dead_slot() {
         ended: tokio::sync::Notify::new(),
     });
     let table = ConnTable::new(sink.clone(), crate::test_tasks());
-    let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+    let tunnel =
+        Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
     let inner = tunnel.inner().clone();
     let (closed_tx, closed_rx) = std::sync::mpsc::sync_channel(1);
     let failing = Arc::new(EarlyErrWire {
@@ -2640,7 +2642,7 @@ fn start_scanner_runs_on_bound_handle_outside_runtime() {
     let tasks =
         concord_common::Tasks::new(Default::default(), Default::default(), rt.handle().clone());
     let table = ConnTable::new(Arc::new(NullSink), tasks.clone());
-    let tunnel = Tunnel::new(table, LoopbackGuard::new(false), tasks);
+    let tunnel = Tunnel::with_udp_flows(table, LoopbackGuard::new(false), tasks, None);
     let inner = tunnel.inner().clone();
 
     let id = FlowId {
@@ -3231,7 +3233,8 @@ impl CountingSink {
             closed: AtomicUsize::new(0),
         });
         let table = ConnTable::new(sink.clone(), crate::test_tasks());
-        let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+        let tunnel =
+            Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
         let inner = tunnel.inner().clone();
         (sink, tunnel, inner)
     }
@@ -3672,7 +3675,7 @@ async fn sessions_through_two_live_outbounds_have_different_keys() {
 async fn both_families(leaf: Arc<GateOutbound>) -> (bool, [bool; 2]) {
     let table = ConnTable::new(Arc::new(concord_common::NullSink), crate::test_tasks());
     let guard = concord_net::LoopbackGuard::new(true);
-    let tunnel = Tunnel::new(table, guard, crate::test_tasks());
+    let tunnel = Tunnel::with_udp_flows(table, guard, crate::test_tasks(), None);
     let inner = tunnel.inner().clone();
     let runtime = test_runtime(&tunnel, &inner, leaf.clone());
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -3793,10 +3796,11 @@ async fn a_writer_error_after_management_close_keeps_the_core_reason() {
         Arc::new(UnwindOnCounterInterest::default()),
         crate::test_tasks(),
     );
-    let tunnel = Tunnel::new(
+    let tunnel = Tunnel::with_udp_flows(
         table.clone(),
         LoopbackGuard::new(false),
         crate::test_tasks(),
+        None,
     );
     let inner = tunnel.inner().clone();
     let reply = Arc::new(CloseOnWrite(Mutex::new(None)));
@@ -3829,7 +3833,8 @@ async fn a_fatal_adopted_write_closes_before_counter_interest_can_unwind() {
 
     let sink = Arc::new(UnwindOnCounterInterest::default());
     let table = ConnTable::new(sink.clone(), crate::test_tasks());
-    let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+    let tunnel =
+        Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
     let inner = tunnel.inner().clone();
     let wire = Arc::new(Wire {
         recv_batches: true,
@@ -3875,7 +3880,8 @@ async fn a_failed_adopted_receive_records_why_the_session_ended() {
         Arc::new(UnwindOnCounterInterest::default()),
         crate::test_tasks(),
     );
-    let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+    let tunnel =
+        Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
     let inner = tunnel.inner().clone();
     let wire = Arc::new(Wire {
         recv_batches: true,
@@ -4087,7 +4093,8 @@ async fn choices_as_associations_fail(error: fn() -> io::Error) -> Vec<String> {
 
 async fn choices_as(error: fn() -> io::Error, run: Associations) -> Vec<String> {
     let table = ConnTable::new(Arc::new(NullSink), crate::test_tasks());
-    let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+    let tunnel =
+        Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
     let inner = tunnel.inner().clone();
     tunnel.set_status(TunnelStatus::Running);
     let outbound = Arc::new(Unassociable {

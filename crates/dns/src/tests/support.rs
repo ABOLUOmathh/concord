@@ -281,6 +281,7 @@ pub fn deps(sink: &Arc<Sink>) -> ResolverDeps {
         sock_opts: SockOpts::default(),
         ipv6: true,
         store_fake_ip: false,
+        cache_entries: None,
         tasks: test_tasks(),
         scripts: Arc::new(concord_common::scripts::ScriptSlot::default()),
         mesh: None,

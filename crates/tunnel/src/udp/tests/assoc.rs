@@ -164,7 +164,8 @@ struct Rig {
 fn rig(dial_paused: bool) -> Rig {
     let probe = Arc::new(Probe::default());
     let table = ConnTable::new(Arc::new(ProbeSink(probe.clone())), crate::test_tasks());
-    let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+    let tunnel =
+        Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
     let inner = tunnel.inner().clone();
     let wire = Arc::new(ProbeWire(probe.clone()));
     let gate = GateOutbound::arc(dial_paused, [wire.clone() as Arc<dyn PacketSession>]);

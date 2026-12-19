@@ -20,7 +20,7 @@ pub mod testing;
 
 pub use device::{Device, TunDevice};
 pub use dns::{DnsHijack, DnsMatcher, DnsRuleError};
-pub use options::{IdRange, Prefix, TunOptions};
+pub use options::{IdRange, Prefix, StackLimits, TcpBufferCeilings, TunOptions};
 pub use redirect::{
     AUTO_REDIRECT, AddressSets, Backend, Marks, REDIRECT_OFF, Redirect, RedirectOptions, Refusal,
     redirect_backend, remove_stale_redirect, settle,

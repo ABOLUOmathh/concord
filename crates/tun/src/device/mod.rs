@@ -1,8 +1,6 @@
 use std::io::{self, IoSlice};
 use std::task::{Context, Poll, ready};
 
-use crate::options::TunOptions;
-
 #[cfg(any(target_os = "android", target_env = "ohos"))]
 mod android;
 #[cfg(target_os = "macos")]
@@ -26,8 +24,18 @@ mod queued;
 use self::queued::queued_device;
 #[cfg(windows)]
 mod windows;
-#[cfg(windows)]
-use self::windows::{set_windows_dns, wintun_path};
+
+/// Who creates the interface: the core, or the VPN service of a host that hands over its
+/// descriptor. This is the one place a platform is put on either side.
+#[cfg_attr(
+    any(target_os = "android", target_os = "ios", target_env = "ohos"),
+    path = "hosted.rs"
+)]
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "ios", target_env = "ohos")),
+    path = "created.rs"
+)]
+mod ownership;
 
 pub const MAX_BATCH: usize = 64;
 
@@ -238,127 +246,6 @@ impl TunDevice {
     /// Whether [`create`](Self::create) turns on offload where the kernel supports it.
     pub const OFFLOADS: bool = cfg!(linux_host);
 
-    /// Creates the interface with every address of `options`, except further IPv4 addresses on
-    /// Linux, which take netlink and are added by `TunRunner::start`. The builder takes the
-    /// first of each family and the rest are added once it exists, as sing-tun `611d83b7` sets
-    /// each prefix (`tun_linux.go:181-194`, `tun_darwin.go:269`, `:305`, `tun_windows.go:91`,
-    /// `:112`). On Linux an address already there is skipped (`tun_linux.go:185`, `:194`). A
-    /// failure drops the device, and the interface with the addresses already added
-    /// goes with it.
-    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
-    pub fn create(options: &TunOptions) -> io::Result<Self> {
-        #[cfg(linux_host)]
-        match Self::build(options, true) {
-            Ok(device) => return Ok(device),
-            Err(err) => {
-                tracing::warn!("tun offload unavailable, reading packets one by one: {err}")
-            }
-        }
-        Self::build(options, false)
-    }
-
-    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
-    #[cfg_attr(
-        not(linux_host),
-        allow(unused_variables, reason = "offload is Linux-only")
-    )]
-    fn build(options: &TunOptions, offload: bool) -> io::Result<Self> {
-        let mtu = options.effective_mtu() as u16;
-        #[cfg(not(windows))]
-        let mut builder = tun_rs::DeviceBuilder::new().mtu(mtu);
-        // Windows keeps an MTU per family and a system with IPv6 disabled gives the adapter no
-        // IPv6 interface, so that one is set only with an IPv6 address, as sing-tun `611d83b7`
-        // does (`tun_windows.go:155-164`).
-        #[cfg(windows)]
-        let mut builder = tun_rs::DeviceBuilder::new().mtu_v4(mtu);
-        #[cfg(linux_host)]
-        let queues = concord_common::task::runtime_workers().unwrap_or_else(|| {
-            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
-        });
-        #[cfg(linux_host)]
-        {
-            builder = builder.offload(offload).multi_queue(queues > 1);
-        }
-        match options.device_name(crate::route::Os::current()) {
-            Some(name) => builder = builder.name(name),
-            None => {
-                if let Some(name) = options.device.as_deref().filter(|name| !name.is_empty()) {
-                    tracing::info!(
-                        "tun device name {name} is not a utun unit; the system names it"
-                    );
-                }
-            }
-        }
-        #[cfg(windows)]
-        {
-            builder = builder
-                .device_guid_of(guid::of_name)
-                .wintun_file(wintun_path(options)?);
-            if options.auto_route {
-                builder = builder.metric(0);
-            }
-        }
-        if let Some(first) = options.inet4_address.first()
-            && let std::net::IpAddr::V4(addr) = first.addr()
-        {
-            builder = builder.ipv4(addr, first.len(), None);
-        }
-        if let Some(first) = options.inet6_address.first()
-            && let std::net::IpAddr::V6(addr) = first.addr()
-        {
-            builder = builder.ipv6(addr, first.len());
-            #[cfg(windows)]
-            {
-                builder = builder.mtu_v6(mtu);
-            }
-        }
-        let device = builder.build_async()?;
-        for prefix in options.inet6_address.iter().skip(1) {
-            if let std::net::IpAddr::V6(addr) = prefix.addr() {
-                match device.add_address_v6(addr, prefix.len()) {
-                    #[cfg(linux_host)]
-                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-                    other => other?,
-                }
-            }
-        }
-        #[cfg(windows)]
-        self::windows::add_ipv4_addresses(device.if_index()?, &options.inet4_address)?;
-        #[cfg(not(any(linux_host, windows)))]
-        for prefix in options.inet4_address.iter().skip(1) {
-            if let std::net::IpAddr::V4(addr) = prefix.addr() {
-                device.add_address_v4(addr, prefix.len())?;
-            }
-        }
-        #[cfg(windows)]
-        set_windows_dns(&device, options)?;
-        #[cfg_attr(not(linux_host), allow(unused_mut, reason = "offload is Linux-only"))]
-        let mut tun = Self::wrap(device);
-        #[cfg(linux_host)]
-        if offload {
-            use std::os::fd::AsRawFd;
-
-            crate::vnet::restrict_to_tcp(tun.inner.as_raw_fd())?;
-            tun.offload.vnet = true;
-            if tun.inner.tcp_gso() {
-                tun.offload.segment_limit = crate::vnet::SEGMENT_LIMIT;
-            }
-        }
-        #[cfg(linux_host)]
-        {
-            tun.offload.queues = queues;
-        }
-        Ok(tun)
-    }
-
-    #[cfg(any(target_os = "android", target_env = "ohos"))]
-    pub fn create(_options: &TunOptions) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the host's VPN service creates the interface; adopt its descriptor",
-        ))
-    }
-
     /// Adopts the descriptor of an interface the host's VPN service created. The descriptor is closed on every
     /// failure path, including the ones before tun-rs takes it over.
     #[cfg(unix)]
@@ -383,10 +270,7 @@ impl TunDevice {
                 tracing::warn!("utun pending-packet limit not set: {err}");
             }
         }
-        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
-        let (name, index) = (inner.name().unwrap_or_default(), inner.if_index().ok());
-        #[cfg(any(target_os = "android", target_env = "ohos"))]
-        let (name, index) = (String::new(), None);
+        let (name, index) = ownership::identity(&inner);
         TunDevice {
             inner: DeviceIo::Tokio(inner),
             name,

@@ -75,6 +75,59 @@ async fn repeated_applies_release_the_runtimes_they_replace() {
     engine.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hosts_memory_budget_stands_over_the_profiles_and_under_the_hosts_options() {
+    let (engine, _port, _home) = running_as(
+        Engine::new(EngineConfig {
+            host: crate::HostProfile::ios(),
+            ..quiet_config()
+        }),
+        "memory-limit: 536870912\nmemory-safety-margin: 1048576\nrules:\n  - MATCH,DIRECT\n",
+    )
+    .await;
+    let state = engine.lock_state_for_test().await;
+    let applied = state.as_ref().unwrap();
+    let started = engine.watchdog_config_for(applied);
+    assert!(started.enabled);
+    assert_eq!(
+        (started.memory_limit, started.safety_margin),
+        (44 << 20, 6 << 20)
+    );
+    let patched = engine.watchdog_config_for_options(
+        &CoreOptions {
+            memory_limit: Some(30 << 20),
+            ..Default::default()
+        },
+        applied,
+    );
+    assert_eq!(patched.memory_limit, 30 << 20);
+    assert_eq!(patched.safety_margin, 6 << 20);
+    drop(state);
+    engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_that_runs_no_mitm_applies_an_enabled_section_as_off() {
+    for runs in [true, false] {
+        let engine = Engine::new(EngineConfig {
+            host: crate::HostProfile {
+                mitm: runs,
+                ..crate::HostProfile::native()
+            },
+            ..quiet_config()
+        });
+        let (engine, _port, _home) =
+            running_as(engine, "mitm:\n  enable: true\nrules:\n  - MATCH,DIRECT\n").await;
+        let compiled = engine
+            .mitm
+            .current_mitm()
+            .is_some_and(|mitm| mitm.memory_usage(false).is_some());
+        assert_eq!(compiled, runs);
+        assert_eq!(engine.capabilities().features.mitm, runs);
+        engine.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn the_loopback_guard_is_on_where_the_host_profile_says() {
     for loopback_guard in [true, false] {
@@ -841,6 +894,7 @@ fn fake_ip_resolver(engine: &Engine, ipv6: bool) -> Arc<concord_dns::Resolver> {
             sock_opts: Default::default(),
             ipv6,
             store_fake_ip: true,
+            cache_entries: None,
             tasks: engine.shared.proxy_tasks.tasks(),
             scripts: engine.shared.scripts.clone(),
             mesh: None,

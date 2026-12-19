@@ -712,7 +712,7 @@ pub(crate) async fn gun_window4_client(
         authority: "node.example.com:443".into(),
         ..GrpcOptions::default()
     };
-    let gun = GunClient::new(opts, dial, crate::testing::test_tasks());
+    let gun = GunClient::with_windows(opts, dial, crate::testing::test_tasks(), None);
     let mut warmup = match gun.dial(&Default::default()).await {
         Ok(stream) => stream,
         Err(err) => panic!("gun warmup dial failed: {err}"),

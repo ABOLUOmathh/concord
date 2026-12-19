@@ -16,7 +16,7 @@ doctest = false
 [dependencies]
 concord-common = { workspace = true, features = ["io"] }
 concord-embed = { workspace = true }
-concord-engine = { workspace = true }
+concord-engine = { workspace = true, features = ["script"] }
 concord-ffi = { workspace = true }
 concord-platform = { workspace = true }
 arc-swap = { workspace = true }

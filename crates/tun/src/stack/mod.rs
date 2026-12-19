@@ -137,7 +137,7 @@ pub struct DnsConfig {
 #[derive(Clone)]
 pub struct StackOptions {
     pub mtu: usize,
-    pub max_tcp_flows: usize,
+    pub limits: crate::StackLimits,
     pub broadcast: Option<IpAddr>,
     pub udp_timeout: Duration,
     pub disable_icmp_forwarding: bool,
@@ -150,10 +150,9 @@ pub struct StackOptions {
 
 impl StackOptions {
     pub fn new(tasks: Tasks) -> Self {
-        let stack = concord_netstack::StackConfig::default();
         StackOptions {
             mtu: 1500,
-            max_tcp_flows: stack.max_connections,
+            limits: crate::StackLimits::default(),
             broadcast: None,
             udp_timeout: crate::options::UDP_TIMEOUT,
             disable_icmp_forwarding: false,

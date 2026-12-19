@@ -1,5 +1,6 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -9,7 +10,7 @@ use concord_common::{
     BoxStream, CoreError, RawSocket, SockOpts, SocketFactory, io_error, ip4p_target,
 };
 use concord_platform::{
-    IcmpSocket, Platform, Protection, bind_to_interface, enable_tfo, grow_udp_buffers,
+    IcmpSocket, Platform, Protection, UDP_BUFFER, bind_to_interface, enable_tfo, grow_udp_buffers,
     icmp_echo_socket, is_global_unicast, mptcp_protocol, prepare_udp_socket, raw_socket_of,
     set_routing_mark, with_foreign_socket,
 };
@@ -51,6 +52,7 @@ pub struct Sockets {
     auto_detect_interface: AtomicBool,
     forced_mark: AtomicU32,
     ip4p: AtomicBool,
+    udp_buffer: usize,
 }
 
 fn domain_of(ip: IpAddr) -> Domain {
@@ -76,7 +78,15 @@ impl Sockets {
             auto_detect_interface: AtomicBool::new(false),
             forced_mark: AtomicU32::new(0),
             ip4p: AtomicBool::new(false),
+            udp_buffer: UDP_BUFFER,
         }
+    }
+
+    /// The send and receive buffer asked for on a socket that carries a tunnel, where the host
+    /// names one.
+    pub fn with_udp_buffer(mut self, bytes: Option<NonZeroUsize>) -> Self {
+        self.udp_buffer = bytes.map_or(UDP_BUFFER, NonZeroUsize::get);
+        self
     }
 
     pub fn platform(&self) -> &Arc<dyn Platform> {
@@ -351,7 +361,7 @@ impl SocketFactory for Sockets {
         self.route(&socket, opts, peer)?;
         prepare_udp_socket(&socket)?;
         if opts.tunnel_udp_buffers {
-            grow_udp_buffers(&socket);
+            grow_udp_buffers(&socket, self.udp_buffer);
         }
         let any = match peer {
             IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
@@ -369,7 +379,7 @@ impl SocketFactory for Sockets {
         self.route(&socket, opts, route_as(local))?;
         prepare_udp_socket(&socket)?;
         if opts.tunnel_udp_buffers {
-            grow_udp_buffers(&socket);
+            grow_udp_buffers(&socket, self.udp_buffer);
         }
         bind_within_family(&socket, local)?;
         socket.set_nonblocking(true)?;
@@ -492,6 +502,29 @@ mod tests {
             .unwrap();
         assert_ne!(socket.local_addr().unwrap().port(), 0);
         assert_eq!(lock(&platform.protected).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tunnel_socket_asks_for_the_buffer_it_was_given() {
+        let factory = sockets(&Arc::new(FakePlatform::default()))
+            .with_udp_buffer(std::num::NonZeroUsize::new(32 << 10));
+        let opts = SockOpts {
+            tunnel_udp_buffers: true,
+            ..SockOpts::default()
+        };
+        let dialed = factory
+            .bind_udp("127.0.0.1".parse().unwrap(), &opts)
+            .unwrap();
+        let bound = factory
+            .bind_udp_at("127.0.0.1:0".parse().unwrap(), &opts)
+            .unwrap();
+        for socket in [&dialed, &bound] {
+            let socket = socket2::SockRef::from(socket);
+            // Linux reports twice what was asked for.
+            assert!(socket.recv_buffer_size().unwrap() <= 64 << 10);
+            assert!(socket.send_buffer_size().unwrap() <= 64 << 10);
+        }
     }
 
     #[tokio::test]

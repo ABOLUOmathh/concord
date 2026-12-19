@@ -383,7 +383,7 @@ async fn bring_up<D: Device>(
     let stats = Arc::new(StackStats::default());
     let stack_options = StackOptions {
         mtu: options.effective_mtu(),
-        max_tcp_flows: options.max_tcp_flows,
+        limits: options.limits,
         broadcast: options.inet4_broadcast(),
         udp_timeout: options.udp_timeout,
         disable_icmp_forwarding: options.disable_icmp_forwarding,

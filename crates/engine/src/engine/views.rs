@@ -89,7 +89,7 @@ impl Engine {
             ss_plugins: config.ss_plugins,
             congestion_controllers: Congestion::NAMES.to_vec(),
             features: Features {
-                mitm: true,
+                mitm: self.shared.host.mitm,
                 ech: config.ech,
                 system_stack: false,
             },

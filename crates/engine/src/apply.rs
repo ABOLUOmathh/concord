@@ -568,7 +568,7 @@ pub(crate) async fn build(
         rule_providers,
         deferred_geo,
         warnings,
-        mitm: profile.mitm,
+        mitm: shared.host.mitm_section(profile.mitm),
         modules: profile.modules,
         trust,
         globals,
@@ -641,6 +641,7 @@ async fn build_dns(
             sock_opts: opts.clone(),
             ipv6: profile.general.ipv6,
             store_fake_ip: profile.store_fake_ip,
+            cache_entries: shared.host.resources.dns_cache_entries,
             tasks: shared.proxy_tasks.tasks(),
             scripts: shared.scripts.clone(),
             mesh: globals.mesh.clone(),
@@ -690,6 +691,10 @@ async fn build_outbounds(
         .with_outside_mesh(outside_mesh)
         .with_clock(Arc::new(move || clock.now()));
     ctx.loopback = shared.loopback.clone();
+    ctx.quic_windows = shared.host.resources.quic_windows;
+    ctx.naive_h2_windows = shared.host.resources.naive_h2_windows;
+    ctx.h2_windows = shared.host.resources.h2_windows;
+    ctx.tcp_buffers = shared.host.resources.tcp_buffers;
     let extra_builtins: Vec<_> = mesh_outbound.into_iter().collect();
     let deps = GroupDeps {
         selections,

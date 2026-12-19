@@ -136,7 +136,12 @@ impl Rig {
         let events_sink: Arc<dyn EventSink> = sink.clone();
         let ordered = OrderedEvents::new(events_sink.clone(), tasks.clone());
         let table = ConnTable::new(events_sink.clone(), tasks.clone());
-        let tunnel = Tunnel::new(table.clone(), LoopbackGuard::new(false), tasks.clone());
+        let tunnel = Tunnel::with_udp_flows(
+            table.clone(),
+            LoopbackGuard::new(false),
+            tasks.clone(),
+            None,
+        );
         let handles = StoreHandles {
             home: home.clone(),
             fetcher: answers.clone(),
@@ -235,6 +240,7 @@ impl Rig {
         rel
     }
 
+    #[cfg(feature = "script")]
     async fn run(&self, script: &str) -> String {
         self.mitm.run_script(script).await.unwrap().result
     }
@@ -278,6 +284,7 @@ fn reading(urls: &[&str], scripts: &[&str]) -> AppliedModule {
     reading_named("m", urls, scripts)
 }
 
+#[cfg(feature = "script")]
 /// A module whose text runs one script from each URL.
 fn scripting(urls: &[&str]) -> AppliedModule {
     let mut text = "[Script]\n".to_string();
@@ -287,6 +294,7 @@ fn scripting(urls: &[&str]) -> AppliedModule {
     module_of(text)
 }
 
+#[cfg(feature = "script")]
 fn module_of(text: String) -> AppliedModule {
     let mut module = AppliedModule::default();
     module.spec.name = "m".into();
@@ -952,6 +960,7 @@ async fn a_refresh_by_name_fails_for_an_unknown_name_and_skips_a_module_not_in_f
     drop(rig.shutdown_into_dir().await);
 }
 
+#[cfg(feature = "script")]
 #[tokio::test]
 async fn a_refresh_installs_what_it_fetched_beside_a_failed_url_and_an_error_already_in_force() {
     const KEPT: &str = "https://cdn.test/kept.js";
@@ -1026,6 +1035,7 @@ async fn a_profile_with_mitm_off_or_listing_no_modules_keeps_the_index() {
     drop(rig.shutdown_into_dir().await);
 }
 
+#[cfg(feature = "script")]
 #[tokio::test]
 async fn a_file_that_does_not_compile_leaves_the_others_of_its_module_installed() {
     const GOOD: &str = "https://cdn.test/good.js";
@@ -1053,6 +1063,7 @@ async fn a_file_that_does_not_compile_leaves_the_others_of_its_module_installed(
     drop(rig.shutdown_into_dir().await);
 }
 
+#[cfg(feature = "script")]
 #[tokio::test]
 async fn an_update_that_does_not_compile_keeps_that_file_and_installs_the_others() {
     const BAD: &str = "https://cdn.test/bad.js";
@@ -1079,6 +1090,7 @@ async fn an_update_that_does_not_compile_keeps_that_file_and_installs_the_others
     drop(rig.shutdown_into_dir().await);
 }
 
+#[cfg(feature = "script")]
 #[tokio::test]
 async fn a_loon_module_runs_the_scripts_it_fetched_one_of_which_returns_from_its_top_level() {
     const PLAIN: &str = "https://cdn.test/plain.js";

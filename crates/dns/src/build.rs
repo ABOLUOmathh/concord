@@ -24,6 +24,7 @@ use crate::fakeip::{FakeIpPool, STORE_SIZE, STORED_SIZE};
 use crate::hosts::Hosts;
 use crate::matchers::{CidrSet, FilterRule, GeoFallback, Skipper, domain_matchers};
 use crate::plain::{PlainClient, Transport};
+use crate::resolver::cache_capacity;
 use crate::resolver::{Group, GroupParts, PolicyItem};
 use crate::system::{SystemClient, SystemServers, udp_client};
 use crate::trie::{DomainSet, DomainTrie};
@@ -388,7 +389,7 @@ impl Resolver {
                 fallback_lazy: lazy,
                 policy: Arc::new(policy),
                 cache_algorithm: config.cache_algorithm,
-                cache_size: config.cache_max_size,
+                cache_size: cache_capacity(config.cache_max_size, deps.cache_entries),
                 ipv6_timeout: timeout,
                 tasks: tasks.clone(),
             };

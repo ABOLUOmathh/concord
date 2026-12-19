@@ -48,8 +48,9 @@ impl ConnectionMemory {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct UdpNat {
+    /// How many flows the table holds, and how many targets one fixed-target listener holds.
+    pub(crate) max_flows: usize,
     pub(super) flows: DashMap<FlowId, Arc<Flow>>,
     /// The flows by the sweep tick each was queued under, in queueing order within a tick.
     pub(super) recency: Mutex<BTreeMap<u32, VecDeque<Recent>>>,
@@ -59,6 +60,12 @@ pub(crate) struct UdpNat {
     pub(super) scanning: AtomicBool,
     #[cfg(test)]
     pub(super) before_plain_publish: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Default for UdpNat {
+    fn default() -> Self {
+        UdpNat::with_max_flows(MAX_FLOWS)
+    }
 }
 
 /// Tells the reply the session ended once its teardown is over, even if a step unwound.
@@ -71,6 +78,19 @@ impl Drop for EndNotice<'_> {
 }
 
 impl UdpNat {
+    pub(crate) fn with_max_flows(max_flows: usize) -> Self {
+        UdpNat {
+            max_flows,
+            flows: DashMap::default(),
+            recency: Mutex::default(),
+            slots: DashMap::default(),
+            clock: AtomicU32::default(),
+            scanning: AtomicBool::default(),
+            #[cfg(test)]
+            before_plain_publish: Mutex::default(),
+        }
+    }
+
     pub(crate) fn memory_usage(&self, open: usize) -> ConnectionMemory {
         ConnectionMemory::new(open, self.flows.len(), self.slots.len())
     }
@@ -157,7 +177,7 @@ impl UdpNat {
             // excess, and the new flow, queued last, is not the one to go.
             let victim = {
                 let mut recency = lock(&self.recency);
-                let full = self.flows.len() > MAX_FLOWS;
+                let full = self.flows.len() > self.max_flows;
                 let victim = full.then(|| self.take_oldest(&mut recency)).flatten();
                 recency.entry(tick).or_default().push_back(recent);
                 victim

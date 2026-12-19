@@ -31,7 +31,7 @@ use crate::tcp::{DIAL_TIMEOUT, TrackedMeter, end_of, failed_record, new_record, 
 #[cfg(test)]
 mod tests;
 
-use crate::udp::{MAX_FLOWS, PENDING_CAPACITY};
+use crate::udp::PENDING_CAPACITY;
 
 struct Admitted {
     runtime: Arc<Runtime>,
@@ -166,7 +166,7 @@ impl UdpAssoc for Assoc {
                 Err(mpsc::error::TrySendError::Closed(back)) => packet = back,
             }
         }
-        if flows.len() >= MAX_FLOWS && !flows.contains_key(&key) {
+        if flows.len() >= self.inner.nat.max_flows && !flows.contains_key(&key) {
             return;
         }
         let (queue, queued) = mpsc::channel(PENDING_CAPACITY);

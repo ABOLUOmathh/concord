@@ -34,6 +34,7 @@ members = [
     "crates/test-support",
     "bins/desktop",
     "bins/android",
+    "bins/ios",
     "bins/ohos",
     "tools/api-bench",
     "tools/bench",
@@ -72,7 +73,7 @@ concord-inbound = { path = "crates/inbound" }
 concord-mesh = { path = "crates/mesh" }
 concord-netstack = { path = "crates/netstack" }
 concord-tun = { path = "crates/tun" }
-concord-engine = { path = "crates/engine" }
+concord-engine = { path = "crates/engine", default-features = false }
 concord-proto = { path = "crates/proto" }
 concord-api = { path = "crates/api" }
 concord-controller = { path = "crates/controller" }

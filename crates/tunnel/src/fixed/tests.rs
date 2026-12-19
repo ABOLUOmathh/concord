@@ -33,7 +33,8 @@ fn rig_over(sockets: Option<Arc<dyn SocketFactory>>, mesh: Option<Arc<dyn MeshCl
         Arc::new(concord_common::event::NullSink),
         crate::test_tasks(),
     );
-    let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+    let tunnel =
+        Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
     let gate = GateOutbound::arc(false, []);
     let runtime = test_runtime_over(&tunnel, gate.clone(), sockets, mesh);
     tunnel.set_status(TunnelStatus::Running);

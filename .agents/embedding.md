@@ -54,6 +54,24 @@ file `libconcord_ohos.so`, its soname is `libconcord.so`, and a host packages it
 The core does not create the interface, change routes, bind to interfaces, look up the process behind a connection or
 load the Tailscale library here.
 
+## In-Process (iOS)
+
+`libconcord_ios.a` links into a Packet Tunnel extension and holds one core per process. It exports the session
+functions above, those of its `listen` feature (In Another Process Of The App) and:
+
+| Function | Purpose |
+|---|---|
+| `concord_start(options)` | Build the core, once per process. `ConcordIosOptions` sets the runtime's worker threads (2 by default) and the memory watchdog's limit and safety margin (44 MiB and 6 MiB by default, under the 50 MiB at which iOS kills the extension); a zero field or a null pointer keeps the default |
+| `concord_memory_pressure(level)` | Pass on the extension's memory pressure source, as `core.setPressure` takes it: 0 none, 2 warning, 3 critical |
+
+There is no `protect` callback: an extension's own sockets never enter its tunnel. The system resolver is the tunnel's
+while it is up, so the host sends the network's DNS servers with `network.update`. Lines that cannot reach a session's
+`log.watch` go to unified logging.
+
+The library is built without the script engine (`concord-engine`'s `script` feature), so the scripts of a profile do
+not run, and the iOS host profile applies a profile's `mitm` section as off. Build it on its own, `cargo build --release --target aarch64-apple-ios -p concord-ios`: Cargo
+unifies the features of one build, and another binary in the same build turns the engine back on.
+
 ## In Another Process Of The App (VPN Extension)
 
 Where the system runs the tunnel in an extension, which can start with no UI alive, the core runs in the extension and
@@ -78,7 +96,7 @@ A host sends `core.hello` (version and capabilities) and `core.init` (its home d
 applies a profile with `config.apply`, and opens listeners and TUN with `engine.start`. Streams (`traffic`,
 `connection`, `log`, `dns`, `route`, `events`, `proxy`) are opened with a `*.watch` call and paced by the host's credit;
 each declares one policy (`latest`, `drop_oldest`, `resync`) and never blocks core work. The `log` stream's lowest level
-is `debug`: release builds of `concord` and `libconcord.so` compile out `trace` records, Concord's and its dependencies'
+is `debug`: release builds of `concord`, `libconcord.so` and `libconcord_ios.a` compile out `trace` records, Concord's and its dependencies'
 (`tracing` and `log` with `release_max_level_debug`), and other builds send them as `debug`. A `log.watch` stops at
 the higher of its `level` and the profile's `log-level`, unless it sets `ignoreLogLevel`, as the controller's
 `/logs` does to match mihomo, whose subscribers get every entry. Engine state and the route

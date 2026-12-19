@@ -34,7 +34,7 @@ The exact edges are in `xtask/src/layers.rs`. From the bottom up:
 | Root | `engine` | Composition, lifecycle, apply, background tasks, state that outlives a config |
 | Control | `proto`, `api`, `controller`, `rpc`, `ipc`, `ffi` | Wire types and registry; one typed function per method; the Clash REST and WebSocket API for dashboards; JSON-RPC; socket framing and handshake; the C ABI |
 | Embedding | `embed` | Runtime, engine and control assembled for a host's process, and the once-per-process start the in-process binaries share |
-| Binaries | `bins/desktop`, `bins/android`, `bins/ohos` | The `concord` executable and the C ABI `cdylib`s shipped as `libconcord.so` |
+| Binaries | `bins/desktop`, `bins/android`, `bins/ios`, `bins/ohos` | The `concord` executable, the C ABI `cdylib`s shipped as `libconcord.so` and the C ABI `staticlib` `libconcord_ios.a` |
 
 Inversions that keep it acyclic: inbound and tun hand flows to the tunnel through `FlowHandler`; proxy dials named
 nodes (`dialer-proxy` may name a group) through `NodeDialer`; DNS dials through the tunnel with `dns::UpstreamTunnel`,

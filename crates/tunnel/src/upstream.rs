@@ -259,10 +259,11 @@ mod tests {
     }
 
     async fn dialed_for(dst: Address, override_dest: bool) -> Vec<Address> {
-        let tunnel = Tunnel::new(
+        let tunnel = Tunnel::with_udp_flows(
             ConnTable::new(Arc::new(NullSink), crate::test_tasks()),
             LoopbackGuard::new(false),
             crate::test_tasks(),
+            None,
         );
         let outbound = GateOutbound::arc(false, []);
         let sniffer = Dispatcher::new(DispatcherConfig {

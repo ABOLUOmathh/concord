@@ -60,7 +60,7 @@ impl Core {
         let runtime = builder.build()?;
         let entered = runtime.enter();
 
-        let bus = EventBus::new();
+        let bus = EventBus::with_capacities(options.host.resources.events.unwrap_or_default());
         let platform = Arc::new(platform());
         let engine = Engine::new(EngineConfig {
             sink: bus.clone(),

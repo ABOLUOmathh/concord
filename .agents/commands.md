@@ -118,7 +118,7 @@ every platform whose code the change touches.
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-for crate in concord-common concord-mitm; do  # every member with default features
+for crate in concord-common concord-engine concord-mitm; do  # every member with default features
   cargo clippy -p "$crate" --no-default-features --all-targets -- -D warnings
   cargo test -p "$crate" --no-default-features
 done

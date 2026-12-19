@@ -794,7 +794,8 @@ pub(crate) mod tests {
 
     pub(crate) fn inner() -> (Tunnel, Arc<Inner>) {
         let table = ConnTable::new(Arc::new(NullSink), crate::test_tasks());
-        let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+        let tunnel =
+            Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
         let inner = tunnel.inner().clone();
         (tunnel, inner)
     }
@@ -876,6 +877,28 @@ pub(crate) mod tests {
 
     fn pending_flow() -> Arc<Flow> {
         Flow::new(0, SniffState::Idle)
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_holds_the_udp_flows_it_was_given() {
+        let tasks = crate::test_tasks();
+        let table = ConnTable::new(Arc::new(concord_common::NullSink), tasks.clone());
+        let tunnel = Tunnel::with_udp_flows(
+            table,
+            LoopbackGuard::new(false),
+            tasks,
+            std::num::NonZeroUsize::new(2),
+        );
+        let nat = &tunnel.inner().nat;
+        for port in 1..=5 {
+            let id = FlowId {
+                src: SocketAddr::from(([10, 0, 0, 2], port)),
+                conn: 0,
+                dst: target(),
+            };
+            let _ = nat.get_or_create_flow(id, pending_flow);
+            assert_eq!(nat.flows.len(), usize::from(port.min(2)));
+        }
     }
 
     #[test]

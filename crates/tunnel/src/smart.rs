@@ -390,7 +390,8 @@ mod tests {
         options: &str,
     ) -> (Tunnel, Arc<Runtime>) {
         let table = ConnTable::new(Arc::new(NullSink), crate::test_tasks());
-        let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+        let tunnel =
+            Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
         let profile = concord_config::load_str(
             &format!(
                 "proxy-groups:

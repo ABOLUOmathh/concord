@@ -18,6 +18,7 @@ mod timing;
 pub mod tls_wire;
 #[cfg(feature = "io")]
 pub mod waiters;
+mod window;
 pub mod xhttp;
 #[cfg(any(test, feature = "zstd"))]
 pub mod zstd;
@@ -88,6 +89,7 @@ pub use options::{CoreOptions, DEFAULT_TEST_URL, FindProcessMode, LogLevel, Test
 pub use pressure::memory_pressure;
 pub use pressure::{MemoryPressure, under_memory_pressure};
 pub use timing::{ConnStep, ConnTiming};
+pub use window::{H2WindowLimit, QuicWindowLimit};
 
 #[cfg(feature = "io")]
 pub use conn::{ConnEnd, ConnFailure, ConnMeta, ConnRecord, EndReason, FailureKind};
