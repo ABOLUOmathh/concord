@@ -198,7 +198,7 @@ impl PinKey {
 /// What an apply's one read of a local resource file found, before it is kept.
 pub enum PinRead {
     Bytes(Bytes),
-    /// A `map-local` file larger than [LOCAL_PIECE], `len` bytes long when opened; it is copied
+    /// A `map-local` file larger than `LOCAL_PIECE`, `len` bytes long when opened; it is copied
     /// where it is kept rather than held in memory.
     File {
         file: File,
