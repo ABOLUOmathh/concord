@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use concord_common::addr::unmap_socket;
 use concord_common::{
     BoxStream, CoreError, RawSocket, SockOpts, SocketFactory, io_error, ip4p_target,
 };
@@ -298,15 +299,6 @@ impl EchoRequest {
     }
 }
 
-fn unmapped(addr: SocketAddr) -> SocketAddr {
-    if let SocketAddr::V6(v6) = addr
-        && let Some(ip) = v6.ip().to_ipv4_mapped()
-    {
-        return SocketAddr::new(ip.into(), v6.port());
-    }
-    addr
-}
-
 fn bind_within_family(socket: &Socket, local: SocketAddr) -> io::Result<()> {
     if local.is_ipv6() {
         socket.set_only_v6(true)?;
@@ -375,7 +367,7 @@ impl SocketFactory for Sockets {
     }
 
     fn bind_udp_at(&self, local: SocketAddr, opts: &SockOpts) -> io::Result<UdpSocket> {
-        let local = unmapped(local);
+        let local = unmap_socket(local);
         self.check_pressure()?;
         let socket = Socket::new(domain_of(local.ip()), Type::DGRAM, Some(Protocol::UDP))?;
         self.route(&socket, opts, route_as(local))?;
@@ -394,7 +386,7 @@ impl SocketFactory for Sockets {
         shared: bool,
         opts: &SockOpts,
     ) -> io::Result<TcpListener> {
-        let local = unmapped(local);
+        let local = unmap_socket(local);
         self.check_pressure()?;
         let socket = Socket::new(domain_of(local.ip()), Type::STREAM, Some(Protocol::TCP))?;
         self.route(&socket, opts, route_as(local))?;
@@ -560,17 +552,6 @@ mod tests {
             dialed.unwrap();
             accepted.unwrap();
         }
-    }
-
-    #[test]
-    fn a_scoped_link_local_address_is_bound_as_given() {
-        let scoped = SocketAddr::V6(std::net::SocketAddrV6::new(
-            "fe80::1".parse().unwrap(),
-            11010,
-            7,
-            3,
-        ));
-        assert_eq!(unmapped(scoped), scoped);
     }
 
     #[tokio::test]

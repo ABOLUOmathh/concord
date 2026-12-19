@@ -78,7 +78,7 @@ impl Plan {
                 header.settings.controller = crate::accepted::SavedController::closed();
             }
             header.settings.general = self.patch.clone();
-            header.inbound = crate::accepted::Inbound::of(&self.inbound);
+            header.inbound = self.inbound.clone();
         }
         (standalone && (withheld || !loads)).then(|| previous.filter(|_| !withheld))
     }
@@ -122,7 +122,7 @@ impl Engine {
         self.setup_as(Origin::Host, request).await
     }
 
-    pub async fn setup_as(
+    pub(crate) async fn setup_as(
         self: &Arc<Self>,
         origin: Origin,
         request: SetupRequest,
@@ -135,7 +135,7 @@ impl Engine {
 
     /// Returns the warnings of the profile it installed. `host_credential` takes effect with
     /// the request's own profile, before its listeners start.
-    pub async fn setup_with(
+    pub(crate) async fn setup_with(
         self: &Arc<Self>,
         ticket: LifeTicket,
         origin: Origin,
@@ -156,7 +156,7 @@ impl Engine {
         .map(|installed| installed.warnings)
     }
 
-    /// As [`Engine::setup_with`], for a request that also says what tailnet peers may reach.
+    /// As `setup_with`, for a request that also says what tailnet peers may reach.
     pub async fn setup_admitting(
         self: &Arc<Self>,
         ticket: LifeTicket,
@@ -434,8 +434,11 @@ impl Engine {
             input,
             recipe,
             selected: header.selection.clone(),
-            options: settings.options.options(options.mitm_trusted_ca.clone()),
-            inbound: header.inbound.ports(),
+            options: CoreOptions {
+                mitm_trusted_ca: options.mitm_trusted_ca.clone(),
+                ..settings.options.clone()
+            },
+            inbound: header.inbound.clone(),
             patch: settings.general.clone(),
             accept: Accept::Replay(
                 Target {

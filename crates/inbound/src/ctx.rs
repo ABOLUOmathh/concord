@@ -4,15 +4,12 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
-use concord_common::addr::unmap;
 use concord_common::serve::InboundCx;
 pub(crate) use concord_common::serve::{HANDSHAKE_TIMEOUT, Peer};
 use concord_common::sync;
 use concord_common::{
     Address, Answer, BoxStream, FlowHandler, FlowMeta, InboundInfo, InboundKind, Network, Special,
 };
-#[cfg(test)]
-use concord_common::{UdpFlow, UdpPayload, UdpReply};
 use tokio_util::sync::CancellationToken;
 
 use crate::listener::Service;
@@ -33,29 +30,6 @@ pub(crate) struct Snapshot {
     pub(crate) handler: Arc<dyn FlowHandler>,
     pub(crate) policy: Arc<Policy>,
     pub(crate) tls: Option<Arc<dyn TlsDialer>>,
-}
-
-/// A handler that drops every flow, for a fixture that serves none.
-#[cfg(test)]
-struct Unset;
-
-#[cfg(test)]
-impl FlowHandler for Unset {
-    fn handle_tcp(&self, _meta: FlowMeta, _stream: BoxStream) {}
-
-    fn handle_udp(&self, _flow: UdpFlow<'_>, _payload: UdpPayload<'_>, _reply: &Arc<dyn UdpReply>) {
-    }
-}
-
-#[cfg(test)]
-impl Snapshot {
-    pub(crate) fn unset() -> Arc<Snapshot> {
-        Arc::new(Snapshot {
-            handler: Arc::new(Unset),
-            policy: Arc::new(Policy::from_spec(&crate::ListenSpec::default())),
-            tls: None,
-        })
-    }
 }
 
 /// One listener's view: its inbound name (`in-name`), its `rule` and `proxy`, and the
@@ -209,10 +183,6 @@ impl Client {
     }
 }
 
-pub(crate) fn unmap_addr(addr: SocketAddr) -> SocketAddr {
-    SocketAddr::new(unmap(addr.ip()), addr.port())
-}
-
 impl ListenCtx {
     pub(crate) fn tcp_meta(
         &self,
@@ -294,6 +264,41 @@ impl Client {
         Client {
             user: user_of(user),
             host: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod fixtures {
+    use std::sync::Arc;
+
+    use concord_common::{BoxStream, FlowHandler, FlowMeta, UdpFlow, UdpPayload, UdpReply};
+
+    use super::Snapshot;
+    use crate::spec::Policy;
+
+    /// A handler that drops every flow, for a fixture that serves none.
+    struct Unset;
+
+    impl FlowHandler for Unset {
+        fn handle_tcp(&self, _meta: FlowMeta, _stream: BoxStream) {}
+
+        fn handle_udp(
+            &self,
+            _flow: UdpFlow<'_>,
+            _payload: UdpPayload<'_>,
+            _reply: &Arc<dyn UdpReply>,
+        ) {
+        }
+    }
+
+    impl Snapshot {
+        pub(crate) fn unset() -> Arc<Snapshot> {
+            Arc::new(Snapshot {
+                handler: Arc::new(Unset),
+                policy: Arc::new(Policy::from_spec(&crate::ListenSpec::default())),
+                tls: None,
+            })
         }
     }
 }

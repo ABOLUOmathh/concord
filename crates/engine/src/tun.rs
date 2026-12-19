@@ -24,7 +24,7 @@ use tokio::sync::watch;
 
 pub(crate) mod redirect;
 
-use crate::engine::{Engine, TunPatch, UpdateRequest};
+use crate::engine::{Engine, GeneralPatch, TunPatch};
 use crate::error::Failure;
 
 const DEFAULT_MTU: u32 = 9000;
@@ -353,15 +353,15 @@ impl Engine {
         let on_committed: crate::OnCommitted = Box::new(move |_| {
             let _ = fault_tx.send(engine.tun_fault());
         });
-        let request = UpdateRequest {
+        let request = GeneralPatch {
             tun: Some(TunPatch {
                 enable: true,
                 device,
                 auto_route: None,
             }),
-            ..UpdateRequest::default()
+            ..GeneralPatch::default()
         };
-        self.update_with(ticket, Origin::Host, request, Some(on_committed))
+        self.update_with(ticket, Origin::Host, request.into(), Some(on_committed))
             .await?;
         match fault_rx.await {
             Ok(Some(fault)) => Err(TunStartError::Unavailable(fault.message)),
@@ -371,14 +371,17 @@ impl Engine {
 
     /// Turns off the TUN device the core opened by name.
     pub async fn disable_tun(self: &Arc<Self>) -> Result<(), Failure> {
-        self.update(UpdateRequest {
-            tun: Some(TunPatch {
-                enable: false,
-                device: None,
-                auto_route: None,
-            }),
-            ..UpdateRequest::default()
-        })
+        self.update(
+            GeneralPatch {
+                tun: Some(TunPatch {
+                    enable: false,
+                    device: None,
+                    auto_route: None,
+                }),
+                ..GeneralPatch::default()
+            }
+            .into(),
+        )
         .await
     }
 }

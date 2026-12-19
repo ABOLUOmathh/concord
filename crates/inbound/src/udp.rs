@@ -5,6 +5,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use concord_common::Tasks;
+use concord_common::addr::unmap_socket;
 use concord_common::packet::SendFuture;
 use concord_common::serve::{DatagramSeal, DatagramService, HeldUdp};
 use concord_common::waiters::{Ticket, Waiters, send_future};
@@ -13,7 +14,7 @@ use tokio::task::coop::consume_budget;
 use tokio_util::sync::CancellationToken;
 
 use crate::accept::next_backoff;
-use crate::ctx::{ListenCtx, Slot, unmap_addr};
+use crate::ctx::{ListenCtx, Slot};
 use crate::listener::Service;
 
 pub(crate) const DRAIN_BATCH: usize = 64;
@@ -270,7 +271,7 @@ fn deliver(
 ) {
     let flow = UdpFlow {
         inbound,
-        src: unmap_addr(from),
+        src: unmap_socket(from),
         conn,
         dst,
         dscp: 0,

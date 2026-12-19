@@ -35,7 +35,11 @@
   parse, a script's message) may stay a `String`.
 - Non-test files under `crates/`, `bins/` and `tools/` stay within 800 lines and functions within 120. xtask's
   `ratchets` test holds the sizes past those and `Result<_, String>` counts to `xtask/ratchets.txt`. Nothing new joins
-  the list. A listed file or function grows only when a change needs it, and its
+  the list.
+- A non-test file carries no code that only a test build compiles: no field, method, statement or `cfg!` under
+  `cfg(test)` or a test feature (`test-support`, `testing`, `fuzzing`). A test reads what the code already shows, and a
+  helper that needs private state lives in a test module beside it. `ratchets` holds each crate's count of such code to
+  `xtask/ratchets.txt`, and it only goes down. A listed file or function grows only when a change needs it, and its
   `raised from <old>: <reason>` says why and when it comes back down; a reason that names its condition
   (`back down when X`) is a promise, and the change that lands X brings the number back down in the same commit.
 - `panic = "unwind"`: a malformed packet may end one connection's task, never the process. Infrastructure tasks whose

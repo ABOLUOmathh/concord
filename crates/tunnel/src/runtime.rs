@@ -479,30 +479,6 @@ impl Tunnel {
         Some(RouteExplanation::from_decision(&flow, decision))
     }
 
-    /// `route.explain`: the decision for a flow whose metadata the caller spells out.
-    pub async fn explain_flow(&self, request: ExplainFlow) -> Result<RouteExplanation, String> {
-        let runtime = self
-            .inner
-            .runtime
-            .load_full()
-            .ok_or_else(|| "no config applied".to_string())?;
-        let mut flow = FlowState::new(request.meta);
-        if flow.host.is_some() {
-            flow.dst_ip = request.dst_ip.map(concord_common::addr::unmap);
-        }
-        flow.sniff_host = request.sniff_host;
-        flow.dscp = request.dscp;
-        if let Some(process) = request.process {
-            flow.process = Some(Arc::new(process));
-        }
-        crate::flow::pre_handle(&mut flow, &runtime.dns)?;
-        let live = runtime.live();
-        let decision = route(&mut flow, &runtime, &live, Touch::No)
-            .await
-            .map_err(|err| err.to_string())?;
-        Ok(RouteExplanation::from_decision(&flow, decision))
-    }
-
     /// `resolveExit`: where a connection to `host` would leave now.
     pub async fn exit_of(&self, host: &Address, proxy: Option<&str>) -> Option<String> {
         let runtime = self.inner.runtime.load_full()?;
@@ -512,15 +488,6 @@ impl Tunnel {
         let decision = route(&mut flow, &runtime, &live, Touch::No).await.ok()?;
         Some(decision.exit_name())
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct ExplainFlow {
-    pub meta: FlowMeta,
-    pub dst_ip: Option<std::net::IpAddr>,
-    pub sniff_host: Option<concord_common::Host>,
-    pub dscp: u8,
-    pub process: Option<concord_common::ProcessInfo>,
 }
 
 #[derive(Clone, Debug)]

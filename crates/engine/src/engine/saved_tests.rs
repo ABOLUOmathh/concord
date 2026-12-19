@@ -148,10 +148,11 @@ async fn a_patch_behind_a_replay_is_saved_over_what_the_replay_installs() {
     let patching = tokio::spawn({
         let engine = engine.clone();
         async move {
-            let request = UpdateRequest {
+            let request = GeneralPatch {
                 mode: Some(concord_common::TunnelMode::Global),
-                ..UpdateRequest::default()
-            };
+                ..GeneralPatch::default()
+            }
+            .into();
             engine.update(request).await
         }
     });
@@ -435,10 +436,11 @@ async fn patch_mmdb(engine: &Arc<Engine>, served: &str) {
         ("MMDB", served),
         ("Mmdb", ""),
     ] {
-        let request = UpdateRequest {
+        let request = GeneralPatch {
             geox_url: BTreeMap::from([(kind.to_owned(), link.to_owned())]),
-            ..UpdateRequest::default()
-        };
+            ..GeneralPatch::default()
+        }
+        .into();
         engine.update(request).await.unwrap();
     }
 }

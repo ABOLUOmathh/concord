@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use concord_common::mesh::InboundPorts;
 use concord_common::{CoreOptions, Origin};
 use concord_engine::{
-    ControllerCors, ControllerPatch, Failure, IpCidr, Legacy, LifeTicket, OnCommitted, Outcome,
-    PeerAdmission, ProfileSource, SetupRequest, TunPatch as EngineTunPatch, UpdateRequest,
-    inbound_table, is_geox_key, ops,
+    ControllerCors, ControllerPatch, Failure, GeneralPatch, IpCidr, Legacy, LifeTicket,
+    OnCommitted, Outcome, PeerAdmission, ProfileSource, SetupRequest, TunPatch as EngineTunPatch,
+    UpdateRequest, inbound_table, is_geox_key, ops,
 };
 use concord_proto::ApiError;
 use concord_proto::types::*;
@@ -306,27 +306,29 @@ impl Control {
         patchable(&params)?;
         self.require_configured()?;
         let request = UpdateRequest {
-            tun: params.tun.map(|tun| EngineTunPatch {
-                enable: tun.enable,
-                device: tun.device,
-                auto_route: tun.auto_route,
-            }),
-            allow_lan: params.allow_lan,
-            bind_address: params.bind_address,
-            lan_allowed_ips: prefixes(params.lan_allowed_ips)?,
-            lan_disallowed_ips: prefixes(params.lan_disallowed_ips)?,
-            mixed_port: params.mixed_port,
-            find_process_mode: params.find_process_mode.map(convert::engine_lookup),
-            mode: params.mode.map(convert::engine_mode),
-            log_level: params.log_level.map(convert::engine_level),
-            ipv6: params.ipv6,
-            tcp_concurrent: params.tcp_concurrent,
-            unified_delay: params.unified_delay,
-            authentication: params.authentication,
+            general: GeneralPatch {
+                tun: params.tun.map(|tun| EngineTunPatch {
+                    enable: tun.enable,
+                    device: tun.device,
+                    auto_route: tun.auto_route,
+                }),
+                allow_lan: params.allow_lan,
+                bind_address: params.bind_address,
+                lan_allowed_ips: prefixes(params.lan_allowed_ips)?,
+                lan_disallowed_ips: prefixes(params.lan_disallowed_ips)?,
+                mixed_port: params.mixed_port,
+                find_process_mode: params.find_process_mode.map(convert::engine_lookup),
+                mode: params.mode.map(convert::engine_mode),
+                log_level: params.log_level.map(convert::engine_level),
+                ipv6: params.ipv6,
+                tcp_concurrent: params.tcp_concurrent,
+                unified_delay: params.unified_delay,
+                authentication: params.authentication,
+                geo_auto_update: params.geo_auto_update,
+                geo_update_interval: params.geo_update_interval,
+                geox_url: params.geox_url,
+            },
             host_credential: params.host_credential,
-            geo_auto_update: params.geo_auto_update,
-            geo_update_interval: params.geo_update_interval,
-            geox_url: params.geox_url,
             options: params.options.map(core_options),
             controller: ControllerPatch {
                 address: params.external_controller,

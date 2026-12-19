@@ -6,7 +6,7 @@ use concord_common::{PacketBuf, Tasks};
 use concord_tunnel::{ConnTable, Tunnel};
 
 use super::arbiter::PressureArbiter;
-use super::{TickOutcome, TriggerAction, WatchdogConfig};
+use super::{TickOutcome, TriggerAction};
 use crate::engine::Engine;
 
 pub(crate) fn release_shared_pools() {
@@ -65,9 +65,5 @@ impl Engine {
                 .spawn_blocking(concord_platform::release_free_memory);
             self.watchdog.notify_external_pressure();
         });
-    }
-
-    pub fn watchdog_config(&self) -> Option<WatchdogConfig> {
-        self.watchdog.active_config()
     }
 }

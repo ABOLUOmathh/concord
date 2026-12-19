@@ -368,10 +368,11 @@ async fn an_update_whose_caller_goes_away_still_moves_the_listener() {
             let _ = level_tx.send(general.log_level);
         }
     });
-    let request = UpdateRequest {
+    let request = GeneralPatch {
         mixed_port: Some(port),
-        ..UpdateRequest::default()
-    };
+        ..GeneralPatch::default()
+    }
+    .into();
     let ticket = engine.life_ticket().unwrap();
     // One poll takes the free config guard and hands the commit over; dropping the future
     // then is the caller going away.

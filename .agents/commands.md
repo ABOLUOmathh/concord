@@ -120,8 +120,8 @@ the clippy of every platform whose code the change touches.
   `vendor/PATCHES.md` lists, by the hashes in `vendor/UPSTREAM.sha256`; `reference_choices` holds each choice in
   `reference-choices.md` and the files it links to its Entry Shape; `unsafe_policy` holds `allow(unsafe_code)` to the crates and files
   `rules.md` names and every member to `[lints] workspace = true`; `doc_paths` holds every repository path the docs
-  name in backticks to a file or line that exists; `ratchets` holds file and function sizes and `Result<_, String>`
-  counts to `xtask/ratchets.txt`; `fuzz_lock` holds `fuzz/Cargo.lock`, which only a `--locked` command checks, to the
+  name in backticks to a file or line that exists; `ratchets` holds file and function sizes and each crate's counts
+  of `Result<_, String>` and of code compiled only for tests to `xtask/ratchets.txt`; `fuzz_lock` holds `fuzz/Cargo.lock`, which only a `--locked` command checks, to the
   manifests of the crates the fuzz targets link.
   `tunables` holds every numeric or `Duration` `const` and `static` to a row with its basis in
   `.agents/reference-choices/tunables/`, a wire or format line in `.agents/reference-choices/wire.md`, or `xtask/tunables.txt` (`rules.md`, Tunables); after adding or changing

@@ -540,17 +540,6 @@ impl Stack {
             port,
         }
     }
-
-    #[cfg(test)]
-    fn bind_udp_at(self: &Arc<Self>, port: u16) -> io::Result<UdpPort> {
-        let mut inner = lock(&self.inner);
-        if inner.udp.contains_key(&port) {
-            return Err(io::Error::from(io::ErrorKind::AddrInUse));
-        }
-        inner.udp.insert(port, UdpSlot::default());
-        drop(inner);
-        Ok(self.udp_port(port))
-    }
 }
 
 /// Nothing drains the transmit queue once the stack stops, so the resets `TcpStack::shutdown`

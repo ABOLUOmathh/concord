@@ -1,88 +1,107 @@
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use concord_common::sync::lock;
-use concord_common::{Change, CoreOptions, FindProcessMode, LogLevel, Origin, TunnelMode};
+use concord_common::{Change, CoreOptions, Origin};
 use concord_config::general::General;
-use concord_config::net::IpCidr;
 
 use super::{Engine, Outcome};
 use crate::LifeTicket;
+use crate::accepted::{GeneralPatch, TunPatch};
 use crate::apply::Applied;
 use crate::error::Failure;
 
-pub struct TunPatch {
-    pub enable: bool,
-    pub device: Option<String>,
-    pub auto_route: Option<bool>,
-}
-
 #[derive(Default)]
 pub struct UpdateRequest {
-    pub tun: Option<TunPatch>,
-    pub allow_lan: Option<bool>,
-    pub bind_address: Option<String>,
-    pub lan_allowed_ips: Option<Vec<IpCidr>>,
-    pub lan_disallowed_ips: Option<Vec<IpCidr>>,
-    pub mixed_port: Option<u16>,
-    pub find_process_mode: Option<FindProcessMode>,
-    pub mode: Option<TunnelMode>,
-    pub log_level: Option<LogLevel>,
-    pub ipv6: Option<bool>,
-    pub tcp_concurrent: Option<bool>,
-    pub unified_delay: Option<bool>,
-    pub authentication: Option<Vec<String>>,
+    pub general: GeneralPatch,
     /// `user:pass`; empty clears it.
     pub host_credential: Option<String>,
-    pub geo_auto_update: Option<bool>,
-    pub geo_update_interval: Option<i64>,
-    pub geox_url: BTreeMap<String, String>,
     pub options: Option<CoreOptions>,
     /// Where a host's controller listens; only saved here, the controller is the host's.
     pub controller: crate::accepted::ControllerPatch,
 }
 
-/// Sets what `request` changes of a config's general settings and TUN, as a patch and a replay
-/// of patches both do.
+impl From<GeneralPatch> for UpdateRequest {
+    fn from(general: GeneralPatch) -> Self {
+        UpdateRequest {
+            general,
+            ..UpdateRequest::default()
+        }
+    }
+}
+
+/// Sets what `patch` changes of a config's general settings and TUN, as a patch and a replay
+/// of patches both do. The `geox-url` links are the resources' to set.
 pub(crate) fn assign(
     general: &mut General,
     tun: &mut concord_config::tun::TunConfig,
-    request: &UpdateRequest,
+    patch: &GeneralPatch,
 ) {
-    if let Some(port) = request.mixed_port {
-        general.mixed_port = port;
-    }
-    crate::lan::apply(general, request);
-    if let Some(mode) = request.find_process_mode {
-        general.find_process_mode = mode;
-    }
-    if let Some(enabled) = request.tcp_concurrent {
-        general.tcp_concurrent = enabled;
-    }
-    if let Some(enabled) = request.unified_delay {
-        general.unified_delay = enabled;
-    }
-    if let Some(mode) = request.mode {
-        general.mode = mode;
-    }
-    if let Some(level) = request.log_level {
-        general.log_level = level;
-    }
-    if let Some(enabled) = request.ipv6 {
-        general.ipv6 = enabled;
-    }
-    if let Some(patch) = &request.tun {
-        tun.enable = patch.enable;
-        if let Some(auto_route) = patch.auto_route {
-            tun.auto_route = auto_route;
+    let GeneralPatch {
+        tun: tun_patch,
+        allow_lan,
+        bind_address,
+        lan_allowed_ips,
+        lan_disallowed_ips,
+        mixed_port,
+        find_process_mode,
+        mode,
+        log_level,
+        ipv6,
+        tcp_concurrent,
+        unified_delay,
+        authentication,
+        geo_auto_update,
+        geo_update_interval,
+        geox_url: _,
+    } = patch;
+    if let Some(TunPatch {
+        enable,
+        device,
+        auto_route,
+    }) = tun_patch
+    {
+        tun.enable = *enable;
+        if let Some(auto_route) = auto_route {
+            tun.auto_route = *auto_route;
         }
-        if let Some(device) = &patch.device {
+        if let Some(device) = device {
             tun.device.clone_from(device);
         }
     }
-    if let Some(lines) = &request.authentication {
+    let set = |value: &Option<bool>, into: &mut bool| {
+        if let Some(value) = value {
+            *into = *value;
+        }
+    };
+    set(allow_lan, &mut general.allow_lan);
+    set(ipv6, &mut general.ipv6);
+    set(tcp_concurrent, &mut general.tcp_concurrent);
+    set(unified_delay, &mut general.unified_delay);
+    set(geo_auto_update, &mut general.geo_auto_update);
+    if let Some(bind) = bind_address {
+        general.bind_address.clone_from(bind);
+    }
+    if let Some(allowed) = lan_allowed_ips {
+        general.lan_allowed_ips.clone_from(allowed);
+    }
+    if let Some(disallowed) = lan_disallowed_ips {
+        general.lan_disallowed_ips.clone_from(disallowed);
+    }
+    if let Some(port) = mixed_port {
+        general.mixed_port = *port;
+    }
+    if let Some(mode) = find_process_mode {
+        general.find_process_mode = *mode;
+    }
+    if let Some(mode) = mode {
+        general.mode = *mode;
+    }
+    if let Some(level) = log_level {
+        general.log_level = *level;
+    }
+    if let Some(lines) = authentication {
         general.authentication = lines
             .iter()
             .filter_map(|line| line.split_once(':'))
@@ -92,13 +111,7 @@ pub(crate) fn assign(
             })
             .collect();
     }
-    if let Some(enabled) = request.geo_auto_update {
-        general.geo_auto_update = enabled;
-    }
-    if let Some(hours) = request
-        .geo_update_interval
-        .and_then(|hours| u32::try_from(hours).ok())
-    {
+    if let Some(hours) = geo_update_interval.and_then(|hours| u32::try_from(hours).ok()) {
         general.geo_update_interval = hours;
     }
 }
@@ -189,36 +202,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Stops the next setup after its peer ports are checked, still holding the config guard.
-    /// The receiver resolves once it is there, and the sender lets it go on.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn pause_next_setup(
-        &self,
-    ) -> (
-        tokio::sync::oneshot::Receiver<()>,
-        tokio::sync::oneshot::Sender<()>,
-    ) {
-        let (entered_tx, entered) = tokio::sync::oneshot::channel();
-        let (resume, resume_rx) = tokio::sync::oneshot::channel();
-        *lock(&self.pause_after_setup_read_before_prepare) = Some((entered_tx, resume_rx));
-        (entered, resume)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn peer_ports_in_force(&self) -> Option<concord_common::mesh::InboundPorts> {
-        let state = self.state.lock().await;
-        state.as_ref().map(|applied| applied.peer_ports.clone())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) async fn pause_after_setup_read(&self) {
-        let hook = lock(&self.pause_after_setup_read_before_prepare).take();
-        if let Some((entered_tx, resume_rx)) = hook {
-            let _ = entered_tx.send(());
-            let _ = resume_rx.await;
-        }
-    }
-
     pub fn set_cli_watchdog_options(&self, options: &concord_common::CoreOptions) {
         self.cli_watchdog
             .store(Arc::new(concord_common::CoreOptions {
@@ -282,7 +265,7 @@ impl Engine {
         self.update_as(Origin::Host, request).await.map(|_| ())
     }
 
-    pub async fn update_as(
+    pub(crate) async fn update_as(
         self: &Arc<Self>,
         origin: Origin,
         request: UpdateRequest,
@@ -304,10 +287,8 @@ impl Engine {
         if state.is_none() {
             return Err(Failure::core("config is not applied"));
         }
-        let request = UpdateRequest {
-            geox_url: crate::resources::GeoUrls::changes(&request.geox_url),
-            ..request
-        };
+        let mut request = request;
+        request.general.geox_url = crate::resources::GeoUrls::changes(&request.general.geox_url);
         let engine = Arc::clone(self);
         self.hand_over(async move {
             engine
@@ -324,10 +305,7 @@ impl Engine {
     async fn save_update(
         &self,
         applied: &Applied,
-        (general, patch): (
-            &concord_config::general::General,
-            &crate::accepted::GeneralPatch,
-        ),
+        (general, patch): (&concord_config::general::General, &GeneralPatch),
         request: &UpdateRequest,
     ) -> Result<Option<crate::accepted::SavedController>, Failure> {
         let withheld = super::setup::withheld(applied.recipe.as_deref());
@@ -340,8 +318,10 @@ impl Engine {
             let settings = &mut header.settings;
             settings.general = patch.clone();
             if let Some(options) = &request.options {
-                let merged = merge_onto(settings.options.options(None), options);
-                settings.options = crate::accepted::SavedOptions::of(&merged);
+                settings.options = CoreOptions {
+                    mitm_trusted_ca: None,
+                    ..merge_onto(settings.options.clone(), options)
+                };
             }
             request.controller.fold(&mut settings.controller);
             header
@@ -373,9 +353,9 @@ impl Engine {
     ) -> Result<u64, Failure> {
         let applied = state.as_mut().expect("checked before the hand-over");
         let (mut general, mut tun) = (applied.general.clone(), applied.tun.clone());
-        assign(&mut general, &mut tun, &request);
+        assign(&mut general, &mut tun, &request.general);
         let mut patch = applied.patch.clone();
-        patch.fold(&request);
+        patch.merge(&request.general);
         let saved = self.save_update(applied, (&general, &patch), &request);
         let saved_controller = match saved.await {
             Ok(saved) => saved,
@@ -392,18 +372,18 @@ impl Engine {
         }
         let before = self.settings(applied);
         let (mode, ipv6) = (applied.general.mode, applied.general.ipv6);
-        let tun_on = request.tun.as_ref().is_some_and(|tun| tun.enable);
+        let tun_on = request.general.tun.as_ref().is_some_and(|tun| tun.enable);
         (applied.general, applied.tun, applied.patch) = (general, tun, patch);
         let general = &applied.general;
         let mut live = self.shared.tunnel.live();
-        if request.find_process_mode.is_some() {
+        if request.general.find_process_mode.is_some() {
             live.find_process_mode = general.find_process_mode;
         }
-        if request.mode.is_some() {
+        if request.general.mode.is_some() {
             live.mode = general.mode;
         }
         self.shared.tunnel.set_live(live);
-        if request.unified_delay.is_some() {
+        if request.general.unified_delay.is_some() {
             self.shared
                 .options
                 .unified_delay
@@ -430,7 +410,7 @@ impl Engine {
         }
         let general = &applied.general;
         let urls = (**self.shared.geo.urls.load()).clone();
-        let urls = urls.with(&request.geox_url);
+        let urls = urls.with(&request.general.geox_url);
         self.shared.geo.urls.store(Arc::new(urls));
         self.shared.geo.sync_auto(
             general.geo_auto_update,

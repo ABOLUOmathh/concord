@@ -43,9 +43,9 @@ pub use concord_platform::{CallerScope, HomeDir};
 pub use engine::ListedProxyProvider;
 pub use engine::is_geox_key;
 pub use engine::{
-    ControllerPatch, Engine, EngineConfig, Installed, Legacy, LifeTicket, MitmService, OnCommitted,
-    Outcome, PeerAdmission, ProfileFile, ProfileSource, Providers, SavedController, SelectFailure,
-    SetupRequest, StartedFrom, TunPatch, UpdateRequest,
+    ControllerPatch, Engine, EngineConfig, GeneralPatch, Installed, Legacy, LifeTicket,
+    MitmService, OnCommitted, Outcome, PeerAdmission, ProfileFile, ProfileSource, Providers,
+    SavedController, SelectFailure, SetupRequest, StartedFrom, TunPatch, UpdateRequest,
 };
 pub use error::{Failure, Rejection};
 pub use faults::{Service, ServiceFault};
@@ -61,5 +61,3 @@ pub use tun::TunStartError;
 pub use tun::{InheritedTun, InheritedTunError};
 pub use usage::{UsageBatch, UsageEntry, UsageMeasure};
 pub use views::*;
-
-pub use concord_tunnel::ExplainFlow;

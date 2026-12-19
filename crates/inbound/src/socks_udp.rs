@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use concord_common::addr::unmap;
+use concord_common::addr::{unmap, unmap_socket};
 use concord_common::packet::SendFuture;
 use concord_common::sync::lock;
 use concord_common::waiters::{Ticket, Waiters, send_future};
@@ -20,7 +20,7 @@ use tokio::time::Instant;
 
 use crate::accept::next_backoff;
 use crate::bind::{bind_udp_ephemeral, ephemeral_addr};
-use crate::ctx::{LanCheck, ListenCtx, Peer, Slot, unmap_addr};
+use crate::ctx::{LanCheck, ListenCtx, Peer, Slot};
 use crate::listener::Service;
 use crate::socks5::{
     MAX_UDP_HEADER, REP_ADDRESS_TYPE_NOT_SUPPORTED, REP_COMMAND_NOT_SUPPORTED, REP_GENERAL_FAILURE,
@@ -338,7 +338,7 @@ struct SocksAssoc {
 
 impl SocksAssoc {
     fn admit(&mut self, mut packet: PacketBuf, from: SocketAddr, out: &Arc<RelayOut>) {
-        let src = unmap_addr(from);
+        let src = unmap_socket(from);
         let Some(live) = self.port.admitting() else {
             return;
         };

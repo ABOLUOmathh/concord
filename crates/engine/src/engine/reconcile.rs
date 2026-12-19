@@ -209,17 +209,6 @@ impl Engine {
         self.lifecycle_changed();
     }
 
-    /// Refused, with a warning, when the engine is not in a lifetime that admits it.
-    pub async fn stop_listeners(self: &Arc<Self>) {
-        let stopped = match self.life_ticket() {
-            Ok(ticket) => self.stop_listeners_with(ticket).await,
-            Err(err) => Err(err),
-        };
-        if let Err(err) = stopped {
-            tracing::warn!("stop listeners: {err}");
-        }
-    }
-
     pub async fn stop_listeners_with(self: &Arc<Self>, ticket: LifeTicket) -> Result<(), Failure> {
         let state = self.admitted(ticket).await?;
         let engine = Arc::clone(self);

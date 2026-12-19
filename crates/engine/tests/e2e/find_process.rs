@@ -74,10 +74,11 @@ impl Platform for Owners {
 }
 
 async fn switch_to(rig: &Rig, mode: &str) {
-    let request = UpdateRequest {
+    let request = GeneralPatch {
         find_process_mode: concord_common::FindProcessMode::parse(mode),
-        ..UpdateRequest::default()
-    };
+        ..GeneralPatch::default()
+    }
+    .into();
     rig.engine.update(request).await.unwrap();
 }
 

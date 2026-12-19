@@ -64,8 +64,6 @@ pub mod stream;
 pub mod stream_buffer;
 #[cfg(feature = "io")]
 pub mod task;
-#[cfg(feature = "io")]
-pub mod timeout;
 
 /// The core's own name: the process of the connections it opens itself and the implementation it
 /// reports to hosts.

@@ -5,6 +5,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use concord_common::CoreError;
+use concord_common::addr::unmap_socket;
 use concord_common::quota::{OwnedQuotaGuard, Quota};
 use concord_common::sync::lock;
 use concord_common::{Address, InboundKind, PacketBuf, Tasks, UdpFlow, UdpPayload, UdpReply};
@@ -14,7 +15,7 @@ use tokio::task::coop::consume_budget;
 use tokio_util::sync::CancellationToken;
 
 use crate::accept::next_backoff;
-use crate::ctx::{Slot, unmap_addr};
+use crate::ctx::Slot;
 use crate::transparent::Transparent;
 
 const DRAIN_BATCH: usize = 64;
@@ -192,7 +193,7 @@ impl UdpReply for Reply {
         from: &Address,
     ) -> Poll<io::Result<()>> {
         let from_addr = match from {
-            Address::Socket(addr) => unmap_addr(*addr),
+            Address::Socket(addr) => unmap_socket(*addr),
             Address::Domain(..) => self.dst,
         };
         let mut state = lock(&self.state);
@@ -298,7 +299,7 @@ pub(crate) async fn run(
             match table.transparent.recv_udp(&socket, packet.spare_mut()) {
                 Ok(datagram) => {
                     packet.advance(datagram.len);
-                    let key = (unmap_addr(datagram.dst), unmap_addr(datagram.src));
+                    let key = (unmap_socket(datagram.dst), unmap_socket(datagram.src));
                     table.deliver(local, key, packet, datagram.dscp);
                     delay = Duration::ZERO;
                 }

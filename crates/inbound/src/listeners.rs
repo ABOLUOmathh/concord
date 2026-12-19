@@ -3,6 +3,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use concord_common::addr::unmap_socket;
 use concord_common::quota::{OwnedQuotaGuard, Quota};
 use concord_common::serve::{HeldUdp, InboundCx, ReloadOutcome, RunningUdpEndpoint, UdpServe};
 use concord_common::{Address, FlowHandler, InboundKind, Special, Tasks};
@@ -18,7 +19,6 @@ use crate::accept::accept_loop;
 use crate::bind::{BindHost, BindKey, bind_tcp, bind_udp, bind_udp_alone, resolve_host};
 use crate::ctx::{
     Auth, Client, Credentials, HANDSHAKE_TIMEOUT, ListenCtx, Live, Peer, Slot, Snapshot, TlsDialer,
-    unmap_addr,
 };
 use crate::listener::{ListenerId, NamedListener, ProxyAuth, Service, Sockets, Speaks, Tcp, Udp};
 use crate::socks_udp::AssocGate;
@@ -682,8 +682,8 @@ async fn serve_conn(
         return;
     };
     let peer = Peer {
-        src: unmap_addr(from),
-        local: unmap_addr(local),
+        src: unmap_socket(from),
+        local: unmap_socket(local),
     };
     let Some(live) = port.admitting() else {
         return;

@@ -81,15 +81,10 @@ pub(crate) struct Before {
     proxied: u64,
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static BEFORE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 impl Before {
     pub fn now(inner: &Inner, outbounds: &Outbounds) -> Self {
         #[cfg(test)]
-        BEFORE_READS.with(|reads| reads.set(reads.get() + 1));
+        tests::BEFORE_READS.with(|reads| reads.set(reads.get() + 1));
         Before {
             epoch: outbounds.network_epoch(),
             proxied: inner.table.total(true).1,
@@ -321,7 +316,7 @@ pub(crate) async fn dial(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod attached;
 
     use super::*;
@@ -334,6 +329,10 @@ mod tests {
     use concord_net::LoopbackGuard;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::sync::{mpsc, oneshot};
+
+    thread_local! {
+        pub(crate) static BEFORE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     type PendingDial = oneshot::Sender<io::Result<DuplexStream>>;
 

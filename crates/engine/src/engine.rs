@@ -62,6 +62,8 @@ mod saved_tests;
 mod selected_file;
 mod setup;
 mod source;
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
 #[cfg(test)]
 pub(crate) mod tests;
 mod tun;
@@ -72,7 +74,7 @@ use tun::TunSlot;
 mod update;
 mod views;
 
-pub use crate::accepted::{ControllerPatch, SavedController};
+pub use crate::accepted::{ControllerPatch, GeneralPatch, SavedController, TunPatch};
 pub use peer_ports::PeerAdmission;
 pub use providers::ListedProxyProvider;
 pub use update::is_geox_key;
@@ -85,8 +87,8 @@ pub use mitm::{
 };
 pub use providers::Providers;
 pub use proxies::SelectFailure;
+pub use update::UpdateRequest;
 pub(crate) use update::same_home;
-pub use update::{TunPatch, UpdateRequest};
 
 pub struct EngineConfig {
     pub sink: Arc<dyn EventSink>,

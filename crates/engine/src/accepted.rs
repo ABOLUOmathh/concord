@@ -3,20 +3,20 @@
 //! immutable body under [`BODY_DIR`] with the profile and every file the apply read. The body is
 //! durable before a header names it; a body no durable header names is swept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read as _, Seek as _, Write as _};
 use std::sync::Arc;
 
 use bytes::Bytes;
-use concord_common::CoreOptions;
 use concord_common::mesh::InboundPorts;
+use concord_common::{CoreOptions, FindProcessMode, LogLevel, TestUrl, TunnelMode};
 use concord_config::mitm::modules::{ModuleTexts, Unreadable as ModuleUnreadable};
+use concord_config::net::IpCidr;
 use concord_mitm::{LineError, PinKey, PinRead, Pins};
 use concord_platform::{HomeDir, HomeEntry, ReplaceError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::engine::{TunPatch, UpdateRequest};
 use crate::error::Failure;
 
 mod controller;
@@ -24,6 +24,7 @@ mod target;
 #[cfg(test)]
 #[path = "accepted_tests.rs"]
 mod tests;
+mod text;
 
 pub use controller::{ControllerPatch, SavedController};
 pub(crate) use target::{Kept, Target};
@@ -43,8 +44,8 @@ pub(crate) struct Header {
     pub(crate) settings: Settings,
     #[serde(default)]
     pub(crate) selection: BTreeMap<String, String>,
-    #[serde(default)]
-    pub(crate) inbound: Inbound,
+    #[serde(default, with = "Inbound")]
+    pub(crate) inbound: InboundPorts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recipe: Option<concord_config::compose::Recipe>,
 }
@@ -101,58 +102,62 @@ pub(crate) struct Settings {
     /// earlier one's value.
     #[serde(default)]
     pub(crate) general: GeneralPatch,
-    #[serde(default)]
-    pub(crate) options: SavedOptions,
+    /// The options in force once the apply or patch committed, the CA the device trusts left
+    /// out: a replay takes that from the platform.
+    #[serde(default, with = "SavedOptions")]
+    pub(crate) options: CoreOptions,
     #[serde(default)]
     pub(crate) controller: SavedController,
 }
 
+/// What a `config.patch` sets of a config's general settings and TUN; `None` keeps the value
+/// in force.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct GeneralPatch {
+pub struct GeneralPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    tun: Option<SavedTun>,
+    pub tun: Option<TunPatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    allow_lan: Option<bool>,
+    pub allow_lan: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    bind_address: Option<String>,
+    pub bind_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "text::list")]
+    pub lan_allowed_ips: Option<Vec<IpCidr>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "text::list")]
+    pub lan_disallowed_ips: Option<Vec<IpCidr>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    lan_allowed_ips: Option<Vec<String>>,
+    pub mixed_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "text")]
+    pub find_process_mode: Option<FindProcessMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "text")]
+    pub mode: Option<TunnelMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "text")]
+    pub log_level: Option<LogLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    lan_disallowed_ips: Option<Vec<String>>,
+    pub ipv6: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    mixed_port: Option<u16>,
+    pub tcp_concurrent: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    find_process_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    log_level: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ipv6: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tcp_concurrent: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    unified_delay: Option<bool>,
+    pub unified_delay: Option<bool>,
     /// `user:password` lines, as the profile's own `authentication` is kept in the body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    authentication: Option<Vec<String>>,
+    pub authentication: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    geo_auto_update: Option<bool>,
+    pub geo_auto_update: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    geo_update_interval: Option<i64>,
+    pub geo_update_interval: Option<i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    geox_url: BTreeMap<String, String>,
+    pub geox_url: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SavedTun {
-    enable: bool,
+pub struct TunPatch {
+    pub enable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    device: Option<String>,
+    pub device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    auto_route: Option<bool>,
+    pub auto_route: Option<bool>,
 }
 
 impl GeneralPatch {
@@ -166,121 +171,82 @@ impl GeneralPatch {
         self.tun.as_ref().is_some_and(|tun| tun.enable)
     }
 
-    /// Takes every value `request` sets over this one's.
-    pub(crate) fn fold(&mut self, request: &UpdateRequest) {
-        fn take<T: Clone>(into: &mut Option<T>, from: Option<&T>) {
-            if let Some(value) = from {
-                *into = Some(value.clone());
+    /// Takes every value `later` sets over this one's.
+    pub(crate) fn merge(&mut self, later: &GeneralPatch) {
+        fn take<T: Clone>(into: &mut Option<T>, from: &Option<T>) {
+            if from.is_some() {
+                into.clone_from(from);
             }
         }
-        if let Some(tun) = &request.tun {
+        let GeneralPatch {
+            tun,
+            allow_lan,
+            bind_address,
+            lan_allowed_ips,
+            lan_disallowed_ips,
+            mixed_port,
+            find_process_mode,
+            mode,
+            log_level,
+            ipv6,
+            tcp_concurrent,
+            unified_delay,
+            authentication,
+            geo_auto_update,
+            geo_update_interval,
+            geox_url,
+        } = later;
+        if let Some(TunPatch {
+            enable,
+            device,
+            auto_route,
+        }) = tun
+        {
             let before = self.tun.take();
-            self.tun = Some(SavedTun {
-                enable: tun.enable,
-                device: tun
-                    .device
+            let before = before.as_ref();
+            self.tun = Some(TunPatch {
+                enable: *enable,
+                device: device
                     .clone()
-                    .or_else(|| before.as_ref().and_then(|tun| tun.device.clone())),
-                auto_route: tun
-                    .auto_route
-                    .or_else(|| before.as_ref().and_then(|tun| tun.auto_route)),
+                    .or_else(|| before.and_then(|tun| tun.device.clone())),
+                auto_route: auto_route.or_else(|| before.and_then(|tun| tun.auto_route)),
             });
         }
-        take(&mut self.allow_lan, request.allow_lan.as_ref());
-        take(&mut self.bind_address, request.bind_address.as_ref());
-        let texts = |prefixes: &Option<Vec<concord_config::net::IpCidr>>| {
-            prefixes.as_deref().map(crate::lan::texts)
-        };
-        take(
-            &mut self.lan_allowed_ips,
-            texts(&request.lan_allowed_ips).as_ref(),
+        take(&mut self.allow_lan, allow_lan);
+        take(&mut self.bind_address, bind_address);
+        take(&mut self.lan_allowed_ips, lan_allowed_ips);
+        take(&mut self.lan_disallowed_ips, lan_disallowed_ips);
+        take(&mut self.mixed_port, mixed_port);
+        take(&mut self.find_process_mode, find_process_mode);
+        take(&mut self.mode, mode);
+        take(&mut self.log_level, log_level);
+        take(&mut self.ipv6, ipv6);
+        take(&mut self.tcp_concurrent, tcp_concurrent);
+        take(&mut self.unified_delay, unified_delay);
+        take(&mut self.authentication, authentication);
+        take(&mut self.geo_auto_update, geo_auto_update);
+        take(&mut self.geo_update_interval, geo_update_interval);
+        self.geox_url.extend(
+            geox_url
+                .iter()
+                .map(|(kind, link)| (kind.clone(), link.clone())),
         );
-        take(
-            &mut self.lan_disallowed_ips,
-            texts(&request.lan_disallowed_ips).as_ref(),
-        );
-        take(&mut self.mixed_port, request.mixed_port.as_ref());
-        let mode = request
-            .find_process_mode
-            .map(|mode| mode.as_str().to_owned());
-        take(&mut self.find_process_mode, mode.as_ref());
-        let mode = request.mode.map(|mode| mode.as_str().to_owned());
-        take(&mut self.mode, mode.as_ref());
-        let level = request.log_level.map(|level| level.as_str().to_owned());
-        take(&mut self.log_level, level.as_ref());
-        take(&mut self.ipv6, request.ipv6.as_ref());
-        take(&mut self.tcp_concurrent, request.tcp_concurrent.as_ref());
-        take(&mut self.unified_delay, request.unified_delay.as_ref());
-        take(&mut self.authentication, request.authentication.as_ref());
-        take(&mut self.geo_auto_update, request.geo_auto_update.as_ref());
-        take(
-            &mut self.geo_update_interval,
-            request.geo_update_interval.as_ref(),
-        );
-        for (kind, link) in &request.geox_url {
-            self.geox_url.insert(kind.clone(), link.clone());
-        }
-    }
-
-    pub(crate) fn geox_url(&self) -> &BTreeMap<String, String> {
-        &self.geox_url
-    }
-
-    /// The patch that sets every value saved here; a value that no longer reads is left out.
-    pub(crate) fn request(&self) -> UpdateRequest {
-        let prefixes = |texts: &Option<Vec<String>>| {
-            texts
-                .as_ref()
-                .map(|texts| texts.iter().filter_map(|text| text.parse().ok()).collect())
-        };
-        UpdateRequest {
-            tun: self.tun.as_ref().map(|tun| TunPatch {
-                enable: tun.enable,
-                device: tun.device.clone(),
-                auto_route: tun.auto_route,
-            }),
-            allow_lan: self.allow_lan,
-            bind_address: self.bind_address.clone(),
-            lan_allowed_ips: prefixes(&self.lan_allowed_ips),
-            lan_disallowed_ips: prefixes(&self.lan_disallowed_ips),
-            mixed_port: self.mixed_port,
-            find_process_mode: self
-                .find_process_mode
-                .as_deref()
-                .and_then(concord_common::FindProcessMode::parse),
-            mode: self
-                .mode
-                .as_deref()
-                .and_then(concord_common::TunnelMode::parse),
-            log_level: self
-                .log_level
-                .as_deref()
-                .and_then(concord_common::LogLevel::parse),
-            ipv6: self.ipv6,
-            tcp_concurrent: self.tcp_concurrent,
-            unified_delay: self.unified_delay,
-            authentication: self.authentication.clone(),
-            geo_auto_update: self.geo_auto_update,
-            geo_update_interval: self.geo_update_interval,
-            geox_url: self.geox_url.clone(),
-            ..UpdateRequest::default()
-        }
     }
 }
 
-/// The options in force once the apply or patch committed, the CA the device trusts left out:
-/// a replay takes that from the platform.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SavedOptions {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    test_url: Option<String>,
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CoreOptions", rename_all = "camelCase", deny_unknown_fields)]
+struct SavedOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "text")]
+    test_url: Option<TestUrl>,
     #[serde(default)]
     skip_cert_verify: bool,
     #[serde(default)]
     delay_test_timeout: i64,
     #[serde(default)]
     mitm_capture: bool,
+    #[serde(skip)]
+    mitm_trusted_ca: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     memory_watchdog: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -291,61 +257,13 @@ pub(crate) struct SavedOptions {
     memory_report_only: Option<bool>,
 }
 
-impl SavedOptions {
-    pub(crate) fn of(options: &CoreOptions) -> Self {
-        SavedOptions {
-            test_url: options.test_url.as_deref().map(str::to_owned),
-            skip_cert_verify: options.skip_cert_verify,
-            delay_test_timeout: options.delay_test_timeout,
-            mitm_capture: options.mitm_capture,
-            memory_watchdog: options.memory_watchdog,
-            memory_limit: options.memory_limit,
-            memory_safety_margin: options.memory_safety_margin,
-            memory_report_only: options.memory_report_only,
-        }
-    }
-
-    pub(crate) fn options(&self, mitm_trusted_ca: Option<String>) -> CoreOptions {
-        CoreOptions {
-            test_url: self
-                .test_url
-                .as_deref()
-                .and_then(concord_common::TestUrl::new),
-            skip_cert_verify: self.skip_cert_verify,
-            delay_test_timeout: self.delay_test_timeout,
-            mitm_capture: self.mitm_capture,
-            mitm_trusted_ca,
-            memory_watchdog: self.memory_watchdog,
-            memory_limit: self.memory_limit,
-            memory_safety_margin: self.memory_safety_margin,
-            memory_report_only: self.memory_report_only,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Inbound {
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "InboundPorts", deny_unknown_fields)]
+struct Inbound {
     #[serde(default)]
-    tcp: Vec<u16>,
+    tcp: BTreeSet<u16>,
     #[serde(default)]
-    udp: Vec<u16>,
-}
-
-impl Inbound {
-    pub(crate) fn of(ports: &InboundPorts) -> Self {
-        Inbound {
-            tcp: ports.tcp.iter().copied().collect(),
-            udp: ports.udp.iter().copied().collect(),
-        }
-    }
-
-    pub(crate) fn ports(&self) -> InboundPorts {
-        InboundPorts {
-            tcp: self.tcp.iter().copied().collect(),
-            udp: self.udp.iter().copied().collect(),
-        }
-    }
+    udp: BTreeSet<u16>,
 }
 
 impl Header {
@@ -361,11 +279,14 @@ impl Header {
             body: None,
             settings: Settings {
                 general: GeneralPatch::default(),
-                options: SavedOptions::of(options),
+                options: CoreOptions {
+                    mitm_trusted_ca: None,
+                    ..options.clone()
+                },
                 controller,
             },
             selection,
-            inbound: Inbound::default(),
+            inbound: InboundPorts::default(),
             recipe: None,
         }
     }

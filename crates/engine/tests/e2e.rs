@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use concord_common::sync::lock;
 use concord_common::{CoreEvent, CoreOptions, EventSink, ResourcePhase, ResourceUpdate};
-use concord_engine::{Engine, EngineConfig, Failure, ProxyView, SetupRequest, UpdateRequest};
+use concord_engine::{
+    Engine, EngineConfig, Failure, GeneralPatch, ProxyView, SetupRequest, UpdateRequest,
+};
 use concord_platform::{NativePlatform, Platform};
 use concord_test_support::{eventually, notified_until, port_to_bind_later, tcp_echo, udp_echo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1196,10 +1198,11 @@ async fn a_live_update_changes_the_mode_and_the_route_stamp() {
     assert!(refused(rig.mixed, echo).await);
 
     let before = rig.engine.watch_route(true).stamp;
-    let request = UpdateRequest {
+    let request = GeneralPatch {
         mode: Some(concord_common::TunnelMode::Direct),
-        ..UpdateRequest::default()
-    };
+        ..GeneralPatch::default()
+    }
+    .into();
     rig.engine.update(request).await.unwrap();
     let after = rig.engine.watch_route(true).stamp;
     assert_eq!(after.epoch, before.epoch);
@@ -1208,10 +1211,11 @@ async fn a_live_update_changes_the_mode_and_the_route_stamp() {
     let mut stream = socks_connect(rig.mixed, echo).await.unwrap();
     round_trip(&mut stream).await;
 
-    let request = UpdateRequest {
+    let request = GeneralPatch {
         ipv6: Some(false),
-        ..UpdateRequest::default()
-    };
+        ..GeneralPatch::default()
+    }
+    .into();
     rig.engine.update(request).await.unwrap();
     let moved = rig.engine.watch_route(false).stamp;
     assert_eq!(
@@ -1244,27 +1248,30 @@ async fn the_lan_keys_bind_and_filter_the_listeners() {
     let mut stream = socks_connect(rig.mixed, echo).await.unwrap();
     round_trip(&mut stream).await;
 
-    let request = UpdateRequest {
+    let request = GeneralPatch {
         lan_disallowed_ips: Some(vec!["127.0.0.1/32".parse().unwrap()]),
-        ..UpdateRequest::default()
-    };
+        ..GeneralPatch::default()
+    }
+    .into();
     rig.engine.update(request).await.unwrap();
     assert!(refused(rig.mixed, echo).await, "the deny list wins");
 
-    let request = UpdateRequest {
+    let request = GeneralPatch {
         allow_lan: Some(false),
         bind_address: Some("192.0.2.1".to_string()),
-        ..UpdateRequest::default()
-    };
+        ..GeneralPatch::default()
+    }
+    .into();
     rig.engine.update(request).await.unwrap();
     assert!(
         refused(rig.mixed, echo).await,
         "the lists hold without the LAN"
     );
-    let request = UpdateRequest {
+    let request = GeneralPatch {
         lan_disallowed_ips: Some(Vec::new()),
-        ..UpdateRequest::default()
-    };
+        ..GeneralPatch::default()
+    }
+    .into();
     rig.engine.update(request).await.unwrap();
     let mut stream = socks_connect(rig.mixed, echo).await.unwrap();
     round_trip(&mut stream).await;

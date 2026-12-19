@@ -13,8 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::{Core, MitmEngine};
 use crate::script::{
-    EVENT_ENGINE_STARTED, ScriptDial, ScriptError, ScriptEvent, ScriptInvocation, ScriptKind,
-    ScriptResult,
+    ScriptDial, ScriptError, ScriptEvent, ScriptInvocation, ScriptKind, ScriptResult,
 };
 
 /// The schedule reads the wall clock at least this often, because timers run
@@ -170,10 +169,6 @@ impl MitmEngine {
             Ok(result) => output.result = String::from_utf8_lossy(&result.value).into_owned(),
         }
         Ok(output)
-    }
-
-    pub fn notify_started(&self) {
-        self.notify(EVENT_ENGINE_STARTED);
     }
 }
 

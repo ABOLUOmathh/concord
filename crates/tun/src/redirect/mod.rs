@@ -12,7 +12,6 @@ mod fw4;
 #[cfg(linux_host)]
 mod iptables;
 #[cfg(linux_host)]
-#[cfg(linux_host)]
 mod listener;
 #[cfg(linux_host)]
 #[allow(

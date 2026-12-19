@@ -133,10 +133,6 @@ impl Profile {
     pub fn warnings(&self) -> Vec<Warning> {
         self.report.read(self.platform)
     }
-
-    pub fn is_quarantined(&self, name: &str) -> bool {
-        self.quarantined_names.contains(name)
-    }
 }
 
 pub fn load(bytes: &[u8], options: &LoadOptions) -> Result<Profile> {
@@ -766,7 +762,9 @@ rules:
         let profile = load_text(text).unwrap();
         assert_eq!(profile.proxies.len(), 1);
         assert_eq!(profile.quarantined.len(), 2);
-        assert!(profile.is_quarantined("ts") && profile.is_quarantined("kcp"));
+        assert!(
+            profile.quarantined_names.contains("ts") && profile.quarantined_names.contains("kcp")
+        );
         assert_eq!(profile.groups[0].proxies, ["a"]);
         assert_eq!(profile.refused_groups, ["only"]);
         assert_eq!(profile.rules.get(0), Some("MATCH,ts"));

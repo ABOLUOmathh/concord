@@ -34,7 +34,6 @@ use tokio_util::sync::CancellationToken;
 use crate::engine::same_home;
 use crate::error::{Failure, GeoUpdateError, RuleLoadError};
 use crate::fake_ip_store::FakeIpStore;
-use crate::lan;
 use crate::ops::on_parse_stack;
 use crate::resources::{GeoUpdater, GeoUrls, Identity, RuleProviders, TunnelFetcher};
 use crate::route::RouteCounters;
@@ -230,14 +229,14 @@ pub(crate) fn listen_spec(general: &General) -> ListenSpec {
         tproxy_port: port(general.tproxy_port),
         allow_lan: general.allow_lan,
         bind_address: general.bind_address.clone(),
-        lan_allowed_ips: lan::cidrs(&general.lan_allowed_ips),
-        lan_disallowed_ips: lan::cidrs(&general.lan_disallowed_ips),
+        lan_allowed_ips: general.lan_allowed_ips.clone(),
+        lan_disallowed_ips: general.lan_disallowed_ips.clone(),
         authentication: general
             .authentication
             .iter()
             .map(|credential| (credential.user.clone(), credential.pass.clone()))
             .collect(),
-        skip_auth: lan::cidrs(&general.skip_auth_prefixes),
+        skip_auth: general.skip_auth_prefixes.clone(),
         tcp_keepalive: !keep_alive_disabled(general),
         keepalive_idle_secs: general.keep_alive_idle,
         keepalive_interval_secs: general.keep_alive_interval,

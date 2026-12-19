@@ -96,10 +96,6 @@ impl Engine {
         }
     }
 
-    pub fn clock_offset_nanos(&self) -> i64 {
-        self.shared.clock.nanos()
-    }
-
     pub async fn general(&self) -> Option<GeneralView> {
         let state = self.state.lock().await;
         let applied = state.as_ref()?;

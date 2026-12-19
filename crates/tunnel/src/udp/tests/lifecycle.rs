@@ -4275,7 +4275,7 @@ async fn a_udp_association_refused_after_the_network_changed_is_not_booked() {
 #[tokio::test]
 async fn only_a_udp_association_through_a_smart_group_reads_the_network_first() {
     for (plain, reads) in [(true, 0), (false, 1)] {
-        crate::smart::BEFORE_READS.with(|count| count.set(0));
+        crate::smart::tests::BEFORE_READS.with(|count| count.set(0));
         let once = Associations {
             count: 1,
             plain,
@@ -4283,7 +4283,7 @@ async fn only_a_udp_association_through_a_smart_group_reads_the_network_first() 
         };
         choices_as(|| io::ErrorKind::ConnectionRefused.into(), once).await;
         assert_eq!(
-            crate::smart::BEFORE_READS.with(std::cell::Cell::get),
+            crate::smart::tests::BEFORE_READS.with(std::cell::Cell::get),
             reads,
             "{plain}"
         );

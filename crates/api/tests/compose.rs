@@ -553,10 +553,11 @@ async fn on_its_own_an_update_keeps_what_patches_set() {
         .reload_profile_as(Origin::Host, Reload::Started)
         .await
         .unwrap();
-    let request = concord_engine::UpdateRequest {
+    let request = concord_engine::GeneralPatch {
         mode: Some(concord_common::TunnelMode::Global),
         ..Default::default()
-    };
+    }
+    .into();
     control
         .config_update_as(Origin::Controller, request)
         .await

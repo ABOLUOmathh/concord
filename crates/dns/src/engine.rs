@@ -174,14 +174,6 @@ impl Resolver {
         self.enhancer.fake_ip_enabled() && self.enhancer.pools().any(|pool| pool.is_fake(ip))
     }
 
-    pub fn is_exist_fake_ip(&self, ip: IpAddr) -> bool {
-        self.enhancer.fake_ip_enabled() && self.enhancer.pools().any(|pool| pool.exists(ip))
-    }
-
-    pub fn is_fake_broadcast_ip(&self, ip: IpAddr) -> bool {
-        self.enhancer.fake_ip_enabled() && self.enhancer.pools().any(|pool| pool.is_broadcast(ip))
-    }
-
     pub fn fake_ip_reverse(&self, ip: IpAddr) -> Option<Host> {
         self.fake_ip_host(ip)
     }

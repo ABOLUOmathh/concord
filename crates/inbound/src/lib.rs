@@ -27,7 +27,7 @@ pub use concord_common::serve::Protocol;
 pub use ctx::{TlsDialer, TlsFuture};
 pub use listener::{HeldPort, ListenerId, NamedListener, ProxyAuth, Service, held_ports};
 pub use listeners::{Bound, Listeners};
-pub use spec::{Cidr, ListenSpec, parse_credential};
+pub use spec::{ListenSpec, parse_credential};
 pub use transparent::{PlatformTransparent, TproxyDatagram, Transparent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
