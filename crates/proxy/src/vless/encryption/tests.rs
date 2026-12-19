@@ -520,7 +520,7 @@ async fn vision_direct_drains_decrypted_tail_and_keeps_random_header_mask() {
         };
         let (read, write) = Encrypted::new(Box::new(near), session).into_halves();
         let user = [7; 16];
-        let mut io = Vision::from_halves(read, write, Vec::new(), user);
+        let mut io = Vision::from_halves(read, write, Vec::new(), user, None);
         let mut aead = Aead::new(b"recv", b"united", true).unwrap();
         let mut wire = Vec::new();
         aead.seal(&mut wire, &[]).unwrap();

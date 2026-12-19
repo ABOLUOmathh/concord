@@ -26,7 +26,7 @@ pub(crate) async fn test_encrypt_handshake(
 }
 pub(crate) use self::eh::Eh;
 pub(crate) use self::stream::request_header;
-use self::stream::response_skip;
+use self::stream::response_skip_eh;
 pub(crate) use self::stream::{CMD_MUX, CMD_TCP, CMD_UDP, FLOW_VISION, Vision};
 use crate::addr_codec::{MAX_ADDR_LEN, PACKET_ADDR};
 use crate::ctx::{BuildCtx, BuildError};
@@ -77,10 +77,17 @@ impl Vless {
             if self.vision {
                 let (read, write) = encrypted.into_halves();
                 return Ok(Box::new(Vision::from_halves(
-                    read, write, header, self.user,
+                    read,
+                    write,
+                    header,
+                    self.user,
+                    self.eh.clone(),
                 )));
             }
-            return Ok(Box::new(response_skip(HeadFirst::new(encrypted, header))));
+            return Ok(Box::new(response_skip_eh(
+                HeadFirst::new(encrypted, header),
+                self.eh.clone(),
+            )));
         }
         if self.vision {
             if self.link.tls.is_none() || !self.link.stack.is_empty() {
@@ -89,10 +96,18 @@ impl Vless {
                 ));
             }
             let tls = self.link.open_tls(cx).await?;
-            return Ok(Box::new(Vision::new(tls, header, self.user)?));
+            return Ok(Box::new(Vision::new(
+                tls,
+                header,
+                self.user,
+                self.eh.clone(),
+            )?));
         }
         let io = self.link.open(cx).await?;
-        Ok(Box::new(response_skip(HeadFirst::new(io, header))))
+        Ok(Box::new(response_skip_eh(
+            HeadFirst::new(io, header),
+            self.eh.clone(),
+        )))
     }
 }
 

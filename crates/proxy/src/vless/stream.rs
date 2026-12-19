@@ -11,6 +11,7 @@ use concord_transport::Outgoing;
 use rand::RngExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use super::Eh;
 use super::vision_io::{VisionRead, VisionWrite};
 use crate::addr_codec::VMESS;
 use crate::lazy::HeadFirst;
@@ -47,6 +48,8 @@ pub(crate) fn request_header(
 enum Response {
     Head { buf: [u8; 2], have: usize },
     Skip(usize),
+    HLen,
+    HBody { got: Vec<u8>, left: usize },
     Done,
 }
 
@@ -54,6 +57,7 @@ enum Response {
 /// sends before the first payload byte.
 pub(crate) struct ResponseHead {
     state: Response,
+    eh: Option<Arc<Eh>>,
 }
 
 impl ResponseHead {
@@ -62,11 +66,18 @@ impl ResponseHead {
     fn passed() -> Self {
         ResponseHead {
             state: Response::Done,
+            eh: None,
         }
     }
 }
 
+#[cfg(test)]
 pub(crate) fn response_skip<S>(inner: S) -> HeadRead<S, ResponseHead> {
+    response_skip_eh(inner, None)
+}
+
+/// Past the addons, a node configured with `h` reads `[length][h]`, the server's next `h`.
+pub(crate) fn response_skip_eh<S>(inner: S, eh: Option<Arc<Eh>>) -> HeadRead<S, ResponseHead> {
     HeadRead::new(
         inner,
         ResponseHead {
@@ -74,6 +85,7 @@ pub(crate) fn response_skip<S>(inner: S) -> HeadRead<S, ResponseHead> {
                 buf: [0; 2],
                 have: 0,
             },
+            eh: eh.filter(|eh| eh.reads_reply()),
         },
     )
 }
@@ -104,10 +116,12 @@ impl ReadLayer for ResponseHead {
                                 "unexpected response version",
                             )));
                         }
-                        self.state = if addons == 0 {
-                            Response::Done
-                        } else {
+                        self.state = if addons != 0 {
                             Response::Skip(usize::from(addons))
+                        } else if self.eh.is_some() {
+                            Response::HLen
+                        } else {
+                            Response::Done
                         };
                     }
                 }
@@ -118,9 +132,49 @@ impl ReadLayer for ResponseHead {
                     ready!(Pin::new(&mut *inner).poll_read(cx, &mut read))?;
                     let n = read.filled().len();
                     if n == 0 || n >= *left {
-                        self.state = Response::Done;
+                        self.state = if self.eh.is_some() {
+                            Response::HLen
+                        } else {
+                            Response::Done
+                        };
                     } else {
                         *left -= n;
+                    }
+                }
+                Response::HLen => {
+                    let mut len = [0u8; 1];
+                    let mut read = ReadBuf::new(&mut len);
+                    ready!(Pin::new(&mut *inner).poll_read(cx, &mut read))?;
+                    let Some(&n) = read.filled().first() else {
+                        return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+                    };
+                    self.state = if n == 0 {
+                        Response::Done
+                    } else {
+                        let mut got = Vec::with_capacity(1 + usize::from(n));
+                        got.push(n);
+                        Response::HBody {
+                            got,
+                            left: usize::from(n),
+                        }
+                    };
+                }
+                Response::HBody { got, left } => {
+                    let mut scratch = [0u8; 255];
+                    let mut read = ReadBuf::new(scratch.get_mut(..*left).unwrap_or_default());
+                    ready!(Pin::new(&mut *inner).poll_read(cx, &mut read))?;
+                    let filled = read.filled();
+                    if filled.is_empty() {
+                        return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+                    }
+                    got.extend_from_slice(filled);
+                    *left -= filled.len();
+                    if *left == 0 {
+                        let h = std::mem::take(got);
+                        if let Some(eh) = &self.eh {
+                            eh.replace_h(h);
+                        }
+                        self.state = Response::Done;
                     }
                 }
                 Response::Done => return Pin::new(&mut *inner).poll_read(cx, out),
@@ -327,9 +381,14 @@ struct VisionWriter<W> {
 }
 
 impl Vision {
-    pub(crate) fn new(tls: TlsConn, header: Vec<u8>, user: [u8; 16]) -> io::Result<Self> {
+    pub(crate) fn new(
+        tls: TlsConn,
+        header: Vec<u8>,
+        user: [u8; 16],
+        eh: Option<Arc<Eh>>,
+    ) -> io::Result<Self> {
         let (read, write) = halves(tls)?;
-        Ok(Self::from_halves(read, write, header, user))
+        Ok(Self::from_halves(read, write, header, user, eh))
     }
 
     /// The server's side, past the request header it read: its writes start with
@@ -371,8 +430,18 @@ fn halves(tls: TlsConn) -> io::Result<(TlsRead, TlsWrite)> {
 }
 
 impl<R, W> Vision<R, W> {
-    pub(super) fn from_halves(read: R, write: W, header: Vec<u8>, user: [u8; 16]) -> Self {
-        Self::over(response_skip(read), HeadFirst::new(write, header), user)
+    pub(super) fn from_halves(
+        read: R,
+        write: W,
+        header: Vec<u8>,
+        user: [u8; 16],
+        eh: Option<Arc<Eh>>,
+    ) -> Self {
+        Self::over(
+            response_skip_eh(read, eh),
+            HeadFirst::new(write, header),
+            user,
+        )
     }
 
     fn over(read: HeadRead<R, ResponseHead>, write: HeadFirst<W>, user: [u8; 16]) -> Self {
@@ -1053,5 +1122,101 @@ mod tests {
             }
         }
         assert_eq!(payloads, vec![b"AAAA".to_vec(), b"BBBB".to_vec()]);
+    }
+
+    /// Hands the reply out one byte per read, as a transport may cut it.
+    struct OneByte(std::collections::VecDeque<u8>);
+
+    impl AsyncRead for OneByte {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            out: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if let Some(byte) = self.0.pop_front() {
+                out.put_slice(&[byte]);
+            }
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn read_reply(reply: &[u8], eh: Option<Arc<crate::vless::Eh>>) -> io::Result<Vec<u8>> {
+        let (near, mut far) = tokio::io::duplex(64);
+        far.write_all(reply).await.unwrap();
+        far.shutdown().await.unwrap();
+        let mut got = Vec::new();
+        response_skip_eh(near, eh)
+            .read_to_end(&mut got)
+            .await
+            .map(|_| got)
+    }
+
+    fn configured_h() -> Arc<crate::vless::Eh> {
+        crate::vless::Eh::new(false, Some(vec![0x03, 0xaa, 0xbb, 0xcc])).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_reply_h_replaces_the_stored_h() {
+        let eh = configured_h();
+        let got = read_reply(&[0x00, 0x00, 0x02, 0xde, 0xad, 0x99], Some(eh.clone()))
+            .await
+            .unwrap();
+        assert_eq!(got, [0x99]);
+        assert_eq!(eh.current_h(), Some(vec![0x02, 0xde, 0xad]));
+    }
+
+    #[tokio::test]
+    async fn a_zero_length_reply_keeps_the_stored_h() {
+        let eh = configured_h();
+        let got = read_reply(&[0x00, 0x00, 0x00, 0x99], Some(eh.clone()))
+            .await
+            .unwrap();
+        assert_eq!(got, [0x99]);
+        assert_eq!(eh.current_h(), Some(vec![0x03, 0xaa, 0xbb, 0xcc]));
+    }
+
+    #[tokio::test]
+    async fn without_h_the_reply_is_not_over_read() {
+        let e_only = crate::vless::Eh::new(true, None).unwrap();
+        let got = read_reply(&[0x00, 0x00, 0xaa, 0xbb, 0xcc], Some(e_only))
+            .await
+            .unwrap();
+        assert_eq!(got, [0xaa, 0xbb, 0xcc]);
+    }
+
+    #[tokio::test]
+    async fn the_reply_h_follows_skipped_addons() {
+        let eh = configured_h();
+        let got = read_reply(
+            &[0x00, 0x02, 0x09, 0x09, 0x01, 0x77, b'x'],
+            Some(eh.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got, b"x");
+        assert_eq!(eh.current_h(), Some(vec![0x01, 0x77]));
+    }
+
+    #[tokio::test]
+    async fn a_reply_h_split_one_byte_per_read() {
+        let eh = configured_h();
+        let reply = OneByte(vec![0x00, 0x00, 0x02, 0xde, 0xad, 0x99].into());
+        let mut got = Vec::new();
+        response_skip_eh(reply, Some(eh.clone()))
+            .read_to_end(&mut got)
+            .await
+            .unwrap();
+        assert_eq!(got, [0x99]);
+        assert_eq!(eh.current_h(), Some(vec![0x02, 0xde, 0xad]));
+    }
+
+    #[tokio::test]
+    async fn a_reply_cut_inside_h_is_unexpected_eof() {
+        let eh = configured_h();
+        let err = read_reply(&[0x00, 0x00, 0x03, 0xaa], Some(eh.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(eh.current_h(), Some(vec![0x03, 0xaa, 0xbb, 0xcc]));
     }
 }
