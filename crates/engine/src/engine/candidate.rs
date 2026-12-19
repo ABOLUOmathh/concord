@@ -126,7 +126,7 @@ impl Engine {
             return Err(Failure::config_kept(err).rejected_at(at));
         }
         tracing::error!(
-            "config apply failed, falling back to the built-in default - no proxies will be available: {err}"
+            "config apply failed, falling back to the built-in default - every connection is refused: {err}"
         );
         let reason = err.to_string();
         let rejected = Some(Failure::config_rejected(err).rejected_at(at));
@@ -161,7 +161,6 @@ impl Engine {
         let Ok(mut built) = built else {
             return Err(rejected.unwrap_or_else(|| Failure::core(reason)));
         };
-        built.applied.fell_back = true;
         built.restore_selections = false;
         Ok(Candidate {
             built,

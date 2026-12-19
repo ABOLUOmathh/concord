@@ -555,6 +555,7 @@ pub(crate) async fn build(
             mode: profile.general.mode,
             find_process_mode: profile.general.find_process_mode,
         },
+        refuse_all: profile.refuse_all,
     });
     let (inbounds, carried) =
         build_inbounds(shared, previous, home, &trust, dns, &profile.inbounds);
@@ -570,7 +571,7 @@ pub(crate) async fn build(
         dns_listen_mark: profile.dns.listen_routing_mark,
         store_fake_ip: profile.store_fake_ip,
         sniffing: profile.sniffer.enable,
-        fell_back: false,
+        fell_back: profile.refuse_all,
         tun: profile.tun,
         ntp: profile.ntp,
         general: profile.general,

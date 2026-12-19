@@ -10,7 +10,7 @@ core's lifecycle, multiplexing, QUIC, TLS records and socket options.
 
 | Handling | When |
 |---|---|
-| The profile is rejected, and the built-in empty config runs instead, routing everything direct | The profile is wrong: an unknown or malformed rule, an illegal field, a reference to something that does not exist |
+| The profile is rejected. A core running its own profile keeps the config it runs, as mihomo does; under a host, or with nothing running, the built-in empty config runs instead and refuses every connection until a profile applies; hijacked DNS queries are still answered, and the core's own downloads and probes still go out | The profile is wrong: an unknown or malformed rule, an illegal field, a reference to something that does not exist |
 | The node is set aside with a warning | The node uses something Concord does not support, or its options cannot be built into a working node (a certificate that cannot be read, a malformed fingerprint pin). A group left empty by this, or whose selected node was set aside, refuses connections instead of falling back to another member; `empty-fallback` applies when given |
 | The key is ignored, with a warning | The result differs from mihomo on this platform, mihomo reports an error too, or a declaration for a Concord extension has no effect |
 | The key is ignored, noted at `info` | The result matches mihomo on this platform and mihomo reports no error |

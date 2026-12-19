@@ -61,6 +61,9 @@ mod provider_warnings;
 #[path = "e2e/dns_upstream.rs"]
 mod dns_upstream;
 
+#[path = "e2e/refuse_all.rs"]
+mod refuse_all;
+
 const PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
@@ -584,7 +587,7 @@ async fn the_selected_map_is_honoured_when_a_config_applies() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rejected_config_falls_back_to_direct_and_says_so() {
+async fn a_rejected_config_falls_back_to_the_built_in_default_and_says_so() {
     let echo = tcp_echo().await;
     let rig = Rig::new();
     assert!(rig.engine.general().await.is_none());

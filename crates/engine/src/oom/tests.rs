@@ -310,6 +310,7 @@ impl EngineFixture {
             scripts: runtime.scripts.clone(),
             upstreams: self.engine.shared.tunnel.dns_upstreams(),
             live: concord_tunnel::LiveOptions::default(),
+            refuse_all: false,
         });
         self.engine.shared.tunnel.install(spy_runtime);
         resets

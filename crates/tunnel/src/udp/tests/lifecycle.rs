@@ -889,7 +889,7 @@ impl GateOutbound {
     }
 
     /// A node under `name`, which dials from the device when `local`.
-    fn node(name: &str, local: bool) -> Arc<Self> {
+    pub(crate) fn node(name: &str, local: bool) -> Arc<Self> {
         let mut node = Arc::into_inner(Self::arc(false, [])).unwrap();
         node.info.name = Arc::from(name);
         node.local = local;
@@ -1049,13 +1049,7 @@ fn test_runtime_with_sniffer(
     outbound: Arc<dyn Outbound>,
     sniffer: Dispatcher,
 ) -> Arc<Runtime> {
-    test_runtime_with_profile(
-        tunnel,
-        inner,
-        outbound,
-        sniffer,
-        concord_config::Profile::rejected_empty(),
-    )
+    test_runtime_with_profile(tunnel, inner, outbound, sniffer, profile_of("{}"))
 }
 
 pub(crate) fn test_runtime_with_profile(
@@ -1079,7 +1073,7 @@ pub(crate) fn test_runtime_over(
         tunnel.inner(),
         outbound,
         Dispatcher::new(DispatcherConfig::default()),
-        concord_config::Profile::rejected_empty(),
+        profile_of("{}"),
         sockets,
         mesh.map(with_gate_node),
     )
@@ -1190,6 +1184,7 @@ fn test_runtime_built(
             mode: TunnelMode::Direct,
             ..Default::default()
         },
+        refuse_all: profile.refuse_all,
     });
     tunnel.install(runtime.clone());
     tunnel.set_status(TunnelStatus::Running);
@@ -3381,7 +3376,7 @@ impl MeshClaims for Holding {
     async fn settled(&self) {}
 }
 
-pub(super) fn profile_of(yaml: &str) -> concord_config::Profile {
+pub(crate) fn profile_of(yaml: &str) -> concord_config::Profile {
     concord_config::load(yaml.as_bytes(), &Default::default()).unwrap()
 }
 

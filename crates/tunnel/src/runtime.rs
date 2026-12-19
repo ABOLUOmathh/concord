@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 use crate::dns_upstream::DnsUpstreams;
 use crate::flow::{FlowState, MeshUse};
 use crate::intercept::{ConnInterceptor, UpstreamDialer};
-use crate::route::{Decision, route};
+use crate::route::route;
 use crate::sniff::Dispatcher;
 use crate::table::ConnTable;
 use crate::tcp;
@@ -55,6 +55,7 @@ pub struct Runtime {
     /// routed by these.
     live: ArcSwap<LiveOptions>,
     pub(crate) owner_cache: OwnerCache,
+    refuse_all: bool,
 }
 
 pub struct Parts {
@@ -69,6 +70,8 @@ pub struct Parts {
     pub upstreams: DnsUpstreams,
     /// The options that come into force with the config.
     pub live: LiveOptions,
+    /// Whether every flow but the core's own is refused.
+    pub refuse_all: bool,
 }
 
 impl Runtime {
@@ -93,7 +96,13 @@ impl Runtime {
             upstreams: parts.upstreams,
             live: ArcSwap::from_pointee(parts.live),
             owner_cache: OwnerCache::default(),
+            refuse_all: parts.refuse_all,
         }
+    }
+
+    /// The core's own flows stay open: what the next config downloads goes through this one.
+    pub(crate) fn refuses(&self, kind: InboundKind) -> bool {
+        self.refuse_all && kind != InboundKind::Inner
     }
 
     pub(crate) fn live(&self) -> LiveOptions {
@@ -465,52 +474,6 @@ impl Tunnel {
             mesh_use: MeshUse::Allowed,
             live: runtime.live(),
             lookup: None,
-        }
-    }
-
-    /// `route.check`: the route the rules give a name right now, with nothing
-    /// dialled, no `lazy` group woken, and no name resolved beyond what rules need.
-    pub async fn explain(&self, host: &Address, proxy: Option<&str>) -> Option<RouteExplanation> {
-        let runtime = self.inner.runtime.load_full()?;
-        let mut flow = tcp::inner_flow(host, concord_common::Network::Tcp, proxy);
-        crate::flow::pre_handle(&mut flow, &runtime.dns).ok()?;
-        let live = runtime.live();
-        let decision = route(&mut flow, &runtime, &live, Touch::No).await.ok()?;
-        Some(RouteExplanation::from_decision(&flow, decision))
-    }
-
-    /// `resolveExit`: where a connection to `host` would leave now.
-    pub async fn exit_of(&self, host: &Address, proxy: Option<&str>) -> Option<String> {
-        let runtime = self.inner.runtime.load_full()?;
-        let mut flow = tcp::inner_flow(host, concord_common::Network::Tcp, proxy);
-        crate::flow::pre_handle(&mut flow, &runtime.dns).ok()?;
-        let live = runtime.live();
-        let decision = route(&mut flow, &runtime, &live, Touch::No).await.ok()?;
-        Some(decision.exit_name())
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct RouteExplanation {
-    pub target: String,
-    pub chain: Box<[Arc<str>]>,
-    pub rule: String,
-    pub payload: String,
-    pub remote: String,
-}
-
-impl RouteExplanation {
-    fn from_decision(flow: &FlowState, decision: Decision) -> Self {
-        let (rule, payload) = match &decision.rule {
-            Some(rule) => (rule.type_name.to_string(), rule.payload.to_string()),
-            None => (String::new(), String::new()),
-        };
-        RouteExplanation {
-            target: decision.target,
-            chain: decision.chain,
-            rule,
-            payload,
-            remote: flow.remote_text(),
         }
     }
 }

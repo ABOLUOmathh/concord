@@ -62,6 +62,12 @@
 - A change that makes the implementation more idiomatic (fewer copies, faithful trait forwarding, plain tokio) is worth
   landing for a small gain, as long as it meets the landing gate in `performance.md`.
 
+## Invalid Configuration
+
+When a configured value cannot be honored, refuse it visibly, naming the entry and the name that failed, or use the
+default only when the user chose it. Never silently substitute, drop, or keep running something other than what the
+UI shows.
+
 ## Behaviour Against mihomo
 
 - Where Concord differs from mihomo in wire defaults, padding, framing, queue sizes or edge cases, align it to mihomo

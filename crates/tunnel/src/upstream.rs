@@ -282,7 +282,7 @@ mod tests {
             tunnel.inner(),
             outbound.clone(),
             sniffer,
-            concord_config::Profile::rejected_empty(),
+            crate::udp::tests::lifecycle::profile_of("{}"),
         );
         tunnel.set_interceptor(Arc::new(Dials(tunnel.upstream_dialer())));
         let meta = FlowMeta {
