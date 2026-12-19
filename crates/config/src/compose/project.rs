@@ -1,9 +1,9 @@
 use serde_json::Value;
 
 use crate::Map;
+use crate::base::{ProfileOutbound, is_match_rule};
 use crate::error::{ConfigError, Result};
 use crate::keys::{self, Tier};
-use crate::merge::{ProfileOutbound, is_match_rule};
 use crate::raw::RawConfig;
 use crate::yaml::ParsedDocument;
 

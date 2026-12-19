@@ -2406,7 +2406,7 @@ async fn refused(port: u16) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_core_on_its_own_opens_no_controller_on_its_first_apply() {
-    for kind in ["whole", "merged", "compose"] {
+    for kind in ["whole", "compose"] {
         let dir = tempfile::tempdir().unwrap();
         let bus = EventBus::new();
         let engine = Engine::new(EngineConfig {
@@ -2434,11 +2434,6 @@ async fn a_core_on_its_own_opens_no_controller_on_its_first_apply() {
         let setup = ApplySetup::default();
         let source = match kind {
             "whole" => ApplySource::Whole { path, setup },
-            "merged" => ApplySource::Merged {
-                path,
-                overlay: Some(json!({"external-controller": format!("0.0.0.0:{port}")})),
-                setup,
-            },
             _ => ApplySource::Compose {
                 compose: json!({"source": {"path": path}}),
                 setup,

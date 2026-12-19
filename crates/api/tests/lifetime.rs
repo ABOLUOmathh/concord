@@ -189,20 +189,19 @@ async fn a_refused_reload_from_the_last_lifetime_leaves_the_next_one_as_it_is() 
     init(&control, b.path()).await;
     let profile = b.path().join("profile.yaml");
     std::fs::write(&profile, "rules:\n  - MATCH,DIRECT\n").unwrap();
-    let merged = ConfigApplyParams {
-        source: ApplySource::Merged {
+    let whole = ConfigApplyParams {
+        source: ApplySource::Whole {
             path: profile.to_str().unwrap().to_string(),
-            overlay: None,
             setup: ApplySetup::default(),
         },
     };
-    control.config_apply(merged.clone()).await.unwrap();
+    control.config_apply(whole.clone()).await.unwrap();
     std::fs::remove_file(b.path().join("config.yaml")).unwrap();
     std::fs::create_dir(b.path().join("config.yaml")).unwrap();
     control
-        .config_apply(merged)
+        .config_apply(whole)
         .await
-        .expect_err("the merged profile cannot be saved over a directory");
+        .expect_err("the profile cannot be saved over a directory");
     let failed = control
         .engine_state(EngineStateParams::default())
         .await
@@ -267,14 +266,13 @@ async fn an_apply_goes_ahead_of_a_reload_still_waiting_for_its_profile() {
 
     let profile = home.path().join("profile.yaml");
     std::fs::write(&profile, "rules:\n  - MATCH,DIRECT\n").unwrap();
-    let merged = ConfigApplyParams {
-        source: ApplySource::Merged {
+    let whole = ConfigApplyParams {
+        source: ApplySource::Whole {
             path: profile.to_str().unwrap().to_string(),
-            overlay: None,
             setup: ApplySetup::default(),
         },
     };
-    timeout(PATIENCE, control.config_apply(merged))
+    timeout(PATIENCE, control.config_apply(whole))
         .await
         .expect("the apply waited for the reload's profile")
         .unwrap();

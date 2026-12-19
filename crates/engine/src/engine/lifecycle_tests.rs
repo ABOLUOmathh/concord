@@ -725,13 +725,12 @@ mitm:
 rules:
   - MATCH,DIRECT
 ";
-    let base_path = home.path().join("candidate-base.yaml");
-    std::fs::write(&base_path, "rules:\n  - MATCH,DIRECT\n").unwrap();
+    let bad_path = home.path().join("candidate.yaml");
+    std::fs::write(&bad_path, bad_cfg).unwrap();
     let err = engine
         .setup(SetupRequest {
-            source: crate::ProfileSource::Merged {
-                path: base_path.to_str().unwrap().to_string(),
-                overlay: bad_cfg.to_string(),
+            source: crate::ProfileSource::Whole {
+                path: bad_path.to_str().unwrap().to_string(),
             },
             selected: Default::default(),
             options: CoreOptions {

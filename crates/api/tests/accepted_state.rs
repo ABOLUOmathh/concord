@@ -951,18 +951,6 @@ async fn limits_the_core_cannot_run_are_refused_and_leave_the_accepted_profile()
         .await
         .unwrap_err();
     assert!(invalid(&refused), "{refused:?}");
-    let path = host_file(dir.path(), PROFILE);
-    let merged = ConfigApplyParams {
-        source: ApplySource::Merged {
-            path,
-            overlay: Some(
-                json!({"mitm": {"limits": {"script-concurrency": 8, "script-memory": 4}}}),
-            ),
-            setup: ApplySetup::default(),
-        },
-    };
-    let refused = first.config_apply(merged).await.unwrap_err();
-    assert!(invalid(&refused), "{refused:?}");
     assert_ne!(general(&first).await["fellBack"], true);
     assert_eq!(now(&first, "G").await.as_deref(), Some("DIRECT"));
     assert_eq!(std::fs::read(dir.path().join(HEADER)).unwrap(), header);

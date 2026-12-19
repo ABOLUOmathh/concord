@@ -605,16 +605,23 @@ Concord already takes these from the references; keep them unless the reference 
   routes zero-CID replies by remote address (`vendor/quinn-proto/src/endpoint.rs:1110-1116`), and port hopping already
   restores the logical base port in `crates/quic/src/socket.rs` (`WrappedSocket::poll_recv`) before that lookup.
 
-- [language-neutral] **Interface lookups for auto-detect** answer from one reading of the interfaces and the
-  default route, read again only after a change. sing-box `824dbcf` binds a dial through `AutoDetectInterfaceFunc`
-  (`route/network.go:342-366`): the destination is looked up in the cached `DefaultInterfaceFinder` (sing
-  `03a6cce6`, `common/control/bind_finder_default.go:113-131`), else the monitor's default interface is taken
-  (sing-tun `611d83b7`, `monitor_shared.go:115`); the table is re-read from the monitor's callback
-  (`route/network.go:178`, `:267-270`), which watches the netlink link, address and route groups
-  (`monitor_linux.go:18-22`). Concord's `netinfo::Cache` drops its `Tables` on those netlink groups, on
-  `set_excluded_interfaces` and on the host's network change, and reads them again after 20 s at most, mihomo's
-  bound for its interface table (`component/iface/iface.go:35`). `is_local_ip` and a configured `interface-name`
-  answer from the same reading.
+- [language-neutral] **Interface lookups for auto-detect** answer from one reading of the interfaces and the default
+  route, read again only after a change. sing-box `824dbcf` binds a dial through `AutoDetectInterfaceFunc`
+  (`route/network.go:342-366`): the destination is looked up in the cached `DefaultInterfaceFinder` (sing `03a6cce6`,
+  `common/control/bind_finder_default.go:113-131`), else the monitor's default interface is taken (sing-tun
+  `611d83b7`, `monitor_shared.go:115`); the table is read again by the monitor's callback (sing-tun
+  `monitor_shared.go:74-93`; sing-box's own refresh is `route/network.go:267-270`), and the monitor watches the
+  netlink link, address and route groups (`monitor_linux.go:18-22`), a route socket on macOS (`monitor_darwin.go:66`)
+  and route and interface change callbacks on Windows (`monitor_windows.go:40-46`). Concord's `netinfo::Cache` drops
+  its `Tables` on those netlink groups, on the same route socket's link, address and network route messages, on the
+  same two Windows callbacks and the unicast address callback (`crates/platform/src/netinfo/watch.rs`), on
+  `set_excluded_interfaces` and on the host's network change, and reads them again after 20 s at most, mihomo's bound
+  for its interface table (`component/iface/iface.go:35`). sing-tun re-reads one second after the last change
+  (`monitor_shared.go:74-93`); Concord reads at the next lookup after it. The route socket's host routes, the
+  neighbour entries ARP and NDP add and remove, do not drop the `Tables`, which leave them out; sing-tun's re-read on
+  them only compares the default interface again. `is_local_ip` and a configured `interface-name` answer from the same
+  reading. The watch only drops the `Tables`: sing-box also resets the network once its default interface changes
+  (`route/network.go:587-596`), and Concord leaves that reset to the host's network change (`network.update`).
 
 - [runtime-bound] **Runtime worker threads** are one per CPU the process may use, on every platform: Tokio's
   default (`tokio-1.54.1/src/loom/std/mod.rs:99`, `available_parallelism`) and what Go gives mihomo and sing-box

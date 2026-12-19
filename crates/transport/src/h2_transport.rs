@@ -14,8 +14,8 @@ pub struct H2Options {
 }
 
 /// Runs one PUT request over the given connection and exposes its bodies as the
-/// byte stream, as mihomo's vmess `h2` network does. The connection must already
-/// have negotiated `h2`; nothing here pools it.
+/// byte stream, as mihomo's vmess `h2` network does. HTTP/2 starts at the first byte, over
+/// TLS that negotiated `h2` or in the clear; nothing here pools the connection.
 pub(crate) async fn connect(
     io: BoxStream,
     opts: &H2Options,

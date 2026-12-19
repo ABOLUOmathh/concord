@@ -1043,7 +1043,7 @@ pub(crate) fn test_runtime(
     )
 }
 
-pub(super) fn test_runtime_with_sniffer(
+fn test_runtime_with_sniffer(
     tunnel: &Tunnel,
     inner: &Arc<Inner>,
     outbound: Arc<dyn Outbound>,
@@ -3380,7 +3380,7 @@ impl MeshClaims for Holding {
     async fn settled(&self) {}
 }
 
-fn profile_of(yaml: &str) -> concord_config::Profile {
+pub(super) fn profile_of(yaml: &str) -> concord_config::Profile {
     concord_config::load(yaml.as_bytes(), &Default::default()).unwrap()
 }
 

@@ -172,17 +172,16 @@ fn an_error_object_has_the_documented_shape() {
 #[test]
 fn payloads_follow_the_conventions() {
     let params: ConfigApplyParams = serde_json::from_value(json!({
-        "source": {"merged": {
+        "source": {"whole": {
             "path": "p.yaml",
-            "overlay": {"mode": "global"},
             "selection": {"G": "a"},
             "options": {"testUrl": "u", "future": 1},
         }},
         "unknownField": true
     }))
     .unwrap();
-    let ApplySource::Merged { path, setup, .. } = params.source else {
-        panic!("a merged source");
+    let ApplySource::Whole { path, setup } = params.source else {
+        panic!("a whole source");
     };
     assert_eq!(
         (path.as_str(), setup.options.test_url.as_str()),

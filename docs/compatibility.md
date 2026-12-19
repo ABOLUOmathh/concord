@@ -81,6 +81,7 @@ mihomo; a key that only uses one, such as `copy: *domain`, is still unknown.
 | An `external-ui` that is outside the home directory, passes through a symlink, or is a file | Served: a directory outside it when `SAFE_PATHS` lists it, and a symlink is followed | Refused: the apply fails, naming the key and the path. A name under the directory that passes through a symlink answers 404 |
 | `external-ui` taken out of the profile | The directory stays served until the process restarts | `/ui/` closes when the profile is reloaded with `SIGHUP`. A `PUT /configs` leaves it served, as in mihomo |
 | Dashboard changes in an app that embeds Concord | mihomo's embedded builds refuse `PUT`/`PATCH /configs`, `PATCH /rules/disable` and the geo update | Allowed, except `PUT /configs` and `tun` in `PATCH /configs`, which belong to the app; the app is told of every change so it stays in step |
+| TCP keep-alive with `keep-alive-idle` or `keep-alive-interval` unset or 0 | 15 s idle before the first probe and 15 s between probes, Go's defaults | 5 min idle and 75 s between probes, as in sing-box, on the connections Concord opens and those it accepts. Positive values the profile sets and `disable-keep-alive` are read as in mihomo, and on Android keep-alive stays off, as in mihomo |
 | Dial retries | Up to 10 per connection within 5 s | One dial per connection, as in sing-box. After a node-level failure, an unpinned smart group can try up to four more members within the same 5 s (five attempts in all) |
 | Hysteria2 `open_bi` on a stale cached QUIC session | Returns the `OpenStream()` error without clearing the cached session or retrying (`metacubex/sing-quic` `hysteria2/client.go:581-594`, matching `sagernet/sing-quic` `hysteria2/client.go:627-643`) | Forgets only that closed session and retries once within the remaining dial deadline (matching mihomo's Hysteria v1 permanent-error retry); no request bytes were sent before `open_bi` failed, and if the retry fails or the deadline is already spent the underlying `open_bi` error is returned |
 | UDP routing | The first packet from a source decides the route for all its destinations | Each destination is routed by the rules; flows that reach one outbound share its session, so the external mapping stays endpoint-independent. Single-destination protocols such as plain VMess are the exception |
@@ -331,9 +332,11 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
 
 ## Not Supported
 
-- Outbound types, networks, TLS options and Shadowsocks plugins outside Concord's scope (among them zerotier,
-  sudoku, kcp, restls and kcptun): the node is set aside with a warning,
-  also when the TLS option is given in xhttp `download-settings`. The full lists are the `T2_*` constants in
+- Outbound types, networks, TLS layers and Shadowsocks plugins outside Concord's scope (among them zerotier,
+  sudoku, kcp, restls, tlsmirror and kcptun): the node is set aside with a warning, also when Restls is asked for in
+  xhttp `download-settings`. As in mihomo, only vmess, vless, trojan and anytls read `restls-opts`, and only when it
+  sets a `password`, `version-hint` or `restls-script`; only vmess reads `tlsmirror-opts`, and only when it sets a
+  `primary-key`. The lists of types, networks and plugins are the `T2_*` constants in
   `crates/config/src/proxy/parse.rs`.
 - A provider's `override.override-expr`: the provider gets no proxies and a warning, because its nodes must not run
   without the expressions.
@@ -674,8 +677,8 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
 - **Deprecated fingerprint names:** `chrome_psk`, the other `chrome_*` variants and `randomized` are read as `chrome`
   and `random`, noted at `info`.
 - **TProxy UDP** does not carry DSCP.
-- **`redir`:** the original destination is read on Linux and Android, and on macOS for IPv4 connections only, as in
-  mihomo; there an IPv6 connection is closed. Windows has no `redir`.
+- **`redir`:** the original destination is read on Linux, Android and macOS. On macOS IPv6 connections are read too,
+  as in sing-box, where mihomo reads IPv4 only. Windows has no `redir`.
 - **MITM:** `cron` scripts are not exercised end to end; WebSocket over HTTP/2, reclaiming upstream connections after
   90 s idle, and a per-chunk limit against zip bombs are not implemented. Body rewrites run on the blocking pool and
   give up after 5 s (the Surge script default), leaving the body as it came; a jq filter that never ends, such as

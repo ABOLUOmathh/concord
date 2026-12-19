@@ -1,5 +1,6 @@
 use std::io;
 use std::net::IpAddr;
+use std::time::Duration;
 
 use concord_common::RawSocket;
 use socket2::{Protocol, Socket};
@@ -76,6 +77,11 @@ pub fn send_space<T: ?Sized>(_stream: &T) -> Option<usize> {
 /// Whether TCP keep-alive may be turned on; mihomo keeps it off on Android whatever the profile
 /// says (`component/keepalive/tcp_keepalive.go::SetDisableKeepAlive`).
 pub const KEEP_ALIVE: bool = !cfg!(target_os = "android");
+
+/// The keep-alive idle time and probe interval where the profile gives none or zero: sing-box's,
+/// not the 15 s mihomo takes from Go.
+pub const KEEP_ALIVE_IDLE: Duration = Duration::from_secs(5 * 60);
+pub const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(75);
 
 /// Whether a nonblocking TCP write goes through [`try_send_vectored`] instead of the stream's own.
 pub const TRY_SEND_VECTORED: bool = cfg!(target_os = "linux");

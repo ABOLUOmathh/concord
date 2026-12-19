@@ -106,18 +106,12 @@ pub enum ProfileSource {
     Working,
     /// A recipe set at run time, else what the core [started from](StartedFrom).
     Started,
-    /// A host's profile with its overlay merged over it, saved as the working profile once
-    /// installed.
-    Merged {
-        path: String,
-        overlay: String,
-    },
     /// A whole profile that replaces the working one once installed. One that is empty or does
     /// not load changes nothing.
     Text(Vec<u8>),
     File(ProfileFile),
-    /// A file that is a host's whole profile, read as `Merged` reads its own. One that does not
-    /// load leaves the built-in default.
+    /// A file that is a host's whole profile, inside the home for a core running elevated. One
+    /// that does not load leaves the built-in default.
     Whole {
         path: String,
     },

@@ -10,9 +10,9 @@ use concord_common::{
     BoxStream, CoreError, RawSocket, SockOpts, SocketFactory, io_error, ip4p_target,
 };
 use concord_platform::{
-    IcmpSocket, Platform, Protection, UDP_BUFFER, bind_to_interface, enable_tfo, grow_udp_buffers,
-    icmp_echo_socket, is_global_unicast, mptcp_protocol, prepare_udp_socket, raw_socket_of,
-    set_routing_mark, with_foreign_socket,
+    IcmpSocket, KEEP_ALIVE_IDLE, KEEP_ALIVE_INTERVAL, Platform, Protection, UDP_BUFFER,
+    bind_to_interface, enable_tfo, grow_udp_buffers, icmp_echo_socket, is_global_unicast,
+    mptcp_protocol, prepare_udp_socket, raw_socket_of, set_routing_mark, with_foreign_socket,
 };
 use socket2::{Domain, Protocol, Socket, TcpKeepalive, Type};
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
@@ -24,7 +24,6 @@ use crate::held::Held;
 const ANY_GLOBAL_V4: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
 const ANY_GLOBAL_V6: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0, 0, 0, 0, 0, 0x1111));
 
-const DEFAULT_KEEP_ALIVE: Duration = Duration::from_secs(15);
 const LISTEN_BACKLOG: i32 = i32::MAX;
 
 /// A socket with no one peer is routed as for a global address of its family, unless the address
@@ -62,9 +61,9 @@ fn domain_of(ip: IpAddr) -> Domain {
     }
 }
 
-fn keep_alive(secs: u32) -> Duration {
+fn keep_alive(secs: u32, default: Duration) -> Duration {
     if secs == 0 {
-        DEFAULT_KEEP_ALIVE
+        default
     } else {
         Duration::from_secs(u64::from(secs))
     }
@@ -239,8 +238,11 @@ impl Sockets {
             socket.set_keepalive(false)?;
         } else {
             let params = TcpKeepalive::new()
-                .with_time(keep_alive(opts.keep_alive_idle_secs))
-                .with_interval(keep_alive(opts.keep_alive_interval_secs));
+                .with_time(keep_alive(opts.keep_alive_idle_secs, KEEP_ALIVE_IDLE))
+                .with_interval(keep_alive(
+                    opts.keep_alive_interval_secs,
+                    KEEP_ALIVE_INTERVAL,
+                ));
             socket.set_tcp_keepalive(&params)?;
         }
         if opts.tfo
@@ -925,11 +927,44 @@ mod tests {
         };
         let stream = sockets(&platform).connect_tcp(addr, &opts).await.unwrap();
         assert!(stream.nodelay().unwrap());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let socket = socket2::SockRef::from(&stream);
+            assert_eq!(
+                socket.tcp_keepalive_time().unwrap(),
+                Duration::from_secs(30)
+            );
+            assert_eq!(
+                socket.tcp_keepalive_interval().unwrap(),
+                Duration::from_secs(10)
+            );
+        }
         let quiet = SockOpts {
             disable_keep_alive: true,
             ..SockOpts::default()
         };
         sockets(&platform).connect_tcp(addr, &quiet).await.unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn keep_alive_unset_or_zero_takes_five_minutes_idle_and_75_s_between_probes() {
+        let platform = Arc::new(FakePlatform::default());
+        let (_listener, addr) = loopback_listener().await;
+        let stream = sockets(&platform)
+            .connect_tcp(addr, &SockOpts::default())
+            .await
+            .unwrap();
+        let socket = socket2::SockRef::from(&stream);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(
+            socket.tcp_keepalive_time().unwrap(),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            socket.tcp_keepalive_interval().unwrap(),
+            Duration::from_secs(75)
+        );
     }
 
     #[tokio::test]

@@ -1,9 +1,8 @@
 use concord_engine::Rejection;
 use concord_engine::compose::{ComposeError, ComposeReport as EngineReport, Preview, Projection};
-use concord_engine::ops::{ProfileBase, ProfileOutbound, ProfileOutbounds as EngineOutbounds};
+use concord_engine::ops::{ProfileBase, ProfileOutbound};
 use concord_proto::types::{
-    ComposeReport, Issue, OutboundRef, ProfileInspect, ProfileOutbounds, ProfilePreview,
-    SectionPreview,
+    ComposeReport, Issue, OutboundRef, ProfileInspect, ProfilePreview, SectionPreview,
 };
 use concord_proto::{ApiError, ErrorData};
 
@@ -33,17 +32,6 @@ pub fn profile_inspect(base: ProfileBase) -> ProfileInspect {
 fn outbound_ref(outbound: ProfileOutbound) -> OutboundRef {
     let ProfileOutbound { name, kind } = outbound;
     OutboundRef { name, kind }
-}
-
-pub fn profile_outbounds(outbounds: EngineOutbounds) -> ProfileOutbounds {
-    let EngineOutbounds {
-        proxies,
-        proxy_groups,
-    } = outbounds;
-    ProfileOutbounds {
-        proxies: proxies.into_iter().map(outbound_ref).collect(),
-        proxy_groups: proxy_groups.into_iter().map(outbound_ref).collect(),
-    }
 }
 
 pub fn compose_report(report: EngineReport) -> ComposeReport {

@@ -60,7 +60,6 @@ pub const T2_PROXY_TYPES: &[&str] = &["tailscale", "zerotier", "sudoku", "trustt
 const T0_NETWORKS: &[&str] = &["ws", "grpc", "h2", "http"];
 const T1_NETWORKS: &[&str] = &["xhttp", "httpupgrade"];
 const T2_NETWORKS: &[&str] = &["mkcp", "kcp", "mekya"];
-const T2_TLS_KEYS: &[&str] = &["restls-opts", "tlsmirror-opts"];
 const T0_SS_PLUGINS: &[&str] = &["obfs", "v2ray-plugin"];
 const T1_SS_PLUGINS: &[&str] = &["shadow-tls", "jls", "gost-plugin"];
 const T2_SS_PLUGINS: &[&str] = &["restls", "kcptun"];
@@ -121,6 +120,27 @@ impl From<ConfigError> for Fail {
 }
 
 type R<T> = std::result::Result<T, Fail>;
+
+/// mihomo builds no Restls layer while all three are empty (`RestlsOptions.Parse`).
+fn restls_asked(f: &mut Fields<'_>) -> R<bool> {
+    let Some(mut o) = f.sub("restls-opts")? else {
+        return Ok(false);
+    };
+    for key in ["password", "version-hint", "restls-script"] {
+        if !o.string(key)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// mihomo builds no TLSMirror layer without a primary key (`TLSMirrorOptions.Build`).
+fn tlsmirror_asked(f: &mut Fields<'_>) -> R<bool> {
+    let Some(mut o) = f.sub("tlsmirror-opts")? else {
+        return Ok(false);
+    };
+    Ok(!o.string("primary-key")?.is_empty())
+}
 
 fn quarantine<T>(reason: impl Into<String>) -> R<T> {
     Err(Fail::Quarantine(reason.into()))
@@ -184,14 +204,21 @@ fn parse_typed(
     if !caps.proxy_types.contains(&type_name) {
         return quarantine(format!("proxy type '{type_name}' is not implemented yet"));
     }
-    for key in T2_TLS_KEYS {
-        if f.has(key) {
-            return quarantine(format!("option '{key}' is not supported by this core"));
+    if matches!(type_name, "vmess" | "vless" | "trojan" | "anytls") {
+        if restls_asked(f)? {
+            return quarantine("option 'restls-opts' is not supported by this core");
         }
-    }
-    if !matches!(type_name, "vmess" | "vless" | "trojan" | "anytls") {
+    } else {
         f.ignore("shadow-tls-opts", "this type does not use ShadowTLS");
         f.ignore("jls-opts", "this type does not use JLS");
+        f.ignore("restls-opts", "this type does not use Restls");
+    }
+    if type_name == "vmess" {
+        if tlsmirror_asked(f)? {
+            return quarantine("option 'tlsmirror-opts' is not supported by this core");
+        }
+    } else {
+        f.ignore("tlsmirror-opts", "this type does not use TLSMirror");
     }
     let common = common_opts(f)?;
     let smux = smux_opts(f, caps)?;
@@ -758,10 +785,75 @@ mod tests {
 
     #[test]
     fn download_settings_with_a_tls_layer_this_core_lacks_set_the_node_aside() {
-        for key in ["restls-opts", "tlsmirror-opts"] {
+        let node = json!({"name": "e", "type": "vless", "server": "x", "port": 1, "uuid": "u", "network": "xhttp",
+            "xhttp-opts": {"download-settings": {"restls-opts": {"password": "p"}}}});
+        assert!(quarantined(node).contains("download-settings.restls-opts"));
+    }
+
+    #[test]
+    fn download_settings_read_past_an_empty_restls_and_any_tlsmirror() {
+        for (key, value) in [
+            ("restls-opts", json!({})),
+            (
+                "restls-opts",
+                json!({"password": "", "version-hint": "", "restls-script": ""}),
+            ),
+            ("tlsmirror-opts", json!({"primary-key": "k"})),
+        ] {
             let node = json!({"name": "e", "type": "vless", "server": "x", "port": 1, "uuid": "u", "network": "xhttp",
-                "xhttp-opts": {"download-settings": {key: {"password": "p"}}}});
-            assert!(quarantined(node).contains(&format!("download-settings.{key}")));
+                "xhttp-opts": {"download-settings": {key: value}}});
+            def(node);
+        }
+    }
+
+    #[test]
+    fn an_empty_restls_or_tlsmirror_value_is_no_layer() {
+        let vmess = json!({"name": "n", "type": "vmess", "server": "x", "port": 1, "uuid": "u", "cipher": "auto"});
+        let restls_users = [
+            vmess.clone(),
+            json!({"name": "n", "type": "vless", "server": "x", "port": 1, "uuid": "u"}),
+            json!({"name": "n", "type": "trojan", "server": "x", "port": 1, "password": "p"}),
+            json!({"name": "n", "type": "anytls", "server": "x", "port": 1, "password": "p"}),
+        ];
+        for node in &restls_users {
+            for value in [
+                json!(null),
+                json!({}),
+                json!({"password": "", "version-hint": "", "restls-script": ""}),
+            ] {
+                let mut node = node.clone();
+                node["restls-opts"] = value;
+                def(node);
+            }
+        }
+        for value in [
+            json!({}),
+            json!({"primary-key": "", "sequence-watermarking-enabled": true}),
+        ] {
+            let mut node = vmess.clone();
+            node["tlsmirror-opts"] = value;
+            def(node);
+        }
+    }
+
+    #[test]
+    fn a_type_that_has_no_restls_or_tlsmirror_reads_past_them() {
+        for (node, key, value) in [
+            (
+                json!({"name": "n", "type": "ss", "server": "x", "port": 1, "cipher": "aes-128-gcm", "password": "p"}),
+                "restls-opts",
+                json!({"password": "p"}),
+            ),
+            (
+                json!({"name": "n", "type": "trojan", "server": "x", "port": 1, "password": "p"}),
+                "tlsmirror-opts",
+                json!({"primary-key": "k"}),
+            ),
+        ] {
+            let mut node = node;
+            node[key] = value;
+            let notes = texts(&def(node));
+            assert!(notes.iter().any(|note| note.contains(key)), "{notes:?}");
         }
     }
 
@@ -944,8 +1036,8 @@ mod tests {
             ("network", json!("mkcp")),
             ("network", json!("mekya")),
             ("network", json!("kcp")),
-            ("restls-opts", json!({})),
-            ("tlsmirror-opts", json!({})),
+            ("restls-opts", json!({"version-hint": "tls13"})),
+            ("tlsmirror-opts", json!({"primary-key": "k"})),
         ] {
             let mut proxy = base.clone();
             proxy[key] = value;

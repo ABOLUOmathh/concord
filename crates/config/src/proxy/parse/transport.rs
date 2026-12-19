@@ -73,13 +73,10 @@ fn opt_text(f: &mut Fields<'_>, key: &str) -> R<Option<String>> {
 }
 
 fn xhttp_download(mut d: Fields<'_>, caps: &Capabilities) -> R<XhttpDownload> {
-    for key in T2_TLS_KEYS {
-        if d.has(key) {
-            return quarantine(format!(
-                "option 'download-settings.{key}' is not supported by this core"
-            ));
-        }
+    if restls_asked(&mut d)? {
+        return quarantine("option 'download-settings.restls-opts' is not supported by this core");
     }
+    d.ignore("tlsmirror-opts", "download settings do not use TLSMirror");
     let headers = if d.has("headers") {
         Some(headers(&mut d, "headers")?)
     } else {

@@ -164,17 +164,6 @@
       }
     },
     {
-      "name": "config.read",
-      "kind": "unary",
-      "exec": "concurrent",
-      "params": {
-        "$ref": "#/$defs/ConfigReadParams"
-      },
-      "result": {
-        "$ref": "#/$defs/ConfigReadResult"
-      }
-    },
-    {
       "name": "profile.inspect",
       "kind": "unary",
       "exec": "concurrent",
@@ -194,28 +183,6 @@
       },
       "result": {
         "$ref": "#/$defs/ProfilePreview"
-      }
-    },
-    {
-      "name": "profile.outbounds",
-      "kind": "unary",
-      "exec": "concurrent",
-      "params": {
-        "$ref": "#/$defs/ProfileParams"
-      },
-      "result": {
-        "$ref": "#/$defs/ProfileOutbounds"
-      }
-    },
-    {
-      "name": "profile.build",
-      "kind": "unary",
-      "exec": "concurrent",
-      "params": {
-        "$ref": "#/$defs/ProfileBuildParams"
-      },
-      "result": {
-        "$ref": "#/$defs/TextResult"
       }
     },
     {
@@ -2074,67 +2041,6 @@
         {
           "type": "object",
           "properties": {
-            "merged": {
-              "description": "What an apply of a host's own profile takes besides the profile.",
-              "type": "object",
-              "properties": {
-                "path": {
-                  "type": "string"
-                },
-                "overlay": true,
-                "selection": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "default": {}
-                },
-                "options": {
-                  "$ref": "#/$defs/Options",
-                  "default": {
-                    "testUrl": "",
-                    "skipCertVerify": false,
-                    "delayTestTimeout": 0,
-                    "mitmCapture": false
-                  }
-                },
-                "host": {
-                  "description": "Applied with the profile, so a core a host started without patching it holds them\nfrom its first connection on. Absent keeps what is in force, as a patch does.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/HostSettings"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "tailscaleInbound": {
-                  "description": "The ports tailnet peers may reach on this device's loopback, whole: absent opens\nnone. A core a host drives takes them from here only, never from the profile.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/TailscaleInbound"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "path"
-              ]
-            }
-          },
-          "required": [
-            "merged"
-          ],
-          "additionalProperties": false,
-          "description": "A profile file, inside the home directory for a core running elevated, with the host's\noverlay merged over it: the profile gives only `proxies`, `proxy-groups`, `sub-rules`\nand `rules`; every other key, the listeners included, comes from the overlay. Rules\nlisted there go before the profile's. One that does not load leaves the built-in\ndefault, reported as rejected."
-        },
-        {
-          "type": "object",
-          "properties": {
             "whole": {
               "description": "What an apply of a host's own profile takes besides the profile.",
               "type": "object",
@@ -2190,7 +2096,7 @@
             "whole"
           ],
           "additionalProperties": false,
-          "description": "A file that is the whole profile, read as `merged` reads its file. One that does not load\nleaves the built-in default, reported as rejected."
+          "description": "A file that is the whole profile, inside the home directory for a core running elevated.\nOne that does not load leaves the built-in default, reported as rejected."
         },
         {
           "type": "object",
@@ -3270,44 +3176,6 @@
         }
       }
     },
-    "ConfigReadParams": {
-      "type": "object",
-      "properties": {
-        "profile": {
-          "$ref": "#/$defs/ProfileRef"
-        },
-        "output": {
-          "$ref": "#/$defs/Output",
-          "default": {
-            "inline": true
-          }
-        }
-      },
-      "required": [
-        "profile"
-      ]
-    },
-    "ConfigReadResult": {
-      "type": "object",
-      "properties": {
-        "config": true,
-        "file": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "size": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0,
-          "description": "Bytes written, for a file output."
-        }
-      }
-    },
     "ProfileParams": {
       "type": "object",
       "properties": {
@@ -3465,46 +3333,6 @@
           ]
         }
       }
-    },
-    "ProfileOutbounds": {
-      "type": "object",
-      "properties": {
-        "proxies": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/OutboundRef"
-          }
-        },
-        "proxyGroups": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/OutboundRef"
-          }
-        }
-      },
-      "required": [
-        "proxies",
-        "proxyGroups"
-      ]
-    },
-    "ProfileBuildParams": {
-      "type": "object",
-      "properties": {
-        "profile": {
-          "$ref": "#/$defs/ProfileRef"
-        },
-        "overlay": true,
-        "output": {
-          "$ref": "#/$defs/Output",
-          "default": {
-            "inline": true
-          }
-        }
-      },
-      "required": [
-        "profile",
-        "overlay"
-      ]
     },
     "ClearEffectParams": {
       "type": "object",

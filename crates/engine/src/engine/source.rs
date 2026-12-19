@@ -76,19 +76,6 @@ impl Engine {
                 None,
             ),
             ProfileSource::Replay { legacy } => (Requested::Replay(legacy), None),
-            ProfileSource::Merged { path, overlay } => {
-                self.lifetime.still(ticket)?;
-                let name = path.clone();
-                let (home, read) = self
-                    .read_in_home(move |home| home.read_caller(&name, ops::PROFILE_FILE_LIMIT))
-                    .await?;
-                let source = apply::Source::Merged {
-                    path,
-                    read,
-                    overlay,
-                };
-                (profile(source), Some(home))
-            }
             ProfileSource::Recipe(recipe) => {
                 self.lifetime.still(ticket)?;
                 let home = self.home_dir()?;

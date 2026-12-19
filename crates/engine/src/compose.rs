@@ -181,7 +181,9 @@ impl crate::Engine {
                     whole.then(|| concord_config::raw_to_yaml(&raw)),
                     Some(crate::apply::profile_digest(&crate::apply::host_text(&raw))),
                 ),
-                Err(err) if whole => return Err(Failure::Config(err)),
+                Err(err) if whole => {
+                    return Err(Failure::Compose(ComposeError::at(Stage::Load)(err)));
+                }
                 Err(_) => (None, None),
             };
             Ok(Preview {

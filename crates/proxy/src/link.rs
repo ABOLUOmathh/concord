@@ -360,12 +360,7 @@ pub(crate) fn build_link(spec: LinkSpec<'_>, ctx: &BuildCtx) -> Result<Link, Bui
             ..ws_options(ws)
         })),
         Transport::Http(http) => Some(Layer::Http(http_obfs_options(http))),
-        Transport::H2(h2) => {
-            if !tls_on {
-                return Err(BuildError::invalid("the h2 network requires tls"));
-            }
-            Some(Layer::H2(h2_options(h2, ctx)))
-        }
+        Transport::H2(h2) => Some(Layer::H2(h2_options(h2, ctx))),
         Transport::Grpc(grpc) => {
             let secure = secure_for(alpn.clone(), &sni)?;
             let target = (&egress, &server_addr, ctx);
@@ -774,6 +769,47 @@ mod tests {
             ),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "a loopback h2c server")]
+    async fn h2_without_tls_speaks_http2_in_the_clear() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (io, _) = listener.accept().await.unwrap();
+            let mut conn = h2::server::handshake(io).await.unwrap();
+            let (request, respond) = conn.accept().await.unwrap().unwrap();
+            tokio::spawn(async move { while conn.accept().await.is_some() {} });
+            let (head, mut body) = request.into_parts();
+            let data = body.data().await.unwrap().unwrap();
+            drop(respond);
+            (head.method, head.uri, data)
+        });
+        let outbound = crate::testing::outbound(&json!({"name": "n", "type": "vless",
+            "server": "127.0.0.1", "port": port, "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811",
+            "network": "h2", "h2-opts": {"host": ["h.test"], "path": "/p"}}));
+        let env = crate::testing::test_env();
+        let cx = DialCx::new(&env, Initiator::Direct, None);
+
+        let mut stream = outbound
+            .connect(&cx, &Address::new("a.test", 80))
+            .await
+            .unwrap();
+        stream.write_all(b"x").await.unwrap();
+        stream.flush().await.unwrap();
+
+        let (method, uri, data) = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("the server saw the request")
+            .unwrap();
+        assert_eq!(method, http::Method::PUT);
+        assert_eq!(uri.scheme_str(), Some("https"));
+        assert_eq!(uri.authority().map(|a| a.as_str()), Some("h.test"));
+        assert_eq!(uri.path(), "/p");
+        assert!(!data.is_empty());
     }
 
     #[test]

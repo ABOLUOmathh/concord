@@ -1,4 +1,3 @@
-use std::io;
 use std::sync::Arc;
 
 use concord_config::mitm::modules::{ModuleTexts, Unreadable};
@@ -26,11 +25,6 @@ enum Saves {
 /// A [`ProfileSource`](crate::ProfileSource) once every file its caller names has been read.
 pub(crate) enum Source {
     Working,
-    Merged {
-        path: String,
-        read: io::Result<Vec<u8>>,
-        overlay: String,
-    },
     Replacement {
         document: Document,
         text: Vec<u8>,
@@ -58,13 +52,6 @@ pub(crate) struct Read {
     pub(crate) save: Option<ToSave>,
     pub(crate) report: Option<ComposeReport>,
     pub(crate) digest: Option<String>,
-}
-
-fn merged(path: String, read: io::Result<Vec<u8>>, overlay: &str) -> Staged {
-    let source_bytes = read.map_err(|source| ApplyError::Open { path, source })?;
-    let merged = concord_config::merge_document(&source_bytes, overlay, None)?;
-    drop(source_bytes);
-    Ok((RawConfig::from_document(merged)?, Saves::Parsed))
 }
 
 fn working(home: &HomeDir, path: &std::path::Path) -> Staged {
@@ -130,11 +117,6 @@ pub(crate) async fn read_profile(
                 let staged = working(&home, &path).map(|(raw, _)| (raw, saves));
                 (staged, false)
             }
-            Source::Merged {
-                path,
-                read,
-                overlay,
-            } => (merged(path, read, &overlay), false),
             Source::Whole(Err(err), _) => (Err(ApplyError::from(err)), false),
             Source::Whole(Ok(Document::Profile(document)), text) => {
                 let raw = RawConfig::from_document(document).map_err(ApplyError::from);

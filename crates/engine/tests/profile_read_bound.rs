@@ -68,13 +68,12 @@ async fn the_working_profile_a_core_starts_from() {
 }
 
 #[tokio::test]
-async fn a_profile_a_merge_reads() {
+async fn a_profile_a_host_applies_whole() {
     let home = tempfile::tempdir().unwrap();
     let engine = engine(home.path()).await;
-    let path = oversized(&home.path().join("merged.yaml"));
-    let source = ProfileSource::Merged {
+    let path = oversized(&home.path().join("whole.yaml"));
+    let source = ProfileSource::Whole {
         path: path.to_str().unwrap().to_string(),
-        overlay: String::new(),
     };
     let err = setup_error(&engine, source).await;
     assert!(err.contains(REFUSED), "{err}");

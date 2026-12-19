@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use concord_config::proxy::ProxyParse;
 use concord_config::{Map, Platform, crypt, filter, parse_proxy, parse_raw, share_link};
-pub use concord_config::{ProfileBase, ProfileOutbound, ProfileOutbounds};
+pub use concord_config::{ProfileBase, ProfileOutbound};
 use concord_platform::{CallerScope, HomeDir};
 use serde_json::Value;
 
@@ -191,15 +191,6 @@ fn unloaded(staged: bool) -> impl Fn(concord_config::ConfigError) -> Failure {
     }
 }
 
-pub async fn read_config(scope: CallerScope, path: String) -> Result<Value, Failure> {
-    on_parse_stack(move || {
-        let bytes = read_yaml(&scope, &path)?;
-        let raw = parse_raw(&bytes).map_err(Failure::Config)?;
-        Ok(raw.to_json())
-    })
-    .await?
-}
-
 /// The mapping a configured node was written with, as `config.yaml` has it now.
 pub(crate) fn configured_proxy(
     home: &HomeDir,
@@ -239,29 +230,6 @@ pub async fn profile_base(scope: CallerScope, path: String) -> Result<ProfileBas
     on_parse_stack(move || {
         let bytes = read_yaml(&scope, &path)?;
         concord_config::profile_base(&bytes, None).map_err(Failure::Config)
-    })
-    .await?
-}
-
-pub async fn profile_outbounds(
-    scope: CallerScope,
-    path: String,
-) -> Result<ProfileOutbounds, Failure> {
-    on_parse_stack(move || {
-        let bytes = read_yaml(&scope, &path)?;
-        concord_config::profile_outbounds(&bytes, None).map_err(Failure::Config)
-    })
-    .await?
-}
-
-pub async fn merge_profile(
-    scope: CallerScope,
-    path: String,
-    overlay: String,
-) -> Result<String, Failure> {
-    on_parse_stack(move || {
-        let bytes = read_yaml(&scope, &path)?;
-        concord_config::merge_profile(&bytes, &overlay, None).map_err(Failure::Config)
     })
     .await?
 }
@@ -567,7 +535,7 @@ mod tests {
 
         // Embedded elevated core fails closed before core.init (home == None).
         assert!(
-            read_config(uninit_elevated.clone(), s(&ok_yaml))
+            profile_base(uninit_elevated.clone(), s(&ok_yaml))
                 .await
                 .is_err()
         );
@@ -589,23 +557,12 @@ mod tests {
                 .await
                 .is_ok()
         );
-        assert!(read_config(elevated.clone(), s(&ok_yaml)).await.is_ok());
         assert!(
             decrypt_config(elevated.clone(), s(&ok_yaml), String::new())
                 .await
                 .is_ok()
         );
         assert!(profile_base(elevated.clone(), s(&ok_yaml)).await.is_ok());
-        assert!(
-            profile_outbounds(elevated.clone(), s(&ok_yaml))
-                .await
-                .is_ok()
-        );
-        assert!(
-            merge_profile(elevated.clone(), s(&ok_yaml), "{}".into())
-                .await
-                .is_ok()
-        );
         assert!(convert_proxies(elevated.clone(), s(&ok_sub)).await.is_ok());
         assert!(dump_rule_set(elevated.clone(), s(&ok_mrs)).await.is_ok());
         assert!(
@@ -623,9 +580,9 @@ mod tests {
         );
 
         // Unprivileged embedded mode and Standalone mode keep external-path support.
-        assert!(read_config(unpriv, s(&ext_yaml)).await.is_ok());
+        assert!(profile_base(unpriv, s(&ext_yaml)).await.is_ok());
         assert!(
-            read_config(CallerScope::Standalone, s(&ext_yaml))
+            profile_base(CallerScope::Standalone, s(&ext_yaml))
                 .await
                 .is_ok()
         );
@@ -645,23 +602,12 @@ mod tests {
                     .await
                     .is_err()
             );
-            assert!(read_config(elevated.clone(), p.clone()).await.is_err());
             assert!(
                 decrypt_config(elevated.clone(), p.clone(), String::new())
                     .await
                     .is_err()
             );
             assert!(profile_base(elevated.clone(), p.clone()).await.is_err());
-            assert!(
-                profile_outbounds(elevated.clone(), p.clone())
-                    .await
-                    .is_err()
-            );
-            assert!(
-                merge_profile(elevated.clone(), p.clone(), "{}".into())
-                    .await
-                    .is_err()
-            );
             assert!(configured_proxy(&elevated_home, bad, "p1").is_err());
             assert!(
                 read_rule_set(

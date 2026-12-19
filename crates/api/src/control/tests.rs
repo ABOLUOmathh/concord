@@ -44,9 +44,8 @@ fn unsavable(home: &Path) -> ConfigApplyParams {
     std::fs::write(&profile, "rules:\n  - MATCH,DIRECT\n").unwrap();
     std::fs::create_dir(home.join("accepted.json")).unwrap();
     ConfigApplyParams {
-        source: ApplySource::Merged {
+        source: ApplySource::Whole {
             path: profile.to_str().unwrap().to_string(),
-            overlay: None,
             setup: ApplySetup::default(),
         },
     }

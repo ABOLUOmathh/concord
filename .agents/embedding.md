@@ -116,9 +116,9 @@ backed up, the refusal is dropped and the request times out on the host's side.
 
 ## Saved Apply
 
-Every `config.apply` names its `source`: `merged` (a profile file with an optional JSON overlay), `whole` (a file that
-is the whole config, such as the one a script returned), `compose` (a recipe, as `docs/usage.md` describes it),
-`fallback` (the built-in empty config, with the `reason` the host had for it) or `replay`. The first four carry, beside their own fields, the `selection`, `options`, `host` and
+Every `config.apply` names its `source`: `whole` (a file that is the whole config), `compose` (a recipe, as
+`docs/usage.md` describes it), `fallback` (the built-in empty config, with the `reason` the host had for it) or
+`replay`. The first three carry, beside their own fields, the `selection`, `options`, `host` and
 `tailscaleInbound` of the apply; `replay` carries only `platform` and `legacy`, and any other field there, even an
 empty one, makes the request invalid. While a host drives the core, an apply that is accepted, or rejected and
 replaced by the fallback, is saved before it takes effect: `<home>/accepted.json` names a body under
@@ -174,7 +174,7 @@ output is kept under `<home>/cache/compose/`, one file per source, and used agai
 source's rules and the core's build are the same; a build sets `CONCORD_BUILD_ID` to tell its builds of one version
 apart. `profile.preview` gives the `digest` an apply of the recipe would answer while its files stay as they are, and
 none while the profile it makes does not read; with `document: true` it also returns the whole profile as YAML, and
-refuses one that does not read. The digest covers the profile's text only, not the recipe,
+refuses one that does not read with `reason` `compose_load`. The digest covers the profile's text only, not the recipe,
 the apply's settings or the files the profile names, so a host that skips an apply on an equal digest also compares
 those. A core that skips an apply of a profile equal to the one in force is a later change.
 

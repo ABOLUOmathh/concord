@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use super::{Report, note, text_of};
 use crate::Map;
+use crate::base::is_match_rule;
 use crate::error::{ConfigError, Result};
-use crate::merge::is_match_rule;
 use crate::mesh::MeshConfig;
 use crate::yaml::ParsedDocument;
 

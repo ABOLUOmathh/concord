@@ -341,22 +341,6 @@ dto! {
         pub output: Output,
     }
 
-    pub struct ConfigReadParams {
-        pub profile: ProfileRef,
-        #[serde(default)]
-        pub output: Output,
-    }
-
-    pub struct ConfigReadResult {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub config: Option<Json>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub file: Option<String>,
-        /// Bytes written, for a file output.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub size: Option<u64>,
-    }
-
     pub struct ProfileParams {
         pub profile: ProfileRef,
     }
@@ -376,18 +360,6 @@ dto! {
         pub kind: String,
     }
 
-    pub struct ProfileOutbounds {
-        pub proxies: Vec<OutboundRef>,
-        pub proxy_groups: Vec<OutboundRef>,
-    }
-
-    pub struct ProfileBuildParams {
-        pub profile: ProfileRef,
-        pub overlay: Json,
-        #[serde(default)]
-        pub output: Output,
-    }
-
     pub struct ClearEffectParams {
         pub profile_id: i64,
     }
@@ -399,20 +371,8 @@ dto! {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ApplySource {
-    /// A profile file, inside the home directory for a core running elevated, with the host's
-    /// overlay merged over it: the profile gives only `proxies`, `proxy-groups`, `sub-rules`
-    /// and `rules`; every other key, the listeners included, comes from the overlay. Rules
-    /// listed there go before the profile's. One that does not load leaves the built-in
-    /// default, reported as rejected.
-    Merged {
-        path: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        overlay: Option<Json>,
-        #[serde(flatten)]
-        setup: ApplySetup,
-    },
-    /// A file that is the whole profile, read as `merged` reads its file. One that does not load
-    /// leaves the built-in default, reported as rejected.
+    /// A file that is the whole profile, inside the home directory for a core running elevated.
+    /// One that does not load leaves the built-in default, reported as rejected.
     Whole {
         path: String,
         #[serde(flatten)]

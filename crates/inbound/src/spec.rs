@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use concord_common::addr::unmap;
 use concord_common::cidr::IpCidrSet;
+use concord_platform::{KEEP_ALIVE_IDLE, KEEP_ALIVE_INTERVAL};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cidr {
@@ -268,11 +269,9 @@ pub(crate) struct Keepalive {
     pub(crate) interval: Duration,
 }
 
-const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(15);
-
-fn keepalive_secs(secs: u32) -> Duration {
+fn keepalive_secs(secs: u32, default: Duration) -> Duration {
     if secs == 0 {
-        DEFAULT_KEEPALIVE
+        default
     } else {
         Duration::from_secs(u64::from(secs))
     }
@@ -291,8 +290,8 @@ impl Policy {
             allowed: cidr_set(&spec.lan_allowed_ips),
             disallowed: cidr_set(&spec.lan_disallowed_ips),
             keepalive: spec.tcp_keepalive.then(|| Keepalive {
-                idle: keepalive_secs(spec.keepalive_idle_secs),
-                interval: keepalive_secs(spec.keepalive_interval_secs),
+                idle: keepalive_secs(spec.keepalive_idle_secs, KEEP_ALIVE_IDLE),
+                interval: keepalive_secs(spec.keepalive_interval_secs, KEEP_ALIVE_INTERVAL),
             }),
         }
     }
@@ -341,8 +340,8 @@ mod tests {
         let secs = Duration::from_secs;
         let mut spec = ListenSpec::default();
         let default = Keepalive {
-            idle: secs(15),
-            interval: secs(15),
+            idle: secs(300),
+            interval: secs(75),
         };
         assert_eq!(Policy::from_spec(&spec).keepalive, Some(default));
         spec.keepalive_idle_secs = 120;

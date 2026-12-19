@@ -146,28 +146,6 @@ async fn a_hosts_core_warns_about_a_profile_table_and_does_not_read_it() {
 }
 
 #[tokio::test]
-async fn an_overlay_cannot_add_ports_to_a_hosts_core() {
-    let rig = Rig::new(false).await;
-    let path = rig.home.path().join("sub.yaml");
-    std::fs::write(&path, with_table("{tcp: [22]}", "")).unwrap();
-    let ticket = rig.engine.life_ticket().unwrap();
-    let request = SetupRequest {
-        source: ProfileSource::Merged {
-            path: path.to_str().unwrap().to_owned(),
-            overlay: r#"{"mesh":{"tailscale":{"enable":true,"ephemeral":true,"inbound":{"tcp":[2222]}}}}"#
-                .to_owned(),
-        },
-        ..setup_request()
-    };
-    rig.engine
-        .setup_with(ticket, Origin::Host, request, None, None)
-        .await
-        .unwrap();
-    assert_eq!(rig.committed().await, Some(ports(&[], &[])));
-    rig.engine.shutdown().await;
-}
-
-#[tokio::test]
 async fn a_port_one_of_the_listeners_holds_is_refused_and_nothing_changes() {
     let rig = Rig::new(true).await;
     rig.standalone(&with_table("{tcp: [22]}", ""))

@@ -65,8 +65,7 @@ pub use self::mesh::{mesh_ping, mesh_status};
 pub use self::module::{module_status, module_view};
 pub use self::probe::{outbound_ip, service_item};
 pub use self::profile::{
-    compose_rejected, compose_report, profile_inspect, profile_outbounds, profile_preview,
-    rejected_at,
+    compose_rejected, compose_report, profile_inspect, profile_preview, rejected_at,
 };
 
 pub fn unix_millis(at: SystemTime) -> i64 {

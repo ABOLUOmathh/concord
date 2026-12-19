@@ -371,6 +371,8 @@ async fn a_preview_reads_what_a_recipe_makes_section_by_section() {
     assert_eq!(previewed.proxy_groups[0].name, "Proxy");
     assert_eq!(previewed.match_rules, ["MATCH,Proxy"]);
     assert_eq!((previewed.document, previewed.digest), (None, None));
+    let refused = preview(true).await.unwrap_err();
+    assert_eq!(rejected(&refused).0, Some("compose_load"), "{refused:?}");
     let dns = &previewed.sections["dns"];
     assert_eq!(dns.error.as_ref().unwrap().path.as_deref(), Some("/dns"));
     assert_eq!(

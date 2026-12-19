@@ -9,7 +9,6 @@ use concord_engine::{
 };
 use concord_proto::ApiError;
 use concord_proto::types::*;
-use serde_json::Value;
 
 use super::{Control, ControllerSettings, core_error, data_error};
 use crate::convert;
@@ -146,16 +145,6 @@ impl Control {
     ) -> Result<ConfigApplyResult, ApiError> {
         let ticket = self.life_ticket()?;
         let (source, setup) = match params.source {
-            ApplySource::Merged {
-                path,
-                overlay,
-                setup,
-            } => {
-                let overlay = overlay
-                    .map(|overlay| overlay.to_string())
-                    .unwrap_or_default();
-                (ProfileSource::Merged { path, overlay }, setup)
-            }
             ApplySource::Whole { path, setup } => (ProfileSource::Whole { path }, setup),
             ApplySource::Compose { compose, setup } => {
                 let recipe = super::compose::recipe_of(compose)?;
@@ -401,37 +390,6 @@ impl Control {
             .await
             .map_err(data_error)?;
         self.text_result(params.output, text)
-    }
-
-    pub(super) async fn config_read(
-        &self,
-        params: ConfigReadParams,
-    ) -> Result<ConfigReadResult, ApiError> {
-        let mut config = ops::read_config(self.read_scope(), params.profile.path)
-            .await
-            .map_err(data_error)?;
-        if let Value::Object(map) = &mut config
-            && let Some(rules) = map.remove("rule")
-        {
-            map.insert("rules".to_string(), rules);
-        }
-        match params.output {
-            Output::Inline { .. } => Ok(ConfigReadResult {
-                config: Some(config),
-                file: None,
-                size: None,
-            }),
-            Output::File { file } => {
-                let bytes = serde_json::to_vec(&config)
-                    .map_err(|err| ApiError::internal(err.to_string()))?;
-                let size = self.write_output(&file, &bytes)?;
-                Ok(ConfigReadResult {
-                    config: None,
-                    file: Some(file),
-                    size: Some(size),
-                })
-            }
-        }
     }
 }
 

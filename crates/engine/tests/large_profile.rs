@@ -125,10 +125,13 @@ fn stages_of_a_large_profile() {
         report("engine");
         engine
             .setup(SetupRequest {
-                source: concord_engine::ProfileSource::Merged {
-                    path: path.clone(),
-                    overlay: "mixed-port: 0\n".to_string(),
-                },
+                source: concord_engine::ProfileSource::Recipe(
+                    concord_engine::compose::Recipe::from_value(serde_json::json!({
+                        "source": {"path": path},
+                        "patch": [{"op": "replace", "path": "/mixed-port", "value": 0}],
+                    }))
+                    .unwrap(),
+                ),
                 selected: Default::default(),
                 options: Default::default(),
             })
@@ -144,65 +147,4 @@ fn stages_of_a_large_profile() {
         drop(engine);
         report("shut down");
     });
-}
-
-/// The same profile applied as `Merged` and then made by a recipe, each in a fresh engine:
-/// how long the apply took and the peak heap above what was live before it.
-#[test]
-#[ignore = "needs CONCORD_LARGE_PROFILE"]
-fn a_recipe_against_a_merge() {
-    const ROUNDS: usize = 5;
-    let path = std::env::var("CONCORD_LARGE_PROFILE").expect("CONCORD_LARGE_PROFILE");
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    for composed in [false, true].repeat(ROUNDS) {
-        let home = tempfile::tempdir().unwrap();
-        runtime.block_on(async {
-            let engine = Engine::new(EngineConfig {
-                sink: Arc::new(NoEvents),
-                host: concord_engine::HostProfile::native(),
-                platform: Arc::new(NativePlatform::new()),
-            });
-            engine
-                .init_async(home.path().to_str().unwrap(), 0)
-                .await
-                .unwrap();
-            PEAK.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
-            let before = LIVE.load(Ordering::Relaxed);
-            let started = std::time::Instant::now();
-            let source = if composed {
-                let recipe = concord_engine::compose::Recipe::from_value(serde_json::json!({
-                    "source": {"path": path},
-                    "patch": [{"op": "replace", "path": "/mixed-port", "value": 0}],
-                }))
-                .unwrap();
-                concord_engine::ProfileSource::Recipe(recipe)
-            } else {
-                concord_engine::ProfileSource::Merged {
-                    path: path.clone(),
-                    overlay: "mixed-port: 0\n".to_string(),
-                }
-            };
-            engine
-                .setup(SetupRequest {
-                    source,
-                    selected: Default::default(),
-                    options: Default::default(),
-                })
-                .await
-                .unwrap();
-            let took = started.elapsed();
-            let peak = PEAK.load(Ordering::Relaxed).saturating_sub(before);
-            println!(
-                "{:8} apply {:7.0} ms  peak above start {:8.1} MiB",
-                if composed { "compose" } else { "merged" },
-                took.as_secs_f64() * 1000.0,
-                peak as f64 / f64::from(1 << 20),
-            );
-            engine.shutdown().await;
-        });
-    }
 }

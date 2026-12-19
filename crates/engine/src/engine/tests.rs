@@ -504,8 +504,7 @@ async fn staged(
     source: ProfileSource,
 ) -> Option<concord_config::Profile> {
     let ticket = engine.life_ticket().unwrap();
-    let (requested, _) = engine.read_source(ticket, source).await.unwrap();
-    let Requested::Profile(own) = requested else {
+    let Ok((Requested::Profile(own), _)) = engine.read_source(ticket, source).await else {
         return None;
     };
     let OwnProfile {
@@ -1235,9 +1234,8 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
         staged(
             &engine,
             &home,
-            ProfileSource::Merged {
+            ProfileSource::Whole {
                 path: ext_cfg.to_string_lossy().into_owned(),
-                overlay: "{}".into()
             }
         )
         .await
@@ -1248,13 +1246,12 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
         staged(
             &engine,
             &home,
-            ProfileSource::Merged {
+            ProfileSource::Whole {
                 path: dir
                     .path()
                     .join("config.yaml")
                     .to_string_lossy()
                     .into_owned(),
-                overlay: "{}".into()
             }
         )
         .await
@@ -2350,9 +2347,8 @@ async fn a_host_apply_still_reading_its_file_holds_up_no_shutdown() {
     assert!(made.success());
     let apply = tokio::spawn({
         let engine = engine.clone();
-        let source = ProfileSource::Merged {
+        let source = ProfileSource::Whole {
             path: fifo.to_str().unwrap().to_string(),
-            overlay: "{}".into(),
         };
         async move {
             engine

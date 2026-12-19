@@ -325,6 +325,8 @@ impl Peer {
 
 async fn udp_service(ip: IpAddr) -> (UdpSocket, SocketAddr) {
     let socket = UdpSocket::bind((ip, 0)).await.unwrap();
+    // Some tests answer a flow that has closed, which Windows reports on the next receive.
+    concord_platform::prepare_udp_socket(&socket2::SockRef::from(&socket)).unwrap();
     let addr = socket.local_addr().unwrap();
     (socket, addr)
 }
@@ -468,7 +470,7 @@ async fn closing_the_association_ends_its_flows_and_refuses_new_ones() {
     client.send(&assoc, addr, b"again");
     let mut buf = [0; 16];
     let more = tokio::time::timeout(Duration::from_millis(300), service.recv_from(&mut buf)).await;
-    assert!(more.is_err());
+    assert!(more.is_err(), "{more:?}");
 }
 
 #[tokio::test]

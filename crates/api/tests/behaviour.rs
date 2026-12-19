@@ -405,7 +405,7 @@ async fn a_new_apply_cancels_the_old_check_and_starts_the_new_plan() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_apply_with_a_profile_and_a_json_overlay_leaves_a_config_that_loads_alone() {
+async fn an_apply_of_a_recipe_leaves_a_config_that_loads_alone() {
     let rig = Rig::new().await;
     std::fs::write(
         rig.home.join("profile.yaml"),
@@ -415,9 +415,14 @@ async fn an_apply_with_a_profile_and_a_json_overlay_leaves_a_config_that_loads_a
 
     rig.control
         .config_apply(ConfigApplyParams {
-            source: ApplySource::Merged {
-                path: rig.profile("profile.yaml").path,
-                overlay: Some(json!({"mode": "global", "rules": ["DOMAIN,first.test,DIRECT"]})),
+            source: ApplySource::Compose {
+                compose: json!({
+                    "source": {"path": rig.profile("profile.yaml").path},
+                    "patch": [
+                        {"op": "replace", "path": "/mode", "value": "global"},
+                        {"op": "prepend", "path": "/rules", "value": ["DOMAIN,first.test,DIRECT"]},
+                    ],
+                }),
                 setup: ApplySetup::default(),
             },
         })
@@ -477,9 +482,10 @@ async fn a_profile_with_a_wrongly_typed_key_is_rejected_when_it_is_read() {
             ),
         )
         .unwrap();
-        rig.control.config_read(ConfigReadParams {
-            profile: rig.profile("update.yaml"),
-            output: Output::default(),
+        rig.control.profile_preview(ProfilePreviewParams {
+            compose: json!({"source": {"path": rig.profile("update.yaml").path}}),
+            sections: Vec::new(),
+            document: true,
         })
     };
 
@@ -504,42 +510,39 @@ async fn a_large_result_goes_to_the_file_the_caller_names_and_only_inside_the_ho
     }
     text.push_str("  - MATCH,DIRECT\n");
     std::fs::write(rig.home.join("big.yaml"), &text).unwrap();
-    let read = |output| ConfigReadParams {
+    let read = |output| ConfigDecryptParams {
         profile: rig.profile("big.yaml"),
+        key: String::new(),
         output,
     };
 
     let inline = rig
         .control
-        .config_read(read(Output::default()))
+        .config_decrypt(read(Output::default()))
         .await
         .unwrap();
-    assert_eq!(
-        inline.config.unwrap()["rules"].as_array().unwrap().len(),
-        40_001
-    );
+    assert_eq!(inline.text.as_deref(), Some(text.as_str()));
     assert!(inline.file.is_none() && inline.size.is_none());
 
-    let target = rig.home.join("out").join("big.json");
+    let target = rig.home.join("out").join("big.yaml");
     let written = rig
         .control
-        .config_read(read(Output::File {
+        .config_decrypt(read(Output::File {
             file: target.to_str().unwrap().into(),
         }))
         .await
         .unwrap();
-    assert!(written.config.is_none());
+    assert!(written.text.is_none());
     assert_eq!(written.file.as_deref(), target.to_str());
     let bytes = std::fs::read(&target).unwrap();
     assert_eq!(written.size, Some(bytes.len() as u64));
-    let stored: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(stored["mode"], "rule");
+    assert_eq!(bytes, text.as_bytes());
 
     let outside = rig
         .control
-        .config_read(read(Output::File {
+        .config_decrypt(read(Output::File {
             file: std::env::temp_dir()
-                .join("concord-outside.json")
+                .join("concord-outside.yaml")
                 .to_str()
                 .unwrap()
                 .into(),
@@ -553,17 +556,6 @@ async fn a_large_result_goes_to_the_file_the_caller_names_and_only_inside_the_ho
         },
         "{outside:?}"
     );
-
-    let built = rig
-        .control
-        .profile_build(ProfileBuildParams {
-            profile: rig.profile("big.yaml"),
-            overlay: json!({"mode": "global"}),
-            output: Output::default(),
-        })
-        .await
-        .unwrap();
-    assert!(built.text.unwrap().contains("mode: global"));
     rig.finish().await;
 }
 
@@ -593,9 +585,8 @@ async fn a_missing_file_is_not_found_and_not_a_bare_message() {
     let rig = Rig::new().await;
     let error = rig
         .control
-        .config_read(ConfigReadParams {
+        .profile_inspect(ProfileParams {
             profile: rig.profile("absent.yaml"),
-            output: Output::default(),
         })
         .await
         .unwrap_err();
@@ -1242,7 +1233,7 @@ async fn an_apply_hands_the_host_settings_to_a_core_nobody_patched() {
     let profile = rig.home.join("profile.yaml");
     std::fs::write(
         &profile,
-        format!("mixed-port: {mixed}\nrules:\n  - MATCH,DIRECT\n"),
+        format!("mixed-port: {mixed}\nrules: not a list\n"),
     )
     .unwrap();
     let setup = ApplySetup {
@@ -1257,17 +1248,13 @@ async fn an_apply_hands_the_host_settings_to_a_core_nobody_patched() {
     let fell_back = rig
         .control
         .config_apply(ConfigApplyParams {
-            source: ApplySource::Merged {
+            source: ApplySource::Whole {
                 path: profile.to_str().unwrap().to_string(),
-                overlay: Some(serde_json::from_str(r#"{"rules": "not a list"}"#).unwrap()),
                 setup,
             },
         })
         .await;
-    assert!(
-        fell_back.is_err(),
-        "the overlay cannot merge into the profile"
-    );
+    assert!(fell_back.is_err(), "the profile does not load");
 
     rig.apply().await.unwrap();
     assert_eq!(
@@ -2824,15 +2811,6 @@ async fn the_profile_helpers_read_without_applying() {
     );
     assert_eq!(inspected.match_rules, ["MATCH,G"]);
     assert_eq!(inspected.digest.len(), 64);
-    let outbounds = rig
-        .control
-        .profile_outbounds(ProfileParams {
-            profile: rig.profile("p.yaml"),
-        })
-        .await
-        .unwrap();
-    assert_eq!(outbounds.proxies[0].name, "a");
-    assert_eq!(outbounds.proxy_groups[0].kind, "select");
     let invalid = rig
         .control
         .config_validate(ConfigValidateParams {
