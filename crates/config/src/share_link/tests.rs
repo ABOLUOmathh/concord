@@ -778,3 +778,64 @@ fn a_bad_query_pair_is_skipped_or_refuses_the_link_as_mihomo_reads_that_query() 
     assert_eq!(ssr("remarks=bm9kZQ")[0]["name"], "node");
     assert!(ssr("remarks=bm9kZQ&bad=%zz").is_empty());
 }
+
+const EH_LINK: &str = "vless://00112233-4455-6677-8899-aabbccddeeff@s.example:443?type=tcp&security=tls&e=1&h=03aabbcc#n";
+
+#[test]
+fn vless_link_carries_e_and_h() {
+    let node = &decode_link(EH_LINK)[0];
+    assert_eq!(node["e"], true);
+    assert_eq!(node["h"], "03aabbcc");
+}
+
+#[test]
+fn vless_link_e_accepts_words_and_digits() {
+    for (raw, want) in [
+        ("TRUE", true),
+        ("true", true),
+        ("0", false),
+        ("false", false),
+    ] {
+        let link = EH_LINK.replace("e=1", &format!("e={raw}"));
+        assert_eq!(decode_link(&link)[0]["e"], want, "{raw}");
+    }
+}
+
+#[test]
+fn vless_link_with_bad_e_or_h_is_skipped() {
+    for bad in [
+        EH_LINK.replace("e=1", "e=2"),
+        EH_LINK.replace("h=03aabbcc", "h=zz"),
+        EH_LINK.replace("h=03aabbcc", "h=abc"),
+    ] {
+        assert!(decode_link(&bad).is_empty(), "{bad}");
+    }
+}
+
+#[test]
+fn vless_link_without_e_h_has_no_such_keys() {
+    let plain =
+        "vless://00112233-4455-6677-8899-aabbccddeeff@s.example:443?type=tcp&security=tls#n";
+    let node = &decode_link(plain)[0];
+    assert!(node.get("e").is_none() && node.get("h").is_none());
+}
+
+#[test]
+fn vless_eh_round_trips_through_encode() {
+    let node = decode_link(EH_LINK).remove(0);
+    let link = encode_link(&node);
+    assert!(
+        link.contains("e=1") && link.contains("h=03aabbcc"),
+        "{link}"
+    );
+    let again = &decode_link(&link)[0];
+    assert_eq!(again["e"], true);
+    assert_eq!(again["h"], "03aabbcc");
+}
+
+#[test]
+fn vless_numeric_e_encodes_as_one() {
+    let mut node = decode_link(EH_LINK).remove(0);
+    node.insert("e".into(), json!(1));
+    assert!(encode_link(&node).contains("e=1"));
+}

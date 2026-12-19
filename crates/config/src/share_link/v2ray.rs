@@ -123,7 +123,32 @@ pub(super) fn decode_vless(
     }
     insert_text(&mut map, "flow", &link.get("flow").to_lowercase());
     insert_text(&mut map, "encryption", link.get("encryption"));
+    if eh_params(&link, &mut map).is_none() {
+        return;
+    }
     out.push(map);
+}
+
+/// The VLESS `e`/`h` extension, read as Sub-Store reads it: a value it rejects drops the link.
+fn eh_params(link: &Link, map: &mut Map) -> Option<()> {
+    if !link.all("e").is_empty() {
+        let e = match link.get("e").trim().to_ascii_lowercase().as_str() {
+            "1" | "true" => true,
+            "0" | "false" => false,
+            _ => return None,
+        };
+        map.insert("e".into(), Value::Bool(e));
+    }
+    if !link.all("h").is_empty() {
+        let h = link.get("h");
+        let hex =
+            !h.is_empty() && h.len().is_multiple_of(2) && h.bytes().all(|b| b.is_ascii_hexdigit());
+        if !hex {
+            return None;
+        }
+        map.insert("h".into(), Value::String(h.to_string()));
+    }
+    Some(())
 }
 
 fn v_share_link(

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::urlx::{EscapeMode, bracketed, escape, query_pairs, user_text, write_pairs};
 use crate::Map;
-use crate::lenient::scalar_text;
+use crate::lenient::{scalar_text, to_bool};
 
 #[derive(Clone, Copy)]
 struct Fields<'a>(Option<&'a Map>);
@@ -25,6 +25,10 @@ impl<'a> Fields<'a> {
             Some(Value::String(text)) => text == "true",
             _ => false,
         }
+    }
+
+    fn opt_bool(self, key: &str) -> Option<bool> {
+        self.0.and_then(|map| map.get(key)).and_then(to_bool)
     }
 
     fn sub(self, key: &str) -> Fields<'a> {
@@ -276,6 +280,10 @@ fn vless(f: Fields<'_>) -> String {
     let mut query = v_share_query(f);
     set_if(&mut query, "flow", f.str("flow"));
     set_if(&mut query, "encryption", f.str("encryption"));
+    if let Some(e) = f.opt_bool("e") {
+        set(&mut query, "e", if e { "1" } else { "0" });
+    }
+    set_if(&mut query, "h", f.str("h"));
     share_url(
         "vless",
         Some(user_text(&f.str("uuid"), None)),
