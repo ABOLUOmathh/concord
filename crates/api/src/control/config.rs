@@ -275,6 +275,7 @@ impl Control {
         match outcome {
             Outcome::Installed {
                 general,
+                external_ui,
                 controller,
             } => {
                 self.bus.gate().set_level(general.log_level);
@@ -285,6 +286,7 @@ impl Control {
                             .to_owned(),
                         secret: general.secret.clone(),
                         cors: general.external_controller_cors.clone(),
+                        external_ui: external_ui.cloned(),
                     });
                 } else {
                     if let (Some(address), Some(checked)) =

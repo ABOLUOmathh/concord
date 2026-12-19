@@ -39,23 +39,30 @@ impl Engine {
         let build =
             |profile| apply::build(&self.shared, previous, home, profile, selections, options);
         let loaded = loaded.and_then(|(limits, profile, save)| {
+            let external_ui = match ports {
+                peer_ports::Source::Profile => apply::external_ui::check(home, &profile.general)?,
+                _ => None,
+            };
             let peers = (ports.ports(&profile)?, ports.ignored(&profile));
-            Ok((limits, profile, save, peers))
+            Ok((limits, profile, save, external_ui, peers))
         });
         let err = match loaded {
-            Ok((limits, profile, save, (peer_ports, ignored))) => match build(profile).await {
-                Ok(mut built) => {
-                    built.applied.peer_ports = peer_ports;
-                    built.warnings.settled.extend(ignored);
-                    return Ok(Candidate {
-                        built,
-                        limits,
-                        save,
-                        rejected: None,
-                    });
+            Ok((limits, profile, save, external_ui, (peer_ports, ignored))) => {
+                match build(profile).await {
+                    Ok(mut built) => {
+                        built.applied.external_ui = external_ui;
+                        built.applied.peer_ports = peer_ports;
+                        built.warnings.settled.extend(ignored);
+                        return Ok(Candidate {
+                            built,
+                            limits,
+                            save,
+                            rejected: None,
+                        });
+                    }
+                    Err(err) => err,
                 }
-                Err(err) => err,
-            },
+            }
             Err(err) => err,
         };
         if keep_running {

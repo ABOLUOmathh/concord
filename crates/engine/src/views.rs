@@ -199,6 +199,14 @@ pub(crate) fn host_owns_controller(
             std::mem::take(&mut general.external_controller_cors)
                 != concord_config::general::ControllerCors::default(),
         ),
+        (
+            "external-ui",
+            !std::mem::take(&mut general.external_ui).is_empty(),
+        ),
+        (
+            "external-ui-name",
+            !std::mem::take(&mut general.external_ui_name).is_empty(),
+        ),
     ];
     for (key, _) in written.into_iter().filter(|(_, written)| *written) {
         tracing::info!("[Config] {key}: {MESSAGE}");
@@ -251,6 +259,27 @@ mod tests {
             .collect();
         assert_eq!(noted, [(Level::Info, "host_owned_key", "secret")]);
         assert!(general.secret.is_empty());
+    }
+
+    #[test]
+    fn each_external_ui_key_of_a_profile_is_cleared_for_a_host() {
+        use concord_config::general::General;
+        let dir = General {
+            external_ui: "ui".into(),
+            ..Default::default()
+        };
+        let name = General {
+            external_ui_name: "zash".into(),
+            ..Default::default()
+        };
+        for (key, mut general) in [("external-ui", dir), ("external-ui-name", name)] {
+            let mut warnings = Vec::new();
+            host_owns_controller(&mut general, &mut warnings);
+            assert_eq!(general.external_ui, "", "{key}");
+            assert_eq!(general.external_ui_name, "", "{key}");
+            let noted: Vec<_> = warnings.iter().map(WarningView::path).collect();
+            assert_eq!(noted, [key]);
+        }
     }
 
     #[test]

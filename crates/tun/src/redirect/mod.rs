@@ -54,9 +54,12 @@ pub fn redirect_backend() -> Backend {
     Backend::Nftables
 }
 
+/// Whether this build has `auto-redirect`; without it the key does nothing.
+pub const AUTO_REDIRECT: bool = cfg!(linux_host);
+
 /// Removes the `auto-redirect` rules that a process which was killed left on the host.
-#[cfg(linux_host)]
 pub async fn remove_stale_redirect() {
+    #[cfg(linux_host)]
     runtime::remove_stale().await;
 }
 

@@ -9,6 +9,7 @@ mod clock;
 mod connected_udp;
 mod cpus;
 mod exhaustion;
+pub mod file_server;
 mod home;
 mod icmp;
 mod identity;

@@ -75,6 +75,8 @@ pub struct General {
     pub external_controller: String,
     pub secret: String,
     pub external_controller_cors: ControllerCors,
+    pub external_ui: String,
+    pub external_ui_name: String,
     pub memory_watchdog: bool,
     pub memory_limit: u64,
     pub memory_safety_margin: u64,
@@ -112,12 +114,23 @@ impl Default for General {
             external_controller: String::new(),
             secret: String::new(),
             external_controller_cors: ControllerCors::default(),
+            external_ui: String::new(),
+            external_ui_name: String::new(),
             memory_watchdog: false,
             memory_limit: 0,
             memory_safety_margin: 0,
             memory_report_only: false,
         }
     }
+}
+
+/// Never refuses the profile: these count only when the core owns it, and a host's profile
+/// loads whatever they hold.
+fn text_or_skipped(f: &mut Fields<'_>, key: &str) -> String {
+    f.string(key).unwrap_or_else(|_| {
+        f.note_skipped(key, "expected a string");
+        String::new()
+    })
 }
 
 /// mihomo's `lan-allowed-ips` default (`config/config.go`, `UnmarshalRawConfig`).
@@ -207,6 +220,8 @@ impl General {
             f.loose("geo-update-interval", general.geo_update_interval)?;
         general.external_controller = f.string("external-controller")?;
         general.secret = f.string("secret")?;
+        general.external_ui = text_or_skipped(&mut f, "external-ui");
+        general.external_ui_name = text_or_skipped(&mut f, "external-ui-name");
         general.memory_watchdog = f.boolean("memory-watchdog")?;
         general.memory_limit = f.loose("memory-limit", 0)?;
         general.memory_safety_margin = f.loose("memory-safety-margin", 0)?;

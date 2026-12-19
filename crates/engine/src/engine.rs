@@ -141,6 +141,7 @@ pub enum Outcome<'a> {
     /// The request's own profile or patch is in force, as `general`.
     Installed {
         general: &'a concord_config::general::General,
+        external_ui: Option<&'a concord_platform::file_server::ServedDir>,
         /// The controller address a setup's peer ports were checked against. An update
         /// checks none.
         controller: Option<&'a str>,

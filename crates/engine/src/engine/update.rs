@@ -94,7 +94,6 @@ impl Engine {
             self.selected_file.close().await;
         }
         // Before the first init this engine has no TUN, and later ones remove their own rules.
-        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         if !self.initialized.load(Ordering::SeqCst) {
             concord_tun::remove_stale_redirect().await;
         }
@@ -357,6 +356,7 @@ impl Engine {
         if let Some(on_committed) = on_committed {
             on_committed(Outcome::Installed {
                 general: &applied.general,
+                external_ui: applied.external_ui.as_ref(),
                 controller: None,
             });
         }
@@ -497,6 +497,7 @@ impl Engine {
                 } else {
                     Outcome::Installed {
                         general: &applied_ref.general,
+                        external_ui: applied_ref.external_ui.as_ref(),
                         controller: Some(&controller),
                     }
                 });

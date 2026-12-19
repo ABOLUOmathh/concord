@@ -176,6 +176,20 @@ which defaults to the `MetaCubeX/meta-rules-dat` releases. Files placed there be
 The profile's `external-controller` and `secret` serve the Clash REST API, so dashboards such as metacubexd, zashboard
 and yacd connect as they do to other Clash cores. [compatibility.md](compatibility.md) lists the endpoints that differ.
 
+`concord run` can serve the dashboard itself. Unpack a dashboard's static build into a directory inside the home
+directory and point `external-ui` at it:
+
+```yaml
+external-controller: 127.0.0.1:9090
+secret: change-me
+external-ui: ui
+```
+
+With the files in `~/.config/concord/ui`, open `http://127.0.0.1:9090/ui/`. Concord does not download a dashboard.
+Everything in the directory is readable without the `secret`, so keep nothing else in it: pointing `external-ui` at
+the home directory itself serves `config.yaml`, with the `secret` in it. The API still requires the `secret`. The
+directory cannot pass through a symlink.
+
 ## Embedding
 
 An application can run Concord as a child process on desktop or load `libconcord.so` on Android, and drive it through

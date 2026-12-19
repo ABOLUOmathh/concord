@@ -656,9 +656,10 @@ mod tests {
 
     #[test]
     fn an_unsupported_key_left_empty_is_not_worth_a_warning() {
-        let empty = "external-ui: \"\"\nexternal-controller-tls: \"\"\ntun:\n  dns-mode: \"\"\nsniffer:\n  sniffing: null\n  port-whitelist: []\n";
+        let empty = "external-ui-url: \"\"\nexternal-controller-tls: \"\"\ntun:\n  dns-mode: \"\"\nsniffer:\n  sniffing: null\n  port-whitelist: []\n";
         assert!(loaded_warnings(empty).is_empty());
-        let set = "external-ui: ui\ntun:\n  endpoint-independent-nat: true\n";
+        let set =
+            "external-ui-url: https://a.test/ui.zip\ntun:\n  endpoint-independent-nat: true\n";
         assert_eq!(loaded_warnings(set).len(), 2);
     }
 

@@ -60,6 +60,8 @@ const SAMPLES: &[(&str, &str)] = &[
         "external-controller-cors",
         "external-controller-cors: {allow-origins: [\"https://a.test\"]}",
     ),
+    ("external-ui", "external-ui: dashboard"),
+    ("external-ui-name", "external-ui-name: zashboard"),
     ("proxies", "proxies: [{name: a, type: direct}]"),
     (
         "proxy-groups",

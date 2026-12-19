@@ -8,6 +8,7 @@ mod patch;
 mod routes;
 mod shapes;
 mod stream;
+mod ui;
 
 use std::convert::Infallible;
 use std::io;
@@ -100,6 +101,10 @@ async fn run(
         }
     }
     let routes = Arc::new(Routes {
+        ui: settings
+            .external_ui
+            .clone()
+            .map(|dir| ui::Ui::new(dir, sessions.clone())),
         control,
         sessions: sessions.clone(),
     });
@@ -159,10 +164,12 @@ async fn answer(
     if http::is_preflight(&method, &headers) {
         return http::preflight(&headers, cors);
     }
-    let mut response = if http::authorized(secret, &headers, request.uri()) {
-        routes.handle(request).await
-    } else {
-        http::unauthorized()
+    let mut response = match &routes.ui {
+        Some(ui) if ui::is_file_request(&method, request.uri()) => {
+            ui.answer(request.uri().clone(), headers.clone()).await
+        }
+        _ if http::authorized(secret, &headers, request.uri()) => routes.handle(request).await,
+        _ => http::unauthorized(),
     };
     http::cors(&headers, &method, cors, &mut response);
     response

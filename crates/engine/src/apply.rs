@@ -248,6 +248,8 @@ pub(crate) fn listen_spec(general: &General) -> ListenSpec {
 /// What one config needs for as long as it is in force.
 pub(crate) struct Applied {
     pub general: General,
+    /// The directory the profile serves under `/ui/`; only a core that owns its profile has one.
+    pub external_ui: Option<concord_platform::file_server::ServedDir>,
     pub ntp: NtpConfig,
     pub tun: TunConfig,
     pub tun_inet4: Option<Prefix>,
@@ -554,6 +556,7 @@ pub(crate) async fn build(
         ntp: profile.ntp,
         general: profile.general,
         mesh: mesh_spec,
+        external_ui: None,
         peer_ports: Default::default(),
         stop: CancellationToken::new(),
         carried,
@@ -719,6 +722,7 @@ fn user_agent(general: &General) -> String {
 }
 
 mod env;
+pub(crate) mod external_ui;
 mod profile;
 use env::{dial_env, stage_mesh, tailscale_spec};
 pub(crate) use profile::{Source, load, read_profile, save_profile};

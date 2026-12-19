@@ -50,6 +50,8 @@ pub struct ControllerSettings {
     pub address: String,
     pub secret: String,
     pub cors: ControllerCors,
+    /// The directory served under `/ui/`; only a profile the core owns sets it.
+    pub external_ui: Option<concord_engine::ServedDir>,
 }
 
 pub struct Control {

@@ -21,11 +21,9 @@ pub mod testing;
 pub use device::{Device, TunDevice};
 pub use dns::{DnsHijack, DnsMatcher, DnsRuleError};
 pub use options::{IdRange, Prefix, TunOptions};
-#[cfg(linux_host)]
-pub use redirect::remove_stale_redirect;
 pub use redirect::{
-    AddressSets, Backend, Marks, REDIRECT_OFF, Redirect, RedirectOptions, Refusal,
-    redirect_backend, settle,
+    AUTO_REDIRECT, AddressSets, Backend, Marks, REDIRECT_OFF, Redirect, RedirectOptions, Refusal,
+    redirect_backend, remove_stale_redirect, settle,
 };
 pub use runner::{
     DeviceSource, Finished, SelfExclusion, StackExit, StartError, StartStep, Starting, TunDeps,

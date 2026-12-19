@@ -36,6 +36,7 @@ pub use concord_group::{
     DelayRecord, DelayTarget, GroupView, HealthSnapshot, NodeStateView, NodeView, ProxyView,
     ProxyViews, SelectError, StatusRanges, UrlHealth,
 };
+pub use concord_platform::file_server::ServedDir;
 pub use concord_platform::{CallerScope, HomeDir};
 pub use engine::ListedProxyProvider;
 pub use engine::is_geox_key;
