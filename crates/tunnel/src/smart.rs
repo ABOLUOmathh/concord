@@ -470,7 +470,7 @@ rules: ['DOMAIN,nested.org,outer', 'MATCH,s']"
                 let (mut client, stream) = tokio::io::duplex(64);
                 client.write_u8(TLS_RECORD).await.unwrap();
                 client.shutdown().await.unwrap();
-                crate::tcp::handle(inner, meta, Box::new(stream), None).await;
+                crate::tcp::handle(inner, meta, Box::new(stream), None, None).await;
                 assert_eq!(client.read_u8().await.unwrap(), 1);
             })
         };

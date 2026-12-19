@@ -760,8 +760,9 @@ Concord already takes these from the references; keep them unless the reference 
   on wire `ATYP_DOMAIN`, unknown `ATYP`, or incompatible cross-family declarations other than
   unspecified-address fallback to the TCP peer IP and cross-family loopback port-0 fallback to loopback;
   `0x02` on multicast/broadcast/LAN deny/cross-IP handshake-auth policy violations; `0x01` on `MAX_ASSOCS`
-  cap or bind error; `0x07` when `udp: false`), latches the first valid datagram on port 0 without additional
-  UDP authentication, and revokes write-back admission by expiring `RelayOut`'s deadline: the idle timer
+  cap or bind error; `0x07` when `udp: false`), sends replies to the source of the latest admitted datagram
+  as `sing` `03a6cce6` `serverPacketConn` does (`common/bufio/bind.go:135-151`; `RelayOut::try_admit` records it
+  under the deadline's lock) without additional UDP authentication, and revokes write-back admission by expiring `RelayOut`'s deadline: the idle timer
   (`RelayOut::idle_expired`) finds it passed under the lock, and every way out of the relay (that, TCP control
   closure, task cancellation) runs `RelayOut::stop` through `StopOnDrop`, while the receive loop refuses expired
   packets via `RelayOut::try_admit`.
@@ -770,7 +771,8 @@ Concord already takes these from the references; keep them unless the reference 
   `FlowHandler` fallbacks without `open_udp_assoc` use `BoundHandler` whose `close()` is a no-op while reply
   admission is still revoked); the relay loops and the sole relay `UdpSocket` are dropped with the relay.
   `concurrent_same_ip_associations_keep_distinct_users_and_flow_ids`,
-  `unassociated_client_on_same_ip_is_rejected`,
+  `a_declared_port_admits_only_itself_and_port_zero_replies_to_the_latest_source`,
+  `a_reply_handed_out_before_the_client_moves_reaches_where_it_moved`,
   `closing_control_connection_rejects_in_flight_replies_and_frees_relay_port`,
   `reusing_client_udp_endpoint_in_new_association_gets_new_conn_and_user`,
   `named_socks_listener_with_udp_disabled_rejects_udp_associate`,

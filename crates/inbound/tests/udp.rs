@@ -391,7 +391,7 @@ async fn concurrent_same_ip_associations_keep_distinct_users_and_flow_ids() {
 }
 
 #[tokio::test]
-async fn unassociated_client_on_same_ip_is_rejected() {
+async fn a_declared_port_admits_only_itself_and_port_zero_replies_to_the_latest_source() {
     let run = start(mixed(), Fake::echo()).await;
     let tcp = run.addr(ListenerKind::Mixed).await;
     let header = [0, 0, 0, 1, 1, 2, 3, 4, 0, 53];
@@ -419,11 +419,45 @@ async fn unassociated_client_on_same_ip_is_rejected() {
         .unwrap();
     assert_eq!(recv(&pinned_sock).await, datagram(&header, b"ok2"));
     stranger
-        .send_to(&datagram(&header, b"spoof2"), relay2)
+        .send_to(&datagram(&header, b"moved"), relay2)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(run.fake.datagram_count(), 2);
+    assert_eq!(recv(&stranger).await, datagram(&header, b"moved"));
+    assert_eq!(run.fake.datagram_count(), 3);
+}
+
+#[tokio::test]
+async fn a_reply_handed_out_before_the_client_moves_reaches_where_it_moved() {
+    let sessions = std::sync::Arc::new(Sessions::default());
+    let listeners = concord_inbound::Listeners::new();
+    assert!(
+        open(&listeners, &mixed(), sessions.clone())
+            .await
+            .is_empty()
+    );
+    let tcp = listeners.bound().await[0].addr;
+    let (_control, relay) = associate(tcp).await;
+    let header = [0, 0, 0, 1, 1, 2, 3, 4, 0, 53];
+    let before = client_socket().await;
+    before
+        .send_to(&datagram(&header, b"before"), relay)
+        .await
+        .unwrap();
+    wait_for(|| lock(&sessions.replies).len() == 1).await;
+    let reply = lock(&sessions.replies)[0].clone();
+
+    let moved = client_socket().await;
+    moved
+        .send_to(&datagram(&header, b"after"), relay)
+        .await
+        .unwrap();
+    wait_for(|| lock(&sessions.replies).len() == 2).await;
+    let from = Address::new("1.2.3.4", 53);
+    std::future::poll_fn(|cx| reply.poll_write_back(cx, b"late", &from))
+        .await
+        .unwrap();
+    assert_eq!(recv(&moved).await, datagram(&header, b"late"));
+    stop_listeners(&listeners).await;
 }
 
 #[tokio::test]

@@ -635,8 +635,21 @@ async fn a_profile_that_fails_to_build_leaves_geo_urls_user_agent_and_trust_in_f
 
 /// Sends a SOCKS5 request for `target` with `command` (1 connect, 3 UDP associate) and returns
 /// the stream with the address the reply binds.
-#[expect(clippy::disallowed_methods, reason = "a client outside the core")]
 pub(super) async fn socks(port: u16, command: u8, target: SocketAddr) -> (TcpStream, SocketAddr) {
+    let mut client = socks_request(port, command, target).await;
+    let mut reply = [0; 10];
+    client.read_exact(&mut reply).await.unwrap();
+    assert_eq!(reply[1], 0);
+    let bound = SocketAddr::from((
+        [reply[4], reply[5], reply[6], reply[7]],
+        u16::from_be_bytes([reply[8], reply[9]]),
+    ));
+    (client, bound)
+}
+
+/// A client that has sent its SOCKS5 request; a CONNECT hears back once its dial is done.
+#[expect(clippy::disallowed_methods, reason = "a client outside the core")]
+async fn socks_request(port: u16, command: u8, target: SocketAddr) -> TcpStream {
     let SocketAddr::V4(v4) = target else {
         panic!("IPv4 expected")
     };
@@ -648,14 +661,7 @@ pub(super) async fn socks(port: u16, command: u8, target: SocketAddr) -> (TcpStr
     request.extend_from_slice(&v4.ip().octets());
     request.extend_from_slice(&v4.port().to_be_bytes());
     client.write_all(&request).await.unwrap();
-    let mut reply = [0; 10];
-    client.read_exact(&mut reply).await.unwrap();
-    assert_eq!(reply[1], 0);
-    let bound = SocketAddr::from((
-        [reply[4], reply[5], reply[6], reply[7]],
-        u16::from_be_bytes([reply[8], reply[9]]),
-    ));
-    (client, bound)
+    client
 }
 
 /// An engine routing everything to a SOCKS5 node that takes each connection and never answers,
@@ -699,11 +705,17 @@ async fn shuts_down_promptly(engine: &Arc<Engine>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_ends_a_tcp_flow_still_dialing_its_node() {
     let (engine, port, mut dials, _home) = dialing_a_silent_node().await;
-    let _client = socks(port, 1, SocketAddr::from(([192, 0, 2, 1], 80))).await;
+    let mut client = socks_request(port, 1, SocketAddr::from(([192, 0, 2, 1], 80))).await;
     tokio::time::timeout(Duration::from_secs(5), dials.recv())
         .await
         .unwrap();
     shuts_down_promptly(&engine).await;
+    let mut rest = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(1), client.read_to_end(&mut rest)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "a flow ended unanswered left {rest:?}: {read:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -2041,9 +2041,9 @@ mod tests {
             .write_all(&[5, 1, 0, 1, 127, 0, 0, 1, 0, 80])
             .await
             .unwrap();
-        let mut reply = [0u8; 10];
-        client.read_exact(&mut reply).await.unwrap();
-        assert_eq!(reply[1], 0);
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).await.unwrap();
+        assert!(reply.is_empty(), "dropped unanswered, it closes: {reply:?}");
         let handed = async {
             tokio::select! {
                 () = before.1.notified() => {}

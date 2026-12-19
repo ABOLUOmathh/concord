@@ -243,7 +243,7 @@ async fn auth_and_the_handler_follow_a_reconcile_that_keeps_the_socket() {
     );
     let mut stream = connect(addr).await;
     stream.write_all(&[5, 1, 0]).await.unwrap();
-    assert_eq!(read_exact(&mut stream, 2).await, [5, 2]);
+    assert_eq!(read_exact(&mut stream, 2).await, [5, 0xff]);
 
     assert!(
         run.listeners

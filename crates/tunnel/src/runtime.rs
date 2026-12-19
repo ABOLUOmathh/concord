@@ -12,9 +12,9 @@ use concord_common::mesh::MeshClaims;
 use concord_common::packet::PacketSession;
 use concord_common::scripts::ScriptHooks;
 use concord_common::{
-    Address, BoxStream, DialEnv, FindProcessMode, FlowHandler, FlowKey, FlowMeta, HostResolver,
-    InboundKind, Initiator, IpVersion, LookupIps, ProcessInfo, Tasks, TunnelMode, UdpFlow,
-    UdpPayload, UdpReply,
+    Address, Answer, BoxStream, DialEnv, FindProcessMode, FlowHandler, FlowKey, FlowMeta,
+    HostResolver, InboundKind, Initiator, IpVersion, LookupIps, ProcessInfo, Tasks, TunnelMode,
+    UdpFlow, UdpPayload, UdpReply,
 };
 use concord_dns::Resolver;
 use concord_group::{Outbounds, Touch};
@@ -552,11 +552,16 @@ impl FlowHandler for Tunnel {
     fn handle_tcp(&self, meta: FlowMeta, stream: BoxStream) {
         self.inner
             .tasks
-            .spawn_to_end(tcp::handle(self.inner.clone(), meta, stream, None));
+            .spawn_to_end(tcp::handle(self.inner.clone(), meta, stream, None, None));
     }
 
     fn handle_tcp_scoped(&self, meta: FlowMeta, stream: BoxStream, scope: CancellationToken) {
-        let task = tcp::handle(self.inner.clone(), meta, stream, Some(scope));
+        let task = tcp::handle(self.inner.clone(), meta, stream, Some(scope), None);
+        self.inner.tasks.spawn_to_end(task);
+    }
+
+    fn handle_tcp_answering(&self, meta: FlowMeta, stream: BoxStream, answer: Box<dyn Answer>) {
+        let task = tcp::handle(self.inner.clone(), meta, stream, None, Some(answer));
         self.inner.tasks.spawn_to_end(task);
     }
 

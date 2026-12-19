@@ -229,7 +229,8 @@ async fn read_socks_target(stream: &mut TcpStream) -> Option<String> {
     Some(format!("{host}:{}", u16::from_be_bytes(port)))
 }
 
-async fn socks_connect(port: u16, target: SocketAddr) -> std::io::Result<TcpStream> {
+/// A client that has sent its SOCKS5 CONNECT, which hears back once the dial is done.
+async fn socks_request(port: u16, target: SocketAddr) -> std::io::Result<TcpStream> {
     let SocketAddr::V4(target) = target else {
         panic!("tests use IPv4 targets");
     };
@@ -241,6 +242,11 @@ async fn socks_connect(port: u16, target: SocketAddr) -> std::io::Result<TcpStre
     request.extend_from_slice(&target.ip().octets());
     request.extend_from_slice(&target.port().to_be_bytes());
     stream.write_all(&request).await?;
+    Ok(stream)
+}
+
+async fn socks_connect(port: u16, target: SocketAddr) -> std::io::Result<TcpStream> {
+    let mut stream = socks_request(port, target).await?;
     let mut reply = [0u8; 10];
     stream.read_exact(&mut reply).await?;
     if reply[1] != 0 {
@@ -249,8 +255,7 @@ async fn socks_connect(port: u16, target: SocketAddr) -> std::io::Result<TcpStre
     Ok(stream)
 }
 
-/// The SOCKS reply goes out before routing, as in mihomo, so a refusal is the
-/// stream closing without an answer.
+/// A refusal is a failure reply, or a success reply and then a close, as a `REJECT` node gives.
 async fn refused(port: u16, target: SocketAddr) -> bool {
     let Ok(mut stream) = socks_connect(port, target).await else {
         return true;
@@ -465,18 +470,18 @@ async fn a_flow_still_dialing_when_every_connection_closes_is_closed_as_well() {
     rig.apply(&config).await.unwrap();
     rig.engine.start_listeners().await;
 
-    let mut stream = socks_connect(rig.mixed, echo).await.unwrap();
+    let mut stream = socks_request(rig.mixed, echo).await.unwrap();
     timeout(PATIENCE, dialing)
         .await
         .expect("the flow never dialed")
         .unwrap();
     rig.engine.close_all_connections();
     release.send(()).unwrap();
-    let mut rest = [0u8; 1];
-    let read = timeout(PATIENCE, stream.read(&mut rest)).await;
+    let mut rest = Vec::new();
+    let read = timeout(PATIENCE, stream.read_to_end(&mut rest)).await;
     assert!(
         matches!(read, Ok(Ok(0) | Err(_))),
-        "the flow that was dialing stayed open"
+        "the flow that was dialing stayed open or was answered: {rest:?}"
     );
     assert_eq!(rig.engine.connection_count(), 0);
     rig.engine.shutdown().await;

@@ -295,7 +295,7 @@ mod tests {
         let (mut client, far) = tokio::io::duplex(4096);
         let hello = make_tls_records(&make_client_hello("sniffed.example", 0), &[]);
         client.write_all(&hello).await.unwrap();
-        crate::tcp::handle(tunnel.inner().clone(), meta, Box::new(far), None).await;
+        crate::tcp::handle(tunnel.inner().clone(), meta, Box::new(far), None, None).await;
         lock(&outbound.targets).clone()
     }
 

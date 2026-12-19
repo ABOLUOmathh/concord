@@ -9,7 +9,7 @@ use concord_common::serve::InboundCx;
 pub(crate) use concord_common::serve::{HANDSHAKE_TIMEOUT, Peer};
 use concord_common::sync;
 use concord_common::{
-    Address, BoxStream, FlowHandler, FlowMeta, InboundInfo, InboundKind, Network, Special,
+    Address, Answer, BoxStream, FlowHandler, FlowMeta, InboundInfo, InboundKind, Network, Special,
 };
 #[cfg(test)]
 use concord_common::{UdpFlow, UdpPayload, UdpReply};
@@ -261,6 +261,17 @@ impl ListenCtx {
 
     pub(crate) fn hand_off(&self, meta: FlowMeta, stream: BoxStream) {
         self.snapshot.handler.handle_tcp(meta, stream);
+    }
+
+    pub(crate) fn hand_off_answering(
+        &self,
+        meta: FlowMeta,
+        stream: BoxStream,
+        answer: Box<dyn Answer>,
+    ) {
+        self.snapshot
+            .handler
+            .handle_tcp_answering(meta, stream, answer);
     }
 
     pub(crate) fn tls(&self) -> Option<&Arc<dyn TlsDialer>> {

@@ -1216,11 +1216,13 @@ dependencies = [
  "concord-test-support",
  "futures-util",
  "httparse",
+ "libc",
  "socket2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

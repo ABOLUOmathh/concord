@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use concord_common::quota::OwnedQuotaGuard;
-use concord_common::{InboundKind, PeekedStream};
+use concord_common::{BoxStream, InboundKind, PeekedStream};
 use tokio::io::BufReader;
 use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -10,7 +10,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::ctx::{Client, HANDSHAKE_TIMEOUT, ListenCtx, Live, Peer, Slot};
 use crate::socks_udp::DedicatedRelay;
 use crate::socks4;
-use crate::socks5::{self, Command};
+use crate::socks5::{self, Answering, Command};
 use crate::spec::Asks;
 
 pub(crate) async fn handle_socks4(
@@ -58,12 +58,6 @@ pub(crate) async fn handle_socks5(
     let mut stream = buffered.into_inner();
     match request.command {
         Command::Connect(target) => {
-            if !matches!(
-                timeout_at(deadline, socks5::reply_success(&mut stream, peer.local)).await,
-                Ok(Ok(()))
-            ) {
-                return;
-            }
             drop(permit);
             let meta = live.tcp.tcp_meta(
                 InboundKind::Socks5,
@@ -71,12 +65,13 @@ pub(crate) async fn handle_socks5(
                 target,
                 request.auth.into_client(),
             );
-            if ahead.is_empty() {
-                live.tcp.hand_off(meta, Box::new(stream));
+            let (stream, refusal) = Answering::new(stream, peer.local);
+            let stream: BoxStream = if ahead.is_empty() {
+                Box::new(stream)
             } else {
-                live.tcp
-                    .hand_off(meta, Box::new(PeekedStream::new(ahead, stream)));
-            }
+                Box::new(PeekedStream::new(ahead, stream))
+            };
+            live.tcp.hand_off_answering(meta, stream, Box::new(refusal));
         }
         Command::UdpAssociate(declared) => {
             let relay = match DedicatedRelay::open(port, &peer, bind_local, &declared, request.auth)
