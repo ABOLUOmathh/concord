@@ -294,6 +294,7 @@ impl EngineFixture {
             tasks: self.engine.own.clone(),
             factory: Arc::new(SpyFactory(resets.clone())),
             extra_builtins: Vec::new(),
+            etag_support: true,
         };
         let spy_outbounds = Outbounds::build(&mut profile, deps).unwrap();
         let compile_env = concord_rules::CompileEnv::new(runtime.geo.clone(), Arc::default());

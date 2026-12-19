@@ -48,6 +48,7 @@ const SAMPLES: &[(&str, &str)] = &[
     ("keep-alive-interval", "keep-alive-interval: 10"),
     ("disable-keep-alive", "disable-keep-alive: true"),
     ("global-ua", "global-ua: sample/1.0"),
+    ("etag-support", "etag-support: false"),
     ("geo-auto-update", "geo-auto-update: true"),
     ("geo-update-interval", "geo-update-interval: 48"),
     ("memory-watchdog", "memory-watchdog: true"),

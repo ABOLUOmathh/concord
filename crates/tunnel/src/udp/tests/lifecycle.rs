@@ -1166,6 +1166,7 @@ fn test_runtime_built(
             factory: Arc::new(StaticFactory(outbound)),
             extra_builtins,
             tasks: Tasks::current(Default::default(), Default::default()),
+            etag_support: true,
         },
     )
     .unwrap();

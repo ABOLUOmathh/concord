@@ -14,7 +14,7 @@ core's lifecycle, multiplexing, QUIC, TLS records and socket options.
 | The node is set aside with a warning | The node uses something Concord does not support, or its options cannot be built into a working node (a certificate that cannot be read, a malformed fingerprint pin). A group left empty by this, or whose selected node was set aside, refuses connections instead of falling back to another member; `empty-fallback` applies when given |
 | The key is ignored, with a warning | The result differs from mihomo on this platform, mihomo reports an error too, or a declaration for a Concord extension has no effect |
 | The key is ignored, noted at `info` | The result matches mihomo on this platform and mihomo reports no error |
-| The key is accepted with no effect and no report | It only picks how mihomo does something that Concord does its own way, such as `geodata-mode`, `geox-url.geoip`, `geodata-loader`, `geosite-matcher`, `etag-support`, `tun.stack` and the TUN's `gso-max-size`, `recvmsgx`, `sendmsgx` and `processors-per-channel` |
+| The key is accepted with no effect and no report | It only picks how mihomo does something that Concord does its own way, such as `geodata-mode`, `geox-url.geoip`, `geodata-loader`, `geosite-matcher`, `tun.stack` and the TUN's `gso-max-size`, `recvmsgx`, `sendmsgx` and `processors-per-channel` |
 
 A report entry reaches `warning` in three cases.
 
@@ -121,7 +121,8 @@ mihomo; a key that only uses one, such as `copy: *domain`, is still unknown.
 | A node that fails to parse | The error text often quotes the rejected value (`ss 192.0.2.1:443 obfs mode error: …`) | The error names the node's position, the field and the reason, and never quotes the value, which may be a misplaced password; logs, resource events and API results carry the same text |
 | A duplicated YAML key, or a `GeoSite.dat` record that cannot be built | The error quotes the key or the expression | The error names the line, or the category, record number and field |
 | A certificate or key file a node or listener references, or a local rule set, over 64 MiB | Read whole | Refused |
-| A provider update that downloads what is already loaded | Only the cache file's modification time is changed | The cache file is written again, and a failed write fails the update |
+| A provider update that downloads what is already loaded | Only the cache file's modification time is changed | The same when the cache file, read again once the body has arrived, holds that body; a cache file that holds anything else, or whose time cannot be set, is written again, and a failed write fails the update |
+| A provider update answered `304 Not Modified` (`etag-support`, on by default) | Asks with the ETag kept for the body loaded, and takes a 304 as unchanged | Asks with the ETag only while the cache file holds the body it was given for, and takes a 304 as unchanged only when that file, read again once the 304 has arrived, still holds that body and it is the body loaded; otherwise downloads the whole body again, without the core's `If-None-Match` but with the provider's own `header` entries, and writes it. ETags are kept in `etag-cache/` in the home directory, and a provider `path` there is refused when the profile loads. Geo database updates send no `If-None-Match` |
 | A manual provider update while a scheduled pull of the same provider runs | Both download; they are applied one after the other, and the later one stays | The manual update is refused because one is already running |
 | A downloaded `GeoSite.dat`, mmdb or ASN database that cannot be used | A missing or invalid `GeoSite.dat` is downloaded straight to its path; an update checks only `cn` | Nothing is written unless the download can serve; a `GeoSite.dat` must also build every category in use |
 | Automatic Geo updates with no database file on disk | Not scheduled | Scheduled |
@@ -311,7 +312,7 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
 - `/version` reports Concord's version with `meta: true`. Dashboards compare it with mihomo's releases, so they may
   offer a core update; the update itself answers 501.
 - In `/rules`, `size` is always -1; `extra.hitAt` and `extra.missAt` are whole-second UTC timestamps (stored in 4 bytes per rule to keep counters within 24 bytes per rule) rather than local-timezone `RFC3339Nano`.
-- `GET /configs` omits the inert switches that only choose mihomo internals (`etag-support`, `geodata-mode`,
+- `GET /configs` omits `etag-support` and the inert switches that only choose mihomo internals (`geodata-mode`,
   `geodata-loader`, `geosite-matcher`, `geox-url.geo-ip`, and `tun.stack`); a `PATCH /configs` ignores any
   `tun.stack`. The `tun` object carries `enable`, `device`, `dns-hijack`, `auto-route`, `auto-detect-interface`
   and `mtu` (omitting mihomo's default TUN addresses, `recvmsgx` and `processors-per-channel`). Other settings

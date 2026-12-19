@@ -471,15 +471,18 @@ fn rule_providers_of(
     profile: &mut Profile,
     store: &Arc<RuleSetStore>,
 ) -> Result<Arc<RuleProviders>, ApplyError> {
-    let rule_providers = Arc::new(RuleProviders::new(
-        std::mem::take(&mut profile.rule_providers),
-        store,
-        &shared.geo,
-        home.clone(),
-        shared.fetcher.clone(),
-        shared.events.clone(),
-        shared.route.clone(),
-    )?);
+    let rule_providers = Arc::new(
+        RuleProviders::new(
+            std::mem::take(&mut profile.rule_providers),
+            store,
+            &shared.geo,
+            home.clone(),
+            shared.fetcher.clone(),
+            shared.events.clone(),
+            shared.route.clone(),
+        )?
+        .with_etag_support(profile.general.etag_support),
+    );
     crate::tun::redirect::RouteSets::of(&profile.tun, Some(&rule_providers))?;
     crate::tun::redirect::admit(&profile.tun, profile.general.routing_mark)?;
     if let Some(previous) = shared.rule_providers.load().as_deref() {
@@ -728,6 +731,7 @@ async fn build_outbounds(
         tasks: ctx.tasks.clone(),
         factory: Arc::new(ProxyFactory::new(ctx, capabilities())),
         extra_builtins,
+        etag_support: profile.general.etag_support,
     };
     tokio::task::spawn_blocking(move || {
         let outbounds = Outbounds::build(&mut profile, deps)?;

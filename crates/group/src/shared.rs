@@ -62,6 +62,7 @@ pub(crate) struct Shared {
     pub network: NetworkEpoch,
     loop_reports: Mutex<HashMap<Arc<str>, Instant>>,
     pub missing_reported: AtomicBool,
+    pub etag_support: bool,
 }
 
 impl Shared {
@@ -83,6 +84,7 @@ impl Shared {
             network: NetworkEpoch::default(),
             loop_reports: Mutex::new(HashMap::new()),
             missing_reported: AtomicBool::new(false),
+            etag_support: deps.etag_support,
         })
     }
 
