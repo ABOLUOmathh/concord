@@ -469,7 +469,7 @@ async fn a_directory_that_could_expose_other_files_refuses_the_profile() {
     let rig = Rig::standalone("external-ui: ui\n").await;
     let outside = tempfile::tempdir().unwrap();
     let quoted = |path: &Path| format!("external-ui: '{}'\n", path.display());
-    let mut refused: Vec<(String, &str)> = vec![
+    let refused: Vec<(String, &str)> = vec![
         ("external-ui: ..\n".into(), "external-ui: "),
         ("external-ui: ../elsewhere\n".into(), "external-ui: "),
         ("external-ui: ui/../..\n".into(), "external-ui: "),
@@ -494,13 +494,15 @@ async fn a_directory_that_could_expose_other_files_refuses_the_profile() {
         ),
     ];
     #[cfg(unix)]
-    {
+    let refused = {
+        let mut refused = refused;
         std::os::unix::fs::symlink(outside.path(), rig.home().join("linked")).unwrap();
         std::os::unix::fs::symlink(rig.home().join("ui"), rig.home().join("alias")).unwrap();
         for dir in ["linked", "linked/dist", "alias"] {
             refused.push((format!("external-ui: {dir}\n"), "external-ui: "));
         }
-    }
+        refused
+    };
     for (extra, key) in refused {
         let err = rig.load(&extra).await.expect_err(&extra);
         assert!(err.contains(key), "{extra}: {err}");
