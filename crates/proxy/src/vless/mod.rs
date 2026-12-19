@@ -1,3 +1,4 @@
+mod eh;
 mod encryption;
 mod stream;
 mod vision_io;
@@ -23,6 +24,7 @@ pub(crate) async fn test_encrypt_handshake(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty encryption"))?;
     Ok(Box::new(client.handshake(io).await?))
 }
+pub(crate) use self::eh::Eh;
 pub(crate) use self::stream::request_header;
 use self::stream::response_skip;
 pub(crate) use self::stream::{CMD_MUX, CMD_TCP, CMD_UDP, FLOW_VISION, Vision};
@@ -49,12 +51,27 @@ struct Vless {
     vision: bool,
     mode: VlessUdpMode,
     encryption: Option<Arc<encryption::Client>>,
+    eh: Option<Arc<Eh>>,
+}
+
+pub(crate) fn vless_header(
+    user: &[u8; 16],
+    flow: Option<&str>,
+    command: u8,
+    dst: &Address,
+    eh: Option<&Eh>,
+) -> io::Result<Vec<u8>> {
+    let mut header = request_header(user, flow, command, dst)?;
+    if let Some(eh) = eh {
+        eh.append(user, &mut header);
+    }
+    Ok(header)
 }
 
 impl Vless {
     async fn stream(&self, cx: &DialCx<'_>, command: u8, dst: &Address) -> io::Result<BoxStream> {
         let flow = self.vision.then_some(FLOW_VISION);
-        let header = request_header(&self.user, flow, command, dst)?;
+        let header = vless_header(&self.user, flow, command, dst, self.eh.as_deref())?;
         if let Some(encryption) = &self.encryption {
             let encrypted = encryption.handshake(self.link.open(cx).await?).await?;
             if self.vision {
@@ -207,6 +224,7 @@ pub(crate) fn build(
         vision,
         mode,
         encryption,
+        eh: Eh::new(opts.e, opts.h.clone()),
     }))
 }
 
