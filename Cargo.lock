@@ -1343,6 +1343,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "concord-ohos"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "async-trait",
+ "concord-common",
+ "concord-embed",
+ "concord-engine",
+ "concord-ffi",
+ "concord-platform",
+ "log",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "concord-platform"
 version = "0.1.0"
 dependencies = [
@@ -1613,6 +1630,7 @@ dependencies = [
  "core-foundation",
  "futures-util",
  "libc",
+ "md-5",
  "mio",
  "route_manager",
  "rtnetlink",

@@ -27,7 +27,7 @@ impl Owners {
 
 #[async_trait]
 impl Platform for Owners {
-    fn protect(&self, socket: RawSocket) -> bool {
+    fn protect(&self, socket: RawSocket) -> concord_platform::Protection {
         self.native.protect(socket)
     }
 

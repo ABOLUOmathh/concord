@@ -14,7 +14,7 @@ use crate::device::{Device, Keeper, TunDevice};
 use crate::dns::{DnsHijack, DnsMatcher};
 use crate::options::TunOptions;
 use crate::redirect::Redirect;
-#[cfg(target_os = "linux")]
+#[cfg(linux_host)]
 use crate::redirect::{self, AutoRedirect};
 use crate::route::{
     self, IfaceInfo, Op, Os, Plan, RouteBackend, RouteSession, RuleRange, Step, Swept,
@@ -52,7 +52,7 @@ pub struct StartError {
 
 pub enum DeviceSource {
     Create,
-    /// The descriptor of an Android `VpnService` interface.
+    /// The descriptor of an interface the host's VPN service created.
     #[cfg(unix)]
     Adopt(std::os::fd::OwnedFd),
 }
@@ -94,10 +94,10 @@ impl RouteBackend for BoxedBackend {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(linux_host, target_os = "macos", target_os = "windows")))]
 struct NullBackend;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(linux_host, target_os = "macos", target_os = "windows")))]
 #[async_trait]
 impl RouteBackend for NullBackend {
     async fn apply(&mut self, _op: Op, _step: &Step) -> io::Result<()> {
@@ -106,11 +106,11 @@ impl RouteBackend for NullBackend {
 }
 
 #[cfg_attr(
-    not(target_os = "linux"),
+    not(linux_host),
     allow(unused_variables, reason = "only netlink drives a connection")
 )]
 fn platform_backend(tasks: &Tasks) -> io::Result<BoxedBackend> {
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     {
         Ok(Box::new(route::NetlinkBackend::connect(tasks)?))
     }
@@ -118,7 +118,7 @@ fn platform_backend(tasks: &Tasks) -> io::Result<BoxedBackend> {
     {
         Ok(Box::new(route::ManagerBackend::default()))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(linux_host, target_os = "macos", target_os = "windows")))]
     {
         Ok(Box::new(NullBackend))
     }
@@ -126,10 +126,7 @@ fn platform_backend(tasks: &Tasks) -> io::Result<BoxedBackend> {
 
 pub(crate) struct Platform {
     pub device_name: String,
-    #[cfg_attr(
-        not(target_os = "linux"),
-        allow(dead_code, reason = "read by auto-redirect")
-    )]
+    #[cfg_attr(not(linux_host), allow(dead_code, reason = "read by auto-redirect"))]
     pub device_index: u32,
     pub backend: BoxedBackend,
     pub plan: Plan,
@@ -206,7 +203,7 @@ fn failed(step: StartStep, err: &io::Error) -> StartError {
 /// first go on through netlink once it exists.
 async fn create_device(options: &TunOptions) -> io::Result<TunDevice> {
     let device = TunDevice::create(options)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     {
         let index = device
             .index()
@@ -283,7 +280,7 @@ where
 }
 
 struct Generation {
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     redirect: Option<AutoRedirect>,
     stop: CancellationToken,
     stack: Option<JoinHandle<Option<io::Result<()>>>>,
@@ -291,7 +288,7 @@ struct Generation {
     exclusion: Option<Arc<dyn SelfExclusion>>,
     keeper: Keeper,
     /// Another `auto-redirect` sweeps by name and by range, so it waits for rules and routes both.
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     lease: Option<redirect::Lease>,
 }
 
@@ -299,7 +296,7 @@ impl Generation {
     /// sing-box's order (`lifecycle.go:128-142`). On Linux and macOS the device closes last; a
     /// Windows adapter goes with the stack. Returns how the stack ended.
     async fn close(&mut self) -> io::Result<()> {
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_host)]
         if let Some(redirect) = self.redirect.take() {
             redirect.close().await;
         }
@@ -319,7 +316,7 @@ impl Generation {
                 tracing::error!(%failure, "route teardown failed");
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_host)]
         drop(self.lease.take());
         drop(std::mem::take(&mut self.keeper));
         // A route that could not be deleted leads to the device until it closes.
@@ -371,7 +368,7 @@ async fn bring_up<D: Device>(
     platform: Platform,
     deps: TunDeps,
     dns: Option<Arc<DnsConfig>>,
-    #[cfg(target_os = "linux")] lease: Option<redirect::Lease>,
+    #[cfg(linux_host)] lease: Option<redirect::Lease>,
 ) -> Result<Live, StartError> {
     let TunDeps {
         sink,
@@ -381,7 +378,7 @@ async fn bring_up<D: Device>(
         address_sets,
         ..
     } = deps;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(linux_host))]
     drop(address_sets);
     let stats = Arc::new(StackStats::default());
     let stack_options = StackOptions {
@@ -397,17 +394,17 @@ async fn bring_up<D: Device>(
     };
     let stop = CancellationToken::new();
     let mut generation = Generation {
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_host)]
         redirect: None,
         stop: stop.clone(),
         stack: None,
         session: None,
         exclusion: None,
         keeper,
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_host)]
         lease,
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     let redirected = Arc::clone(&sink);
     let (work, ready) = match NetStack::new(stack_options).prepare(device, sink, stop) {
         Ok(prepared) => prepared,
@@ -428,7 +425,7 @@ async fn bring_up<D: Device>(
 
     let Platform {
         device_name,
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_host)]
         device_index,
         backend,
         plan,
@@ -449,7 +446,7 @@ async fn bring_up<D: Device>(
         }
     };
 
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     if let (Some(redirect_options), Some(_)) = (&options.auto_redirect, &generation.lease) {
         let start = redirect::Start {
             options: &options,
@@ -482,7 +479,7 @@ async fn bring_up<D: Device>(
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_host)]
 async fn start_redirect(
     generation: &mut Generation,
     start: redirect::Start<'_>,
@@ -520,7 +517,7 @@ async fn begin(
     let dns = dns_config(&options, &deps)?;
     let os = routes_on(&source);
     options.auto_redirect = redirect_of(&options, os);
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     let lease = {
         if os == Os::Linux && options.auto_route {
             redirect::claim(options.auto_redirect.is_some())
@@ -538,7 +535,7 @@ async fn begin(
         platform,
         deps,
         dns,
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_host)]
         lease,
     )
     .await
@@ -575,7 +572,7 @@ impl TunRunner {
                     platform,
                     deps,
                     dns,
-                    #[cfg(target_os = "linux")]
+                    #[cfg(linux_host)]
                     None,
                 ),
             )
@@ -1163,7 +1160,7 @@ mod tests {
         assert_eq!(undone(&recorder), WHOLE_PLAN_UNDONE);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     #[tokio::test]
     async fn a_redirect_that_takes_over_keeps_its_policy_rules() {
         let gate = Gate::new(Op::Delete, 1);
@@ -1208,7 +1205,7 @@ mod tests {
         assert_eq!(lock(&recorder.rules).len(), 1);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     #[tokio::test]
     #[ignore = "needs root in a network namespace of its own, and nft"]
     async fn a_generation_without_the_lease_installs_no_firewall_rules() {

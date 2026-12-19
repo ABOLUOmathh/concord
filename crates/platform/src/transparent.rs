@@ -14,7 +14,7 @@ pub fn prepare_listener(socket: &Socket, dual_stack: bool) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(linux_host, target_os = "android"))]
 pub fn make_transparent(socket: &Socket, is_v6: bool) -> io::Result<()> {
     if is_v6 {
         socket.set_ip_transparent_v6(true)
@@ -23,13 +23,13 @@ pub fn make_transparent(socket: &Socket, is_v6: bool) -> io::Result<()> {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(any(linux_host, target_os = "android")))]
 pub fn make_transparent(_socket: &Socket, _is_v6: bool) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
 /// macOS answers through `DIOCNATLOOK` on `/dev/pf`: IPv4 only, and root.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(linux_host, target_os = "android"))]
 pub fn original_dst(conn: &TcpStream) -> io::Result<SocketAddr> {
     let local = conn.local_addr()?;
     let socket = socket2::SockRef::from(conn);
@@ -115,7 +115,7 @@ pub fn original_dst(conn: &TcpStream) -> io::Result<SocketAddr> {
     Ok(SocketAddr::new(Ipv4Addr::new(a, b, c, d).into(), port))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+#[cfg(not(any(linux_host, target_os = "android", target_os = "macos")))]
 pub fn original_dst(_conn: &TcpStream) -> io::Result<SocketAddr> {
     Err(io::ErrorKind::Unsupported.into())
 }

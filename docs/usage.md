@@ -42,6 +42,10 @@ Concord loads the profile, opens the listeners it declares (`mixed-port`, `port`
 
 TUN needs the privileges the platform requires to create a device and change routes.
 
+On Windows the TUN adapter's GUID is derived from its name, as in mihomo and sing-box, so Windows keeps one network
+profile for it across restarts. Profiles that older Concord builds left behind with a random GUID each time
+(`Network 2`, `Network 3`, and so on) are not removed.
+
 ### Running As A Server
 
 A profile whose `listeners` declare protocol servers runs as a server with the same command; there is no separate

@@ -10,7 +10,7 @@ use crate::redirect::Marks;
 
 const REDIRECT_RULE_PRIORITY: u32 = 1;
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux runtime"))]
+#[cfg_attr(not(linux_host), allow(dead_code, reason = "Linux runtime"))]
 pub(crate) fn next_rule_priority(priorities: impl IntoIterator<Item = u32>) -> u32 {
     priorities
         .into_iter()
@@ -329,10 +329,10 @@ fn build_rules(opt: &TunOptions, name: &str, table: u32, r: RuleRange) -> Vec<Ru
     cur.finish(r)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_host)]
 pub use netlink::NetlinkBackend;
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_host)]
 mod netlink {
     use std::io;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -1435,7 +1435,7 @@ mod tests {
         assert!(log[before..].contains(&(Op::Delete, fallback.clone())));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     #[test]
     fn a_mark_selector_carries_its_mask() {
         use rtnetlink::packet_route::rule::RuleAttribute;
@@ -1450,7 +1450,7 @@ mod tests {
         assert!(message.attributes.contains(&RuleAttribute::FwMask(0x2027)));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     #[test]
     fn rule_selectors_carry_the_selectors_without_the_priority() {
         use rtnetlink::packet_route::rule::RuleAttribute;

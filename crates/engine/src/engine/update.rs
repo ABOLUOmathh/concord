@@ -94,7 +94,7 @@ impl Engine {
             self.selected_file.close().await;
         }
         // Before the first init this engine has no TUN, and later ones remove their own rules.
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         if !self.initialized.load(Ordering::SeqCst) {
             concord_tun::remove_stale_redirect().await;
         }

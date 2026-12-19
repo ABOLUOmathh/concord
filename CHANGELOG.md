@@ -14,6 +14,8 @@
 - Delay checks that finish after a network change no longer replace results measured on the new network.
 - A download that fails while writing to disk closes its file before reporting the error.
 - TUN `auto-redirect` starts on Linux 5.10, which refuses the nftables table owner flag.
+- The Linux x86_64 release and its Tailscale library run on CPUs without AVX again, instead of stopping with
+  `Illegal instruction`.
 
 ## 0.1.0
 

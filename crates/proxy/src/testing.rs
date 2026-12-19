@@ -182,8 +182,8 @@ pub(crate) struct Pressured;
 
 #[async_trait]
 impl concord_platform::Platform for Pressured {
-    fn protect(&self, _socket: concord_common::RawSocket) -> bool {
-        true
+    fn protect(&self, _socket: concord_common::RawSocket) -> concord_platform::Protection {
+        concord_platform::Protection::Protected
     }
 
     async fn find_owner(

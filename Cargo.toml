@@ -34,6 +34,7 @@ members = [
     "crates/test-support",
     "bins/desktop",
     "bins/android",
+    "bins/ohos",
     "tools/api-bench",
     "tools/bench",
     "xtask",

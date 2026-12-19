@@ -293,7 +293,7 @@ mod tests {
         assert_eq!(sink.meta(&key(Network::Udp)).inbound.addr, None);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn handler_dispatch_retains_the_callers_runtime() {
         struct Probe(

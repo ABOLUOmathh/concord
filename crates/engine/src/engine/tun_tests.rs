@@ -361,7 +361,7 @@ impl NamedServers {
 
 #[async_trait::async_trait]
 impl concord_platform::Platform for NamedServers {
-    fn protect(&self, socket: concord_common::RawSocket) -> bool {
+    fn protect(&self, socket: concord_common::RawSocket) -> concord_platform::Protection {
         self.native.protect(socket)
     }
 

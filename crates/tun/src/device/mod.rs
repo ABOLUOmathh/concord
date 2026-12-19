@@ -3,13 +3,15 @@ use std::task::{Context, Poll, ready};
 
 use crate::options::TunOptions;
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_env = "ohos"))]
 mod android;
 #[cfg(target_os = "macos")]
 mod apple;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, test))]
+mod guid;
+#[cfg(linux_host)]
 mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(linux_host)]
 pub(crate) use self::linux::add_ipv4_addresses;
 #[cfg(not(any(
     target_os = "linux",
@@ -228,13 +230,13 @@ pub struct TunDevice {
     inner: DeviceIo,
     name: String,
     index: Option<u32>,
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     offload: linux::Offload,
 }
 
 impl TunDevice {
     /// Whether [`create`](Self::create) turns on offload where the kernel supports it.
-    pub const OFFLOADS: bool = cfg!(target_os = "linux");
+    pub const OFFLOADS: bool = cfg!(linux_host);
 
     /// Creates the interface with every address of `options`, except further IPv4 addresses on
     /// Linux, which take netlink and are added by `TunRunner::start`. The builder takes the
@@ -243,9 +245,9 @@ impl TunDevice {
     /// `:112`). On Linux an address already there is skipped (`tun_linux.go:185`, `:194`). A
     /// failure drops the device, and the interface with the addresses already added
     /// goes with it.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
     pub fn create(options: &TunOptions) -> io::Result<Self> {
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_host)]
         match Self::build(options, true) {
             Ok(device) => return Ok(device),
             Err(err) => {
@@ -255,9 +257,9 @@ impl TunDevice {
         Self::build(options, false)
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
     #[cfg_attr(
-        not(target_os = "linux"),
+        not(linux_host),
         allow(unused_variables, reason = "offload is Linux-only")
     )]
     fn build(options: &TunOptions, offload: bool) -> io::Result<Self> {
@@ -269,11 +271,11 @@ impl TunDevice {
         // does (`tun_windows.go:155-164`).
         #[cfg(windows)]
         let mut builder = tun_rs::DeviceBuilder::new().mtu_v4(mtu);
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_host)]
         let queues = concord_common::task::runtime_workers().unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
         });
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_host)]
         {
             builder = builder.offload(offload).multi_queue(queues > 1);
         }
@@ -289,7 +291,9 @@ impl TunDevice {
         }
         #[cfg(windows)]
         {
-            builder = builder.wintun_file(wintun_path(options)?);
+            builder = builder
+                .device_guid_of(guid::of_name)
+                .wintun_file(wintun_path(options)?);
             if options.auto_route {
                 builder = builder.metric(0);
             }
@@ -312,7 +316,7 @@ impl TunDevice {
         for prefix in options.inet6_address.iter().skip(1) {
             if let std::net::IpAddr::V6(addr) = prefix.addr() {
                 match device.add_address_v6(addr, prefix.len()) {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(linux_host)]
                     Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                     other => other?,
                 }
@@ -320,7 +324,7 @@ impl TunDevice {
         }
         #[cfg(windows)]
         self::windows::add_ipv4_addresses(device.if_index()?, &options.inet4_address)?;
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(linux_host, windows)))]
         for prefix in options.inet4_address.iter().skip(1) {
             if let std::net::IpAddr::V4(addr) = prefix.addr() {
                 device.add_address_v4(addr, prefix.len())?;
@@ -328,12 +332,9 @@ impl TunDevice {
         }
         #[cfg(windows)]
         set_windows_dns(&device, options)?;
-        #[cfg_attr(
-            not(target_os = "linux"),
-            allow(unused_mut, reason = "offload is Linux-only")
-        )]
+        #[cfg_attr(not(linux_host), allow(unused_mut, reason = "offload is Linux-only"))]
         let mut tun = Self::wrap(device);
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_host)]
         if offload {
             use std::os::fd::AsRawFd;
 
@@ -343,22 +344,22 @@ impl TunDevice {
                 tun.offload.segment_limit = crate::vnet::SEGMENT_LIMIT;
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_host)]
         {
             tun.offload.queues = queues;
         }
         Ok(tun)
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_env = "ohos"))]
     pub fn create(_options: &TunOptions) -> io::Result<Self> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "the VpnService creates the interface; adopt its descriptor",
+            "the host's VPN service creates the interface; adopt its descriptor",
         ))
     }
 
-    /// Adopts the descriptor of a `VpnService` interface. The descriptor is closed on every
+    /// Adopts the descriptor of an interface the host's VPN service created. The descriptor is closed on every
     /// failure path, including the ones before tun-rs takes it over.
     #[cfg(unix)]
     pub fn adopt(fd: std::os::fd::OwnedFd) -> io::Result<Self> {
@@ -382,15 +383,15 @@ impl TunDevice {
                 tracing::warn!("utun pending-packet limit not set: {err}");
             }
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
         let (name, index) = (inner.name().unwrap_or_default(), inner.if_index().ok());
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_env = "ohos"))]
         let (name, index) = (String::new(), None);
         TunDevice {
             inner: DeviceIo::Tokio(inner),
             name,
             index,
-            #[cfg(target_os = "linux")]
+            #[cfg(linux_host)]
             offload: linux::Offload::default(),
         }
     }
@@ -432,7 +433,7 @@ pub(crate) struct Keeper {
     pub(crate) _held: Option<Box<dyn Send + Sync>>,
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, linux_host))]
 mod tests {
     use std::process::Command;
 

@@ -74,7 +74,7 @@ pub use nosplice::SplicePipe;
 pub use observer::SocketObserver;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use process::run_quiet;
-#[cfg(target_os = "linux")]
+#[cfg(linux_host)]
 pub use process::{Firewall, FirewallTable, runs_as_root};
 #[cfg(unix)]
 pub use sigmask::unblock_control_signals;
@@ -103,13 +103,24 @@ pub struct InterfaceInfo {
     pub addrs: Vec<IpAddr>,
 }
 
+/// What [`Platform::protect`] did for a socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protection {
+    /// The socket is outside the host's VPN, or there is none to keep it out of.
+    Protected,
+    /// It could not be done now and the socket may be used meanwhile, as while no VPN is
+    /// established. The caller retries on the next one.
+    Deferred,
+    /// The socket would go through the host's VPN, and must not be used.
+    Refused,
+}
+
 /// What the OS or the embedding app answers for the core. Nothing here may
 /// create a socket of its own: a lookup that did would loop back into the VPN.
 #[async_trait]
 pub trait Platform: Send + Sync + 'static {
-    /// Keeps `socket` out of the host's VPN. `false` when that is owed but could not be done now,
-    /// as while no VPN is established; the caller retries on the next one.
-    fn protect(&self, socket: RawSocket) -> bool;
+    /// Keeps `socket` out of the host's VPN.
+    fn protect(&self, socket: RawSocket) -> Protection;
 
     async fn find_owner(&self, flow: &FlowKey) -> Option<ProcessInfo>;
 

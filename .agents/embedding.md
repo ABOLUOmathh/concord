@@ -40,6 +40,20 @@ glue, its class names and attaching core threads to the JVM are the host's. `bin
 Callbacks may run on any core thread; a `release` callback runs once the core lets go of its context. The doc comments
 on the exported functions are the contract.
 
+## In-Process (HarmonyOS)
+
+`bins/ohos` builds the same kind of library for a VPN extension's process; the NAPI glue is the host's. Cargo names the
+file `libconcord_ohos.so`, its soname is `libconcord.so`, and a host packages it under that name. It exports the
+`concord-ffi` functions above, those of its `listen` feature (In Another Process Of The App) and:
+
+| Function | Purpose |
+|---|---|
+| `concord_start()` | Build the core, once per process. Its own log lines go to hilog |
+| `concord_set_platform_host(host)` | Register the `ConcordOhosHost`, before listeners or TUN start; null clears it. With `protect` null the VPN itself must exclude the app's sockets (`blockedApplications`). With `protect` set the core calls it for every outbound socket and waits for the answer: it cannot interrupt the call, so a host that answers from its JS thread bounds its own wait and returns `false` past it. While no host is registered, and for a socket whose `protect` returns `false`, the core does not use the socket and the dial or listen fails |
+
+The core does not create the interface, change routes, bind to interfaces, look up the process behind a connection or
+load the Tailscale library here.
+
 ## In Another Process Of The App (VPN Extension)
 
 Where the system runs the tunnel in an extension, which can start with no UI alive, the core runs in the extension and
@@ -185,11 +199,17 @@ events are gone, so the host change lands in the same commit as the core it embe
 | `CONCORD_HOME_OWNER_SID` | Run (Windows) | Interactive user SID (`S-1-5-21-...` or Entra ID `S-1-12-1-...`, never a service or well-known privileged SID) of the host user when an elevated Windows service starts the core. With it set, `HomeDir::validate_root` accepts only a real directory owned by that SID (or owned by `BUILTIN\Administrators` with an explicit Allow ACE naming that SID with directory write and no matching Deny ACE) and refuses foreign-owned files for in-place modification |
 | `DISABLE_NFTABLES` | Run (Linux) | `1`, `t`, `T`, `TRUE`, `true` or `True`, as mihomo reads it: `tun.auto-redirect` installs its rules with iptables even where nftables is available |
 | `TOKIO_WORKER_THREADS` | Run | The desktop binary's runtime worker count; unset, it is the number of CPUs the process may run on |
-| `BORING_BSSL_RUST_CPPLIB=c++_static` | Android build | Links BoringSSL against the NDK's static C++ runtime |
+| `BORING_BSSL_RUST_CPPLIB=c++_static` | Android, HarmonyOS build | Links BoringSSL against the SDK's static C++ runtime |
 | `AWS_LC_SYS_NO_JITTER_ENTROPY` | Build | Workspace default `1` disables AWS-LC's optional CPU jitter entropy collector; `0` restores the dependency default |
 | `CFLAGS_<target>`, `CXXFLAGS_<target>` with `-DNDEBUG` | Release build | Compiles the C dependencies without their `assert`s |
+| `CFLAGS_<target>`, `CXXFLAGS_<target>` with `-march=x86-64` | Release build, x86_64 Linux | Compiles the C dependencies for the instruction set rustc targets |
 
 An executable that links `c++_static` on Android also needs `-C link-arg=-lc++abi`.
+
+`crates/tsnet/build.rs` passes the same `-march` to cgo when it builds for Linux amd64. A C compiler given no `-march`
+takes its distribution's default, which was x86-64-v3 for the v0.1.0+3 Linux x86_64 core: that core dies of `SIGILL`
+before `main` on a CPU without AVX. The release workflow's x86_64 GNU row starts the core and preloads the Tailscale
+library under qemu on such a CPU.
 
 A release build defines `NDEBUG` for the C dependencies, as BoringSSL, AWS-LC and quickjs-ng do in their own release
 builds. Nothing does it for the host: AWS-LC (`aws-lc-sys`'s default cc build) and quickjs (`rquickjs-sys`) never

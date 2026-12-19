@@ -9,9 +9,9 @@ use concord_common::{
     BoxStream, CoreError, RawSocket, SockOpts, SocketFactory, io_error, ip4p_target,
 };
 use concord_platform::{
-    IcmpSocket, Platform, bind_to_interface, enable_tfo, grow_udp_buffers, icmp_echo_socket,
-    is_global_unicast, mptcp_protocol, prepare_udp_socket, raw_socket_of, set_routing_mark,
-    with_foreign_socket,
+    IcmpSocket, Platform, Protection, bind_to_interface, enable_tfo, grow_udp_buffers,
+    icmp_echo_socket, is_global_unicast, mptcp_protocol, prepare_udp_socket, raw_socket_of,
+    set_routing_mark, with_foreign_socket,
 };
 use socket2::{Domain, Protocol, Socket, TcpKeepalive, Type};
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
@@ -43,8 +43,8 @@ pub fn duplicate_tcp_std(stream: &TcpStream) -> io::Result<std::net::TcpStream> 
 }
 
 /// The one place an outbound socket is created, so no path can skip the
-/// descriptor-pressure gate, `protect`, or the interface binding. A socket the platform cannot
-/// protect yet is held until `protect_held`.
+/// descriptor-pressure gate, `protect`, or the interface binding. A socket the platform refuses
+/// is not used, and one whose protection it defers is held until `protect_held`.
 pub struct Sockets {
     platform: Arc<dyn Platform>,
     held: Arc<Held>,
@@ -201,7 +201,9 @@ impl Sockets {
     }
 
     fn route(&self, socket: &Socket, opts: &SockOpts, dest: IpAddr) -> io::Result<()> {
-        self.held.guard(&*self.platform, raw_socket_of(socket));
+        if self.held.guard(&*self.platform, raw_socket_of(socket)) == Protection::Refused {
+            return Err(io_error("the host did not keep the socket out of its VPN"));
+        }
         if let Some((name, index)) = self.resolve_interface(opts, dest)? {
             bind_to_interface(socket, &name, index, dest.is_ipv6())?;
         }
@@ -475,7 +477,7 @@ mod tests {
 
     use super::*;
 
-    use crate::test_support::{FakePlatform, loopback_listener};
+    use crate::test_support::{FakePlatform, loopback_listener, loopback_udp};
     use concord_common::sync::lock;
 
     fn sockets(platform: &Arc<FakePlatform>) -> Sockets {
@@ -717,6 +719,61 @@ mod tests {
             assert!(v6.local_addr().unwrap().is_ipv6());
         }
         assert!(!lock(&platform.protected).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_socket_the_platform_refuses_reaches_no_caller() {
+        let platform = Arc::new(FakePlatform::default());
+        platform.deny.store(true, Ordering::SeqCst);
+        let factory = sockets(&platform);
+        let opts = SockOpts::default();
+        let fast = SockOpts {
+            tfo: true,
+            ..SockOpts::default()
+        };
+        let (listener, addr) = loopback_listener().await;
+        let local: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let foreign = loopback_udp().await;
+        let answers = [
+            ("tcp", factory.connect_tcp(addr, &opts).await.err()),
+            ("stream", factory.connect_stream(addr, &opts).await.err()),
+            ("fast open", factory.connect_stream(addr, &fast).await.err()),
+            ("udp", factory.bind_udp(addr.ip(), &opts).err()),
+            ("udp port", factory.bind_udp_at(local, &opts).err()),
+            ("listener", factory.listen_tcp(local, false, &opts).err()),
+            (
+                "foreign",
+                factory
+                    .prepare_foreign(raw_socket_of(&foreign), false, None, &opts)
+                    .err(),
+            ),
+        ];
+        for (entry, err) in answers {
+            let err = err.unwrap_or_else(|| panic!("{entry}: the socket was used"));
+            assert!(err.to_string().contains("out of its VPN"), "{entry}: {err}");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let request = echo_request(8, 9, 3);
+            let ping = factory.ping(addr.ip(), &request, &opts, Duration::from_secs(1));
+            let err = ping.await.unwrap_err();
+            assert!(err.to_string().contains("out of its VPN"), "ping: {err}");
+        }
+        let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(accepted.is_err(), "a refused dial reached the peer");
+    }
+
+    #[tokio::test]
+    async fn a_socket_whose_protection_is_deferred_is_used() {
+        let platform = Arc::new(FakePlatform::default());
+        platform.refuse.store(true, Ordering::SeqCst);
+        let factory = sockets(&platform);
+        let (listener, addr) = loopback_listener().await;
+        let opts = SockOpts::default();
+        let (dialed, accepted) = tokio::join!(factory.connect_tcp(addr, &opts), listener.accept());
+        dialed.unwrap();
+        accepted.unwrap();
+        factory.bind_udp(addr.ip(), &opts).unwrap();
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]

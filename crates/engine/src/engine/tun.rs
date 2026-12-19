@@ -170,7 +170,9 @@ impl Engine {
         }
         slot.close().await;
         self.faults.set_tun(None);
-        let asked = cfg!(target_os = "linux") && applied.tun.enable && applied.tun.auto_redirect;
+        let asked = cfg!(all(target_os = "linux", not(target_env = "ohos")))
+            && applied.tun.enable
+            && applied.tun.auto_redirect;
         if asked && desired.redirect == Ok(None) {
             tracing::warn!("{}", concord_tun::REDIRECT_OFF);
         }

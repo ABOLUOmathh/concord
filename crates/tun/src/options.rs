@@ -210,7 +210,7 @@ impl TunOptions {
 
     /// A macOS utun is named by its kernel unit, so any other name is left for the kernel to pick,
     /// as mihomo picks one itself.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
     pub(crate) fn device_name(&self, os: crate::route::Os) -> Option<&str> {
         let name = self.device.as_deref().filter(|name| !name.is_empty())?;
         let named_by_unit = name
@@ -257,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
     fn macos_leaves_a_name_that_is_not_a_utun_unit_to_the_kernel() {
         use crate::route::Os;
 

@@ -131,6 +131,7 @@ crate's directory, its `[patch.crates-io]` entry and its lines in `UPSTREAM.sha2
 | tun-rs | `AsyncDevice::into_sync` keeps the owned device | None | PR to tun-rs |
 | tun-rs | `AsyncDevice::poll_read_with` on macOS runs a caller's read under the device's readiness | None | PR to tun-rs |
 | tun-rs | wintun reads wait on tokio's I/O driver instead of a blocking thread | None | PR to tun-rs after the tokio row is released |
+| tun-rs | A wintun adapter's requested GUID follows the name of each create attempt | None | PR to tun-rs |
 
 ### Need and proof
 
@@ -249,6 +250,7 @@ and a row that holds several fixes says which fix each revert or mutation took a
 | tun-rs | `AsyncDevice::into_sync` keeps the owned device | Handing a TUN device to Concord's queue reactor by adopting its raw fd reset VNET and offload state and dropped queued packets | Linux and Android TUN queue owner, which the TUN throughput gain needs; not measured alone | none | none: a type-level accessor; `crates/tun/src/device/queued.rs` does not compile on Linux or Android without it, and no test opens a real TUN device |
 | tun-rs | `AsyncDevice::poll_read_with` on macOS runs a caller's read under the device's readiness | The macOS utun batch read ran without asking whether the device was readable, so each driver pass called `recvmsg_x` on an empty queue and then `readv` only to clear the readiness: 8.25 empty reads per TUN `tcp-rr` transaction | Less CPU on macOS TUN: a diagnostic build of this change on `abad2278f` took 22% off the CPU per `tcp-rr` transaction (macOS VM, five paired rounds) | none | API: `crates/tun/src/device/apple.rs::an_unreadable_utun_is_not_read`, `crates/tun/src/device/apple.rs::a_packet_after_a_drained_utun_wakes_the_reader` |
 | tun-rs | wintun reads wait on tokio's I/O driver instead of a blocking thread | An empty wintun ring handed the wait to a `blocking` thread, which allocated and zeroed a 65,546-byte buffer, waited, read one packet and woke a tokio worker to copy it again: 23–27% of Concord's CPU in TUN `tcp-rr` and SS-2022 `tcp-down` on the Windows VM | Less CPU on Windows TUN. Against the base on the Windows 11 ARM64 VM, median change over five rounds [95% interval] (runs wtx_m1, wtx_m2): CPU per `tcp-rr` transaction -30.8% [-45.8, -13.1] DIRECT, -24.9% [-30.2, -11.6] SOCKS5, -27.4% [-38.7, -6.6] SS-2022; CPU per GB of SS-2022 `tcp-down` -29.5% [-41.2, +2.3], which the interval does not settle; `udp-stream` showed no change | none: no spin before the wait, as sing-tun's Go stack (`95b95fdbf4fc` `stack_go_io_windows.go:120-206`) | Reverted on the Windows 11 ARM64 VM: sending the wait back to the blocking thread (m7-blocking-thread, run wtx-wintest-4) turned `crates/tun/tests/wintun.rs::a_waiting_read_is_woken_by_the_runtime_thread` red; arming a wait that is still armed (m8-armed-twice in mio, wtx-wintest-2) turned `crates/tun/tests/wintun.rs::a_cancelled_read_leaves_the_device_readable` red; delivering no event on a signal (m10-no-wake in mio, wtx-wintest-3) turned `crates/tun/tests/wintun.rs::removing_the_adapter_ends_a_waiting_read` and `crates/tun/tests/wintun.rs::disabling_the_device_ends_a_waiting_read` red. Taking away the signal sent before the session ends (m6-disable-silent) left the latter green, because the driver signals the event too as the session ends, so no test tells that line apart |
+| tun-rs | A wintun adapter's requested GUID follows the name of each create attempt | wintun takes a random GUID unless one is requested, so Windows filed every TUN start as a new network. The name of an unnamed adapter is chosen inside the create loop, which tries the next `tun<N>` after a failure, so a GUID set before the loop cannot follow it | One Windows network profile and interface identity across TUN restarts, and an unnamed TUN that still starts when its first name cannot be created | none: the derivation is Concord's, as sing-tun `611d83b7` `tun_windows.go:763-769` | API: `crates/tun/tests/wintun.rs::an_adapter_keeps_the_guid_of_its_name_across_recreation`. Reverted on the Windows 11 ARM64 VM (run wguid-wintest-5): choosing the name and its GUID before the loop turned `crates/tun/tests/wintun.rs::an_unnamed_adapter_that_cannot_be_created_takes_the_next_name` red |
 
 ## boring 5.4.0
 
@@ -1046,6 +1048,10 @@ The package archive checksum is `280a6cc03289f9254d9268eadd5712c476dbd7a47ef51aa
   wintun's API does not promise. A removed adapter signals the same event and the read returns an error. TAP, `async_io`, `readable()` and a full send ring keep the
   blocking thread; a wintun read whose wait cannot be made returns the error. Contracts:
   `crates/tun/tests/wintun.rs`.
+- `src/builder.rs`, `src/platform/windows/device.rs`: `DeviceBuilder::device_guid_of` takes a function from an adapter
+  name to the GUID to request, called in the wintun create loop with the name of each attempt. An unnamed adapter
+  keeps upstream's move to the next `tun<N>` after a failed create, and requests that name's GUID. A fixed
+  `device_guid` takes precedence; opening an existing adapter by name requests none.
 
 
 ## h3 0.0.8

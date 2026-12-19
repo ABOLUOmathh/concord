@@ -44,4 +44,12 @@ impl HostProfile {
             resources: ResourceProfile::default(),
         }
     }
+
+    /// The core inside a HarmonyOS app's VPN extension process.
+    pub fn ohos() -> Self {
+        HostProfile {
+            platform: Platform::Ohos,
+            ..Self::android()
+        }
+    }
 }

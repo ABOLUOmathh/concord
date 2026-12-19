@@ -230,7 +230,7 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
     ("concord-test-support", Opt::Inherit, &[]),
 ];
 
-const BINS: &[&str] = &["concord-desktop", "concord-android"];
+const BINS: &[&str] = &["concord-desktop", "concord-android", "concord-ohos"];
 
 /// Third-party packages a crate must not reach through its normal dependencies,
 /// resolved for that crate alone so features other crates turn on do not hide it.

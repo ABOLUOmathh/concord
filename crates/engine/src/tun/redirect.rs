@@ -24,7 +24,7 @@ pub(crate) fn resolved(tun: &TunConfig, routing_mark: u32) -> Result<Option<Redi
     resolve(
         tun,
         routing_mark,
-        cfg!(target_os = "linux"),
+        cfg!(all(target_os = "linux", not(target_env = "ohos"))),
         concord_tun::redirect_backend,
     )
 }
@@ -87,9 +87,11 @@ impl RouteSets {
         tun: &TunConfig,
         providers: Option<&RuleProviders>,
     ) -> Result<Self, UnknownProvider> {
-        Self::checked(tun, cfg!(target_os = "linux"), |name| {
-            providers.is_some_and(|all| all.get(name).is_some())
-        })
+        Self::checked(
+            tun,
+            cfg!(all(target_os = "linux", not(target_env = "ohos"))),
+            |name| providers.is_some_and(|all| all.get(name).is_some()),
+        )
     }
 
     fn checked(

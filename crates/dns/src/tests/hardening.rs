@@ -1078,8 +1078,8 @@ struct DynamicSystemPlatform {
 
 #[async_trait]
 impl concord_platform::Platform for DynamicSystemPlatform {
-    fn protect(&self, _socket: concord_common::RawSocket) -> bool {
-        true
+    fn protect(&self, _socket: concord_common::RawSocket) -> concord_platform::Protection {
+        concord_platform::Protection::Protected
     }
 
     async fn find_owner(
@@ -1177,8 +1177,8 @@ struct OnlyTheTun;
 
 #[async_trait]
 impl concord_platform::Platform for OnlyTheTun {
-    fn protect(&self, _socket: concord_common::RawSocket) -> bool {
-        true
+    fn protect(&self, _socket: concord_common::RawSocket) -> concord_platform::Protection {
+        concord_platform::Protection::Protected
     }
 
     async fn find_owner(

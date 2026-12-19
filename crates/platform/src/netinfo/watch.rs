@@ -1,14 +1,14 @@
 //! The network epoch: it moves on every link, address or route change the kernel reports.
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(linux_host, target_os = "android"))]
 pub use netlink::epoch;
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(any(linux_host, target_os = "android")))]
 pub fn epoch() -> u64 {
     0
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(linux_host, target_os = "android"))]
 mod netlink {
     use std::io;
     use std::mem::MaybeUninit;

@@ -123,7 +123,7 @@ pub fn bind_to_interface(socket: &Socket, _name: &str, index: u32, is_v6: bool) 
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(linux_host, target_os = "android"))]
 pub fn bind_to_interface(socket: &Socket, name: &str, _index: u32, _is_v6: bool) -> io::Result<()> {
     socket.bind_device(Some(name.as_bytes()))
 }
@@ -160,7 +160,7 @@ pub fn bind_to_interface(socket: &Socket, _name: &str, index: u32, is_v6: bool) 
 #[cfg(not(any(
     target_os = "macos",
     target_os = "ios",
-    target_os = "linux",
+    linux_host,
     target_os = "android",
     windows
 )))]
@@ -173,12 +173,12 @@ pub fn bind_to_interface(
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(linux_host, target_os = "android"))]
 pub fn set_routing_mark(socket: &Socket, mark: u32) -> io::Result<()> {
     socket.set_mark(mark)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(any(linux_host, target_os = "android")))]
 pub fn set_routing_mark(_socket: &Socket, _mark: u32) -> io::Result<()> {
     Ok(())
 }
