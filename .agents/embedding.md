@@ -117,8 +117,8 @@ backed up, the refusal is dropped and the request times out on the host's side.
 ## Saved Apply
 
 Every `config.apply` names its `source`: `merged` (a profile file with an optional JSON overlay), `whole` (a file that
-is the whole config, such as the one a script returned), `fallback` (the built-in empty config, with the `reason` the
-host had for it) or `replay`. The first three carry, beside their own fields, the `selection`, `options`, `host` and
+is the whole config, such as the one a script returned), `compose` (a recipe, as `docs/usage.md` describes it),
+`fallback` (the built-in empty config, with the `reason` the host had for it) or `replay`. The first four carry, beside their own fields, the `selection`, `options`, `host` and
 `tailscaleInbound` of the apply; `replay` carries only `platform` and `legacy`, and any other field there, even an
 empty one, makes the request invalid. While a host drives the core, an apply that is accepted, or rejected and
 replaced by the fallback, is saved before it takes effect: `<home>/accepted.json` names a body under
@@ -136,8 +136,8 @@ replay installs a config of the new home. `config.yaml` is neither written nor r
 
 `replay` installs what was saved and writes nothing; `platform` holds what the host knows now and the saved state
 never carries (`secret`, `hostCredential`, `mitmTrustedCa`, and the controller address and CORS for `legacy`). The
-controller opens at its saved address only with a `secret` given there; a replayed fallback leaves it closed, and a
-later patch opens it only if it sets the address, CORS or `secret`. By the time an apply, replay or patch is
+controller opens at its saved address only with a `secret` given there; a replayed fallback leaves it closed until a
+patch gives a `secret`. By the time an apply, replay or patch is
 announced, a login or port it drops admits no one: the proxy ports it closes are closed, a login begun on one of them
 fails, and a proxy client is checked against what its port takes when it logs in, the global logins or a listener's
 own `users`, with the policy of the same config; a controller request is checked against the settings in force when it
@@ -152,6 +152,31 @@ the old contract.
 
 The exit node is part of the config a host applies: under a host, `mesh.setExitNode` answers `unsupported` with
 capability `exit_node_live`.
+
+
+The recipe a `compose` apply was made from is part of the apply: the saved header holds it, a `replay` puts it back in
+force with the profile, and an apply of another source, or a fallback a host sends, clears it. A recipe that makes
+nothing still becomes the one in force, under the built-in default, so that `config.compose` can correct it.
+`config.compose` sets a recipe in part over that one and applies it with the `selection`, `options`, `host` and
+`tailscaleInbound` it carries, and answers `conflict` `no_recipe` while none is in force; each is set over what the
+one before it made, in the order they reach the core. The profile keys a
+`config.patch` sets (`tun`, `allow-lan`, `bind-address`, the LAN lists, `mixed-port`, `find-process-mode`, `mode`,
+`log-level`, `ipv6`, `tcp-concurrent`, `unified-delay`, `authentication` and the geo keys) stay over what the recipe
+makes when `config.compose` makes it again, after its whole patch has run; a `compose` apply starts without them.
+While the recipe in force has `host-effects: false`, the controller stays closed and no port opens to tailnet peers,
+whatever `host` and `tailscaleInbound` say or said before, and a patch that turns TUN on or opens the controller
+answers `conflict` `host_effects`. A recipe the core does not make, or whose profile does not load, is rejected with
+`reason` `compose_source`, `compose_script`, `compose_patch` or `compose_load` and, where the error names one, the
+place at fault as the issue's `path`; under a host the built-in default runs, and a core running on its own keeps the config in force, or runs the
+default when it has none. The result of an apply gives `compose`, what the recipe turned off and the references it
+dropped, and under a host `digest`, the SHA-256 of the profile it saved, the same for the same profile. A script's
+output is kept under `<home>/cache/compose/`, one file per source, and used again while the source, the script, the
+source's rules and the core's build are the same; a build sets `CONCORD_BUILD_ID` to tell its builds of one version
+apart. `profile.preview` gives the `digest` an apply of the recipe would answer while its files stay as they are, and
+none while the profile it makes does not read; with `document: true` it also returns the whole profile as YAML, and
+refuses one that does not read. The digest covers the profile's text only, not the recipe,
+the apply's settings or the files the profile names, so a host that skips an apply on an equal digest also compares
+those. A core that skips an apply of a profile equal to the one in force is a later change.
 
 ## Memory Views
 
@@ -191,8 +216,9 @@ measurement. Samples across components can span an update.
 field takes mihomo's default (every origin, private network allowed), and `allowOrigins: []` refuses every
 cross-origin request, which a profile cannot ask for. The profile's `external-controller`, `secret` and
 `external-controller-cors` are ignored while a host drives the core (`host_owned_key`, at `info`).
-After a replayed fallback the controller is closed, and a later patch opens it only if it sets the address, CORS or
-`secret`; an empty `secret` there means no authentication.
+After a replayed fallback the controller is closed until a patch gives a `secret`; an empty `secret` means no
+authentication. A core running on its own listens where the profile in force says, except that a reload asked for
+through the controller leaves it where it is, as mihomo's does.
 
 A dashboard may change what the host keeps: a group's pick (`PUT /proxies/:name`, `DELETE` to clear a fixed pick)
 and the general settings `PATCH /configs` reaches (`mode`, `log-level`, `ipv6`, `allow-lan`, `bind-address`,

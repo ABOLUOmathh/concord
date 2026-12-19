@@ -269,11 +269,6 @@ impl MitmService {
         Ok(self.started()?.body(id, response))
     }
 
-    pub(crate) fn resolve_limits(&self, section: &MitmDef) -> Result<Limits, Failure> {
-        concord_mitm::resolve_limits(section.limits)
-            .map_err(|err| Failure::InvalidArguments(err.to_string()))
-    }
-
     /// Waits for `gate` and compiles the section before any profile state is published.
     /// Cancelling this future leaves active MITM state, trust and status intact.
     #[expect(

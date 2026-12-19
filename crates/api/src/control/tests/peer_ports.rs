@@ -244,3 +244,36 @@ async fn a_patch_of_a_profile_the_core_owns_is_checked_against_its_listed_ports(
     assert_eq!(rig.mixed_port().await, before);
     rig.control.shutdown().await;
 }
+
+impl Rig {
+    /// The core a host starts again on this home, replaying the saved apply without credentials.
+    async fn replayed(self) -> Self {
+        self.control.shutdown().await;
+        let control = control_with(ControlOptions::default());
+        init(&control, self.home.path()).await;
+        let source = ApplySource::Replay(ReplaySource::default());
+        control
+            .config_apply_as(Origin::Host, ConfigApplyParams { source })
+            .await
+            .unwrap();
+        Rig { control, ..self }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_controller_replayed_without_its_secret_holds_no_port() {
+    let rig = Rig::new(false).await;
+    rig.host_apply(Some(rig.address()), Vec::new())
+        .await
+        .unwrap();
+    let rig = rig.replayed().await;
+    assert_eq!(rig.controller(), "");
+    rig.host_apply(None, vec![rig.port.into()]).await.unwrap();
+    assert_eq!(rig.controller(), "");
+    let in_force = rig.control.engine.peer_ports_in_force().await.unwrap();
+    assert!(!in_force.is_empty(), "{in_force:?}");
+    rig.patch(serde_json::json!({"mode": "global"}))
+        .await
+        .unwrap();
+    rig.control.shutdown().await;
+}

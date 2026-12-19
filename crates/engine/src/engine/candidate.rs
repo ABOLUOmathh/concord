@@ -17,6 +17,8 @@ pub(super) struct Candidate {
     pub(super) limits: concord_mitm::Limits,
     pub(super) save: Option<apply::ToSave>,
     pub(super) fallback: Option<Fallback>,
+    pub(super) report: Option<crate::compose::ComposeReport>,
+    pub(super) digest: Option<String>,
 }
 
 /// The built-in default standing in for a profile.
@@ -37,7 +39,7 @@ struct Base<'a> {
 
 /// Where a candidate's profile comes from.
 pub(super) enum Input {
-    Profile(apply::Source),
+    Profile(Box<apply::Source>),
     /// The built-in default, for a profile a host could not make.
     Default(String),
 }
@@ -62,7 +64,7 @@ impl Engine {
         let standalone = matches!(ports, peer_ports::Source::Profile);
         let keep_running = standalone && previous.is_some();
         let source = match input {
-            Input::Profile(source) => source,
+            Input::Profile(source) => *source,
             Input::Default(reason) => {
                 self.ensure_bootstrap(home).await?;
                 let base = Base {
@@ -75,25 +77,31 @@ impl Engine {
             }
         };
         let loaded = match apply::read_profile(&self.shared, home, source, !standalone).await? {
-            Ok(apply::Read { mut profile, save }) => {
+            Ok(apply::Read {
+                mut profile,
+                limits,
+                save,
+                report,
+                digest,
+            }) => {
                 set_over(patch, &mut profile);
-                Ok((self.mitm.resolve_limits(&profile.mitm)?, profile, save))
+                Ok((limits, profile, (save, report, digest)))
             }
             Err(err) => Err(err),
         };
         self.ensure_bootstrap(home).await?;
         let build =
             |profile| apply::build(&self.shared, previous, home, profile, selections, options);
-        let loaded = loaded.and_then(|(limits, profile, save)| {
+        let loaded = loaded.and_then(|(limits, profile, read)| {
             let external_ui = match ports {
                 peer_ports::Source::Profile => apply::external_ui::check(home, &profile.general)?,
                 _ => None,
             };
             let peers = (ports.ports(&profile)?, ports.ignored(&profile));
-            Ok((limits, profile, save, external_ui, peers))
+            Ok((limits, profile, read, external_ui, peers))
         });
         let err = match loaded {
-            Ok((limits, profile, save, external_ui, (peer_ports, ignored))) => {
+            Ok((limits, profile, (save, report, digest), external_ui, (peer_ports, ignored))) => {
                 match build(profile).await {
                     Ok(mut built) => {
                         built.applied.external_ui = external_ui;
@@ -104,6 +112,8 @@ impl Engine {
                             limits,
                             save,
                             fallback: None,
+                            report,
+                            digest,
                         });
                     }
                     Err(err) => err,
@@ -111,14 +121,15 @@ impl Engine {
             }
             Err(err) => err,
         };
+        let at = err.rejection();
         if keep_running {
-            return Err(Failure::config_kept(err));
+            return Err(Failure::config_kept(err).rejected_at(at));
         }
         tracing::error!(
             "config apply failed, falling back to the built-in default - no proxies will be available: {err}"
         );
         let reason = err.to_string();
-        let rejected = Some(Failure::config_rejected(err));
+        let rejected = Some(Failure::config_rejected(err).rejected_at(at));
         let base = Base {
             patch,
             selections,
@@ -157,6 +168,8 @@ impl Engine {
             limits: concord_mitm::Limits::defaults(),
             save: None,
             fallback: Some(Fallback { reason, rejected }),
+            report: None,
+            digest: None,
         })
     }
 }

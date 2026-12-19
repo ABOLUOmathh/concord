@@ -933,7 +933,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_install_reports_the_record_without_its_value() {
+    async fn a_failed_install_reports_the_record_and_its_reason() {
         let dir = tempfile::tempdir().unwrap();
         let events = Arc::new(Phases::default());
         let store = Arc::new(GeoStore::new(dir.path()));
@@ -947,7 +947,7 @@ mod tests {
         std::fs::write(store.path(GeoFile::GeoSite), site("CN", "a.cn")).unwrap();
         let _cn = store.site_slot("cn").unwrap();
 
-        let bad = Body(site("CN", "hunter2.cn."));
+        let bad = Body(site("CN", "b.cn."));
         geo.replace_invalid(GeoFile::GeoSite, &GeoUrls::default(), &bad)
             .await
             .unwrap_err();
@@ -955,11 +955,8 @@ mod tests {
         let Some(ResourcePhase::Failed(why)) = phases.last() else {
             panic!("{phases:?}");
         };
-        assert!(
-            why.contains("cn record 1: invalid Full: trailing dot"),
-            "{why}"
-        );
-        assert!(!why.contains("hunter2"), "{why}");
+        assert!(why.contains("cn record 1: invalid Full: "), "{why}");
+        assert!(why.contains("trailing dot is not allowed"), "{why}");
     }
 
     /// Installs `newer` as its own download starts, then answers with `older`.

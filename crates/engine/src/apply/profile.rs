@@ -5,7 +5,10 @@ use concord_config::mitm::modules::{ModuleTexts, Unreadable};
 use concord_config::{ConfigError, LoadOptions, Profile, RawConfig};
 use concord_platform::{HomeDir, ReplaceError};
 
+use sha2::Digest as _;
+
 use super::{ApplyError, Shared, capabilities};
+use crate::compose::{ComposeError, ComposeReport, Document, Made, Stage};
 use crate::error::Failure;
 use crate::ops::{LoadContext, PROFILE_FILE_LIMIT, on_parse_stack};
 
@@ -23,15 +26,19 @@ enum Saves {
 /// A [`ProfileSource`](crate::ProfileSource) once every file its caller names has been read.
 pub(crate) enum Source {
     Working,
-    Started,
     Merged {
         path: String,
         read: io::Result<Vec<u8>>,
         overlay: String,
     },
-    Replacement(Vec<u8>),
-    /// A host's whole profile; one that does not load leaves the built-in default.
-    Whole(Vec<u8>),
+    Replacement {
+        document: Document,
+        text: Vec<u8>,
+    },
+    /// A host's whole profile; one that does not read or load leaves the built-in default.
+    Whole(Result<Document, ConfigError>, Vec<u8>),
+    Started(Document),
+    Composed(Result<Made, ComposeError>),
     /// The body of the home's saved apply.
     Saved {
         profile: Vec<u8>,
@@ -47,17 +54,10 @@ pub(crate) type ToSave = (Vec<u8>, ModuleTexts);
 /// A profile as an apply read it.
 pub(crate) struct Read {
     pub(crate) profile: Profile,
+    pub(crate) limits: concord_mitm::Limits,
     pub(crate) save: Option<ToSave>,
-}
-
-/// A profile that replaces the working one must read and parse, or the apply changes nothing.
-fn replacement(bytes: &[u8]) -> Result<RawConfig, Failure> {
-    if bytes.is_empty() {
-        return Err(Failure::Config(concord_config::ConfigError::new(
-            "the profile is empty",
-        )));
-    }
-    concord_config::parse_raw(bytes).map_err(Failure::Config)
+    pub(crate) report: Option<ComposeReport>,
+    pub(crate) digest: Option<String>,
 }
 
 fn merged(path: String, read: io::Result<Vec<u8>>, overlay: &str) -> Staged {
@@ -76,15 +76,29 @@ fn working(home: &HomeDir, path: &std::path::Path) -> Staged {
     Ok((concord_config::parse_raw(&bytes)?, Saves::Nothing))
 }
 
-fn whole(bytes: Vec<u8>) -> Staged {
-    if bytes.is_empty() {
-        return Err(ApplyError::from(ConfigError::new("the profile is empty")));
-    }
-    Ok((concord_config::parse_raw(&bytes)?, Saves::Given(bytes)))
+/// A document a recipe made: one that is not made or does not load is an `ApplyError`, whatever
+/// asked for it, so the built-in default or the config in force stands in for it.
+fn composed(
+    made: Result<Made, ComposeError>,
+    saves: Saves,
+    report: &mut Option<ComposeReport>,
+) -> Staged {
+    let made = made.map_err(ApplyError::Compose)?;
+    *report = Some(made.report);
+    let raw = RawConfig::from_document(made.document).map_err(not_loaded)?;
+    Ok((raw, saves))
+}
+
+fn not_loaded(error: ConfigError) -> ApplyError {
+    ApplyError::Compose(ComposeError::at(Stage::Load)(error))
+}
+
+pub(crate) fn profile_digest(text: &[u8]) -> String {
+    crate::compose::hex(&sha2::Sha256::digest(text))
 }
 
 /// The profile a host's apply saves: as the core parsed it, with no key a host owns.
-fn host_text(raw: &RawConfig) -> Vec<u8> {
+pub(crate) fn host_text(raw: &RawConfig) -> Vec<u8> {
     let mut kept = raw.clone();
     let general = kept.general_mut();
     for key in crate::views::HOST_OWNED_KEYS {
@@ -107,6 +121,8 @@ pub(crate) async fn read_profile(
     on_parse_stack(move || {
         let path = home.join("config.yaml");
         let mut saved_modules = None;
+        let mut report = None;
+        let parsed = |document| RawConfig::from_document(document).map_err(Failure::Config);
         let (staged, replaces) = match source {
             // Under a host the working profile is saved as an apply of it parsed it.
             Source::Working => {
@@ -119,15 +135,26 @@ pub(crate) async fn read_profile(
                 read,
                 overlay,
             } => (merged(path, read, &overlay), false),
-            Source::Whole(bytes) => (whole(bytes), false),
-            Source::Replacement(bytes) => (Ok((replacement(&bytes)?, Saves::Given(bytes))), true),
-            Source::Started => {
-                let read = home.read_bounded(&path, PROFILE_FILE_LIMIT);
-                let bytes = read.map_err(|source| Failure::Open {
-                    path: path.display().to_string(),
-                    source,
-                })?;
-                (Ok((replacement(&bytes)?, Saves::Nothing)), true)
+            Source::Whole(Err(err), _) => (Err(ApplyError::from(err)), false),
+            Source::Whole(Ok(Document::Profile(document)), text) => {
+                let raw = RawConfig::from_document(document).map_err(ApplyError::from);
+                (raw.map(|raw| (raw, Saves::Given(text))), false)
+            }
+            Source::Whole(Ok(Document::Composed(made, _)), _) | Source::Composed(made) => {
+                let saves = if host { Saves::Parsed } else { Saves::Nothing };
+                (composed(made, saves, &mut report), false)
+            }
+            Source::Replacement { document, text } => match document {
+                Document::Profile(document) => (Ok((parsed(document)?, Saves::Given(text))), true),
+                Document::Composed(made, _) => {
+                    (composed(made, Saves::Given(text), &mut report), false)
+                }
+            },
+            Source::Started(Document::Profile(document)) => {
+                (Ok((parsed(document)?, Saves::Nothing)), true)
+            }
+            Source::Started(Document::Composed(made, _)) => {
+                (composed(made, Saves::Nothing, &mut report), false)
             }
             Source::Saved { profile, modules } => {
                 saved_modules = Some(modules);
@@ -145,24 +172,38 @@ pub(crate) async fn read_profile(
             Saves::Given(bytes) => Some(bytes),
             Saves::Parsed => Some(concord_config::raw_to_yaml(&raw).into_bytes()),
         };
+        let digest = text.as_deref().filter(|_| host).map(profile_digest);
         let modules = saved_modules.unwrap_or_else(|| module_texts(&home, &raw.mitm));
         let save = text.map(|text| (text, modules.clone()));
         let context = LoadContext {
             home: Some(home.clone()),
             platform,
         };
-        match load_with(raw, &context, modules) {
-            Ok(profile) => Ok(Ok(Read { profile, save })),
-            Err(err) if replaces => Err(Failure::Config(err)),
-            Err(err) => Ok(Err(ApplyError::from(err))),
-        }
+        let profile = match load_profile(raw, &context, modules) {
+            Ok(profile) => profile,
+            Err(err) if replaces => return Err(Failure::Config(err)),
+            Err(err) if report.is_some() => return Ok(Err(not_loaded(err))),
+            Err(err) => return Ok(Err(ApplyError::from(err))),
+        };
+        let limits = match limits_of(&profile) {
+            Ok(limits) => limits,
+            Err(err) if report.is_some() => return Ok(Err(not_loaded(err))),
+            Err(err) => return Err(Failure::InvalidArguments(err.to_string())),
+        };
+        Ok(Ok(Read {
+            profile,
+            limits,
+            save,
+            report,
+            digest,
+        }))
     })
     .await?
 }
 
 /// Loads `raw` as an apply does, with the modules the MITM section names read from the context's
 /// home when it has one.
-pub(crate) fn load(raw: RawConfig, context: &LoadContext) -> Result<Profile, ConfigError> {
+pub(crate) fn load(raw: RawConfig, context: &LoadContext) -> Result<Loaded, ConfigError> {
     let modules = context
         .home
         .as_deref()
@@ -171,7 +212,19 @@ pub(crate) fn load(raw: RawConfig, context: &LoadContext) -> Result<Profile, Con
     load_with(raw, context, modules)
 }
 
+pub(crate) type Loaded = (Profile, concord_mitm::Limits);
+
 fn load_with(
+    raw: RawConfig,
+    context: &LoadContext,
+    modules: ModuleTexts,
+) -> Result<Loaded, ConfigError> {
+    let profile = load_profile(raw, context, modules)?;
+    let limits = limits_of(&profile)?;
+    Ok((profile, limits))
+}
+
+fn load_profile(
     raw: RawConfig,
     context: &LoadContext,
     modules: ModuleTexts,
@@ -183,6 +236,11 @@ fn load_with(
         modules,
     };
     concord_config::load_raw(raw, &options)
+}
+
+fn limits_of(profile: &Profile) -> Result<concord_mitm::Limits, ConfigError> {
+    concord_mitm::resolve_limits(profile.mitm.limits)
+        .map_err(|err| ConfigError::new(err.to_string()))
 }
 
 pub(crate) async fn save_profile(home: &Arc<HomeDir>, bytes: Vec<u8>) -> Result<(), Failure> {

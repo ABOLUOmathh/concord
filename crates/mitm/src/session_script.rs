@@ -91,7 +91,12 @@ impl Session {
     }
 
     /// Whether `lease` can cover the `sent` bytes of a returned body; if not, the run fails.
-    fn has_room(script: &Script, address: &str, lease: &mut BodyLease, sent: Option<usize>) -> bool {
+    fn has_room(
+        script: &Script,
+        address: &str,
+        lease: &mut BodyLease,
+        sent: Option<usize>,
+    ) -> bool {
         let fits = sent.is_none_or(|bytes| lease.ensure(bytes));
         if !fits {
             tracing::warn!(
@@ -245,7 +250,15 @@ impl Session {
             &script.name,
             script.module.as_deref(),
         );
-        apply_response_script_result(head, body, &target.method, address, script, data_seen, result)
+        apply_response_script_result(
+            head,
+            body,
+            &target.method,
+            address,
+            script,
+            data_seen,
+            result,
+        )
     }
 
     /// Reads the body for a script that requires it, or leaves it to go on and the script

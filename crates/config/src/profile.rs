@@ -155,15 +155,24 @@ struct Names {
     reserved: HashSet<String>,
 }
 
+/// The outbounds a profile names without defining them: the built-in ones, and TAILSCALE while
+/// the profile joins the tailnet.
+pub(crate) fn undefined_outbounds(tailnet: bool) -> HashSet<String> {
+    let mut known: HashSet<String> = builtin::names()
+        .filter(|name| *name != "GLOBAL")
+        .map(str::to_string)
+        .collect();
+    if tailnet {
+        known.insert(concord_common::mesh::TAILSCALE.to_string());
+    }
+    known
+}
+
 impl Names {
     fn initial(mesh: &MeshConfig) -> Names {
-        let mut known: HashSet<String> = builtin::names()
-            .filter(|name| *name != "GLOBAL")
-            .map(str::to_string)
-            .collect();
+        let known = undefined_outbounds(mesh.tailscale.is_some());
         let mut reserved = HashSet::new();
         if mesh.tailscale.is_some() {
-            known.insert(concord_common::mesh::TAILSCALE.to_string());
             reserved.insert(concord_common::mesh::TAILSCALE.to_string());
         }
         Names {
@@ -1222,7 +1231,10 @@ proxy-groups:
         let paths: Vec<&str> = reported.iter().map(|w| w.path()).collect();
         assert_eq!(paths, ["dns.nameserver[0]", "dns.nameserver"]);
         let warned = format!("{reported:?}");
-        assert!(warned.contains("ts://user:hunter2@node/hunter2"), "{warned}");
+        assert!(
+            warned.contains("ts://user:hunter2@node/hunter2"),
+            "{warned}"
+        );
         let https = profile.dns.nameserver.last().unwrap();
         assert_eq!(
             (https.host.as_str(), https.path.as_str()),

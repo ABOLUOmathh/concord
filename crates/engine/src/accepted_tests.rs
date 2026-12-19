@@ -12,11 +12,14 @@ fn a_saved_header_reads_back_as_it_was_written() {
         },
     )
     .unwrap();
+    let unsaved = SavedController {
+        secret: None,
+        ..SavedController::default()
+    };
     let mut header = Header::new(
         &CoreOptions::default(),
-        SavedController::default(),
+        unsaved,
         BTreeMap::from([("G".to_owned(), "DIRECT".to_owned())]),
-        &InboundPorts::default(),
     );
     header.body = Some(body.clone());
     assert_eq!(save_header(&home, &header).unwrap(), Durable::Yes);

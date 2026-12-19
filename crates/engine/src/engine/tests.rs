@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 
-use super::setup::Requested;
+use super::source::{OwnProfile, Requested};
 use super::*;
 
 struct NoEvents;
@@ -505,10 +505,17 @@ async fn staged(
 ) -> Option<concord_config::Profile> {
     let ticket = engine.life_ticket().unwrap();
     let (requested, _) = engine.read_source(ticket, source).await.unwrap();
-    let Requested::Profile(candidate::Input::Profile(source)) = requested else {
+    let Requested::Profile(own) = requested else {
         return None;
     };
-    match apply::read_profile(&engine.shared, home, source, false).await {
+    let OwnProfile {
+        input: candidate::Input::Profile(source),
+        ..
+    } = own
+    else {
+        return None;
+    };
+    match apply::read_profile(&engine.shared, home, *source, false).await {
         Ok(Ok(apply::Read { profile, .. })) => Some(profile),
         _ => None,
     }

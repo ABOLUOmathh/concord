@@ -2,6 +2,7 @@
 
 mod accepted;
 mod apply;
+pub mod compose;
 mod dns_server;
 mod engine;
 mod error;
@@ -42,11 +43,11 @@ pub use concord_platform::{CallerScope, HomeDir};
 pub use engine::ListedProxyProvider;
 pub use engine::is_geox_key;
 pub use engine::{
-    ControllerPatch, Engine, EngineConfig, Legacy, LifeTicket, MitmService, OnCommitted, Outcome,
-    PeerAdmission, ProfileFile, ProfileSource, Providers, SavedController, SelectFailure,
-    SetupRequest, TunPatch, UpdateRequest,
+    ControllerPatch, Engine, EngineConfig, Installed, Legacy, LifeTicket, MitmService, OnCommitted,
+    Outcome, PeerAdmission, ProfileFile, ProfileSource, Providers, SavedController, SelectFailure,
+    SetupRequest, StartedFrom, TunPatch, UpdateRequest,
 };
-pub use error::Failure;
+pub use error::{Failure, Rejection};
 pub use faults::{Service, ServiceFault};
 pub use host::{
     EventCapacities, H2WindowLimit, HostProfile, MemoryBudget, Platform, QuicWindowLimit,

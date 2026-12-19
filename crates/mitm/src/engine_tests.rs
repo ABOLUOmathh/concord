@@ -492,7 +492,10 @@ async fn diagnostics_report_map_local_and_cross_host_rewrites() {
         client.send(request).await.unwrap();
     }
     let said = said.text();
-    assert!(said.contains("[MITM] map local https://example.test/local?token=k9mark"), "{said}");
+    assert!(
+        said.contains("[MITM] map local https://example.test/local?token=k9mark"),
+        "{said}"
+    );
     assert!(said.contains("named another host"), "{said}");
 }
 

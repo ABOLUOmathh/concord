@@ -324,14 +324,21 @@ impl Engine {
     async fn save_update(
         &self,
         applied: &Applied,
-        general: &concord_config::general::General,
+        (general, patch): (
+            &concord_config::general::General,
+            &crate::accepted::GeneralPatch,
+        ),
         request: &UpdateRequest,
     ) -> Result<Option<crate::accepted::SavedController>, Failure> {
+        let withheld = super::setup::withheld(applied.recipe.as_deref());
+        if withheld && patch.tun_on() {
+            return Err(Failure::HostEffectsOff);
+        }
         let mut accepted = self.accepted.lock().await;
         let next = accepted.as_ref().map(|target| {
             let mut header = target.header.clone();
             let settings = &mut header.settings;
-            settings.general.fold(request);
+            settings.general = patch.clone();
             if let Some(options) = &request.options {
                 let merged = merge_onto(settings.options.options(None), options);
                 settings.options = crate::accepted::SavedOptions::of(&merged);
@@ -339,8 +346,14 @@ impl Engine {
             request.controller.fold(&mut settings.controller);
             header
         });
-        let controller = match &next {
-            Some(header) => &header.settings.controller.address,
+        let listens = next
+            .as_ref()
+            .and_then(|header| header.settings.controller.listens());
+        if withheld && listens.is_some() {
+            return Err(Failure::HostEffectsOff);
+        }
+        let controller = match next.as_ref().filter(|_| request.controller.touches()) {
+            Some(_) => listens.map_or("", |(address, _)| address),
             None => &general.external_controller,
         };
         super::peer_ports::refuse_own_ports(applied, general, controller)?;
@@ -361,8 +374,12 @@ impl Engine {
         let applied = state.as_mut().expect("checked before the hand-over");
         let (mut general, mut tun) = (applied.general.clone(), applied.tun.clone());
         assign(&mut general, &mut tun, &request);
-        let saved_controller = match self.save_update(applied, &general, &request).await {
+        let mut patch = applied.patch.clone();
+        patch.fold(&request);
+        let saved = self.save_update(applied, (&general, &patch), &request);
+        let saved_controller = match saved.await {
             Ok(saved) => saved,
+            Err(Failure::HostEffectsOff) => return Err(Failure::HostEffectsOff),
             Err(failure) => {
                 if let Some(on_committed) = on_committed {
                     on_committed(Outcome::Failed(&failure));
@@ -370,10 +387,13 @@ impl Engine {
                 return Err(failure);
             }
         };
+        if let Some(saved) = saved_controller.filter(|_| request.controller.touches()) {
+            saved.listen_in(&mut general);
+        }
         let before = self.settings(applied);
         let (mode, ipv6) = (applied.general.mode, applied.general.ipv6);
         let tun_on = request.tun.as_ref().is_some_and(|tun| tun.enable);
-        (applied.general, applied.tun) = (general, tun);
+        (applied.general, applied.tun, applied.patch) = (general, tun, patch);
         let general = &applied.general;
         let mut live = self.shared.tunnel.live();
         if request.find_process_mode.is_some() {
@@ -428,8 +448,6 @@ impl Engine {
             on_committed(Outcome::Installed {
                 general: &applied.general,
                 external_ui: applied.external_ui.as_ref(),
-                controller: None,
-                saved_controller: saved_controller.as_ref(),
             });
         }
         let mut seq = self.intent.lock().await;
@@ -444,25 +462,6 @@ impl Engine {
     /// Takes effect on the listeners at the next reconcile, which every apply and patch runs.
     pub fn set_host_credential(&self, line: &str) {
         *lock(&self.host_credential) = concord_inbound::parse_credential(line);
-    }
-}
-
-/// What a commit of `applied` reports to the request that made it.
-fn installed<'a>(
-    applied: &'a Applied,
-    controller: &'a str,
-    saved_controller: Option<&'a crate::accepted::SavedController>,
-) -> Outcome<'a> {
-    if applied.fell_back {
-        return Outcome::InstalledDefault {
-            log_level: applied.general.log_level,
-        };
-    }
-    Outcome::Installed {
-        general: &applied.general,
-        external_ui: applied.external_ui.as_ref(),
-        controller: Some(controller),
-        saved_controller,
     }
 }
 
@@ -538,7 +537,6 @@ impl Engine {
         accepting: Accepting,
         host_credential: Option<String>,
         on_committed: Option<super::OnCommitted>,
-        controller: String,
     ) -> Result<(), Failure> {
         let crate::apply::Built {
             runtime,
@@ -603,10 +601,10 @@ impl Engine {
                 .set_status(concord_tunnel::TunnelStatus::Running);
             self.hand_over_listeners(applied_ref).await;
             if let Some(settle) = on_committed.take() {
-                let saved = accepted
-                    .as_ref()
-                    .map(|target| &target.header.settings.controller);
-                settle(installed(applied_ref, &controller, saved));
+                settle(Outcome::Installed {
+                    general: &applied_ref.general,
+                    external_ui: applied_ref.external_ui.as_ref(),
+                });
             }
             self.publish_change(&mut seq, origin, Change::Applied);
             drop(seq);

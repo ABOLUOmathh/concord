@@ -101,9 +101,9 @@ pub async fn validate_config(
             Ok(bytes) => bytes,
             Err(failure) => return Some(failure.to_string()),
         };
-        match parse_raw(&bytes) {
+        match profile_raw(&scope, &path, &bytes) {
             Ok(raw) => apply::load(raw, &context).err().map(|err| err.to_string()),
-            Err(err) => Some(err.to_string()),
+            Err(failure) => Some(failure.to_string()),
         }
     })
     .await
@@ -117,11 +117,34 @@ pub async fn check_config(
     context: LoadContext,
 ) -> Result<Vec<WarningView>, Failure> {
     on_parse_stack(move || {
-        let raw = parse_raw(&read_yaml(&scope, &path)?).map_err(Failure::Config)?;
-        let profile = apply::load(raw, &context).map_err(Failure::Config)?;
+        let bytes = read_yaml(&scope, &path)?;
+        let raw = profile_raw(&scope, &path, &bytes)?;
+        let (profile, _) = apply::load(raw, &context).map_err(Failure::Config)?;
         Ok(crate::views::warning_views(&profile))
     })
     .await?
+}
+
+/// What the profile `bytes` makes, read in `scope`; a check keeps nothing in any home.
+fn profile_raw(
+    scope: &CallerScope,
+    path: &str,
+    bytes: &[u8],
+) -> Result<concord_config::RawConfig, Failure> {
+    use crate::compose::{Document, Reads, document_of};
+    let file = Path::new(path);
+    let reads = Reads {
+        scope,
+        #[cfg(feature = "script")]
+        keep: None,
+    };
+    let dir = file.parent().unwrap_or(Path::new(""));
+    let document =
+        match document_of(&reads, (bytes, Some(file), dir), None).map_err(Failure::Config)? {
+            Document::Profile(document) => document,
+            Document::Composed(made, _) => made.map_err(Failure::Compose)?.document,
+        };
+    concord_config::RawConfig::from_document(document).map_err(Failure::Config)
 }
 
 pub async fn read_config(scope: CallerScope, path: String) -> Result<Value, Failure> {

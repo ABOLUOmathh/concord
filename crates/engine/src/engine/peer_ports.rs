@@ -16,29 +16,16 @@ use crate::views::WarningView;
 mod tests;
 
 /// What an apply's request says about peer ports.
+#[derive(Default)]
 pub struct PeerAdmission {
     /// The whole table of a host that drives the core. A core that owns its profile ignores it.
     pub host_ports: InboundPorts,
-    /// Where the external controller listens once the request's config is in force, asked once
-    /// while the config guard is held.
-    pub controller: Box<dyn FnOnce(&General) -> String + Send>,
     /// Keeps the global ports and LAN settings in force, as mihomo's reload without `force`
     /// does (`hub/executor/executor.go:186-204`).
     pub keep_listener_settings: bool,
-    /// What a host's request changes of where its controller listens; saved with the apply,
-    /// and checked in place of `controller` under a host.
+    /// What a host's request changes of where its controller listens and the secret it opens
+    /// with; saved with the apply but for the secret. A replay's opens with the secret it gives.
     pub host_controller: crate::accepted::ControllerPatch,
-}
-
-impl Default for PeerAdmission {
-    fn default() -> Self {
-        PeerAdmission {
-            host_ports: InboundPorts::default(),
-            controller: Box::new(|general| general.external_controller.clone()),
-            keep_listener_settings: false,
-            host_controller: Default::default(),
-        }
-    }
 }
 
 pub(super) enum Source<'a> {

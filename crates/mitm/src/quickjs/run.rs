@@ -543,7 +543,7 @@ fn install(
 
 /// QuickJS hands over each lone surrogate as three bytes that are not UTF-8; the surrogate becomes
 /// one U+FFFD, and one scalar value of the cut.
-fn console_line(bytes: &[u8]) -> String {
+pub(super) fn console_line(bytes: &[u8]) -> String {
     let mut chars = bytes.utf8_chunks().flat_map(|chunk| {
         let lead = chunk.invalid().first().filter(|byte| *byte & 0xC0 != 0x80);
         let lone = lead.map(|_| char::REPLACEMENT_CHARACTER);

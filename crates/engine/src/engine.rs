@@ -61,6 +61,7 @@ mod resource_ops;
 mod saved_tests;
 mod selected_file;
 mod setup;
+mod source;
 #[cfg(test)]
 pub(crate) mod tests;
 mod tun;
@@ -93,30 +94,45 @@ pub struct EngineConfig {
     pub platform: Arc<dyn Platform>,
 }
 
+#[derive(Clone, Default)]
+pub struct StartedFrom {
+    pub file: Option<(CallerScope, PathBuf)>,
+    pub compose: Option<PathBuf>,
+}
+
 /// Where an apply reads its profile.
 pub enum ProfileSource {
     /// The working profile; one that cannot be read or loaded leaves the built-in default.
     Working,
-    /// The working profile as a core running on its own reloads it: one that cannot be read,
-    /// is empty or does not load changes nothing, and it is not written back.
+    /// A recipe set at run time, else what the core [started from](StartedFrom).
     Started,
     /// A host's profile with its overlay merged over it, saved as the working profile once
     /// installed.
-    Merged { path: String, overlay: String },
+    Merged {
+        path: String,
+        overlay: String,
+    },
     /// A whole profile that replaces the working one once installed. One that is empty or does
     /// not load changes nothing.
     Text(Vec<u8>),
-    /// As `Text`, from [`Engine::read_profile_file`] or [`Engine::read_started_file`].
     File(ProfileFile),
     /// A file that is a host's whole profile, read as `Merged` reads its own. One that does not
     /// load leaves the built-in default.
-    Whole { path: String },
+    Whole {
+        path: String,
+    },
+    Recipe(crate::compose::Recipe),
+    Compose(crate::compose::RecipeUpdate),
     /// The built-in default, for a profile a host could not make; `reason` says why.
-    Fallback { reason: String },
+    Fallback {
+        reason: String,
+    },
     /// What the home's saved apply holds, as it was accepted. While the home holds none that
     /// reads, `legacy` runs the working profile with the parameters a host kept for it, and
     /// saves nothing.
-    Replay { legacy: Option<Legacy> },
+    Replay {
+        legacy: Option<Legacy>,
+    },
 }
 
 /// The parameters a host kept for the working profile before its applies were saved, checked
@@ -133,6 +149,13 @@ pub struct Legacy {
 pub struct ProfileFile {
     pub(crate) bytes: Vec<u8>,
     home: Arc<HomeDir>,
+    pub(crate) path: PathBuf,
+}
+
+pub struct Installed {
+    pub warnings: Vec<crate::views::WarningView>,
+    pub compose: Option<crate::compose::ComposeReport>,
+    pub digest: Option<String>,
 }
 
 pub struct SetupRequest {
@@ -163,18 +186,10 @@ fn keep_listener_settings(
 
 /// How a commit a request handed over ended.
 pub enum Outcome<'a> {
-    /// The request's own profile or patch is in force, as `general`.
     Installed {
         general: &'a concord_config::general::General,
         external_ui: Option<&'a concord_platform::file_server::ServedDir>,
-        /// The controller address a setup's peer ports were checked against. An update
-        /// checks none.
-        controller: Option<&'a str>,
-        /// Where a host's controller listens, as its config was accepted.
-        saved_controller: Option<&'a crate::accepted::SavedController>,
     },
-    /// The built-in default is in force in place of the request's profile.
-    InstalledDefault { log_level: concord_common::LogLevel },
     /// The commit stopped before it installed anything.
     Failed(&'a Failure),
 }
@@ -207,7 +222,7 @@ pub struct Engine {
     pub(crate) table: Arc<ConnTable>,
     listeners: Listeners,
     /// `configMu`: one apply or update at a time, with what is in force.
-    state: Arc<AsyncMutex<Option<Applied>>>,
+    pub(crate) state: Arc<AsyncMutex<Option<Applied>>>,
     /// What the config in force was accepted as, under a host. Taken after `state` and before
     /// `intent`, and alone by a pick, which an apply in flight must not hold up. A replay's
     /// guard outlives the request that takes it.
@@ -247,6 +262,7 @@ pub struct Engine {
     profile_controller: AtomicBool,
     selected_file: selected_file::SelectedFile,
     usage: Arc<crate::usage::UsageStore>,
+    pub(crate) started_from: std::sync::Mutex<StartedFrom>,
     /// The credential the host's own requests carry through the proxy listeners. A host
     /// sets it through `config.patch` and an apply keeps it, as with the controller.
     host_credential: StdMutex<Option<(String, String)>>,
@@ -397,6 +413,7 @@ impl Engine {
             profile_controller: AtomicBool::new(false),
             selected_file: Default::default(),
             usage: Default::default(),
+            started_from: Default::default(),
             host_credential: StdMutex::new(None),
             answered: StdMutex::new(released()),
         })
@@ -409,29 +426,16 @@ impl Engine {
         let (home, bytes) = self
             .read_in_home(move |home| {
                 let read = home.read_bounded(&path, ops::PROFILE_FILE_LIMIT);
-                read.map_err(|source| (path, source))
+                read.map(|bytes| (bytes, PathBuf::from(&path)))
+                    .map_err(|source| (path, source))
             })
             .await?;
-        let bytes = bytes.map_err(|(path, source)| Failure::Open { path, source })?;
-        Ok(ProfileFile { bytes, home })
-    }
-
-    /// As [`Engine::read_profile_file`], for the file a core was started from, opened in its
-    /// caller's scope.
-    pub async fn read_started_file(
-        &self,
-        scope: CallerScope,
-        path: PathBuf,
-    ) -> Result<ProfileFile, Failure> {
-        let (home, bytes) = self
-            .read_in_home(move |_| HomeDir::read_scoped(&scope, &path, ops::PROFILE_FILE_LIMIT))
-            .await?;
-        let bytes = bytes.map_err(|err| Failure::core(err.to_string()))?;
-        Ok(ProfileFile { bytes, home })
+        let (bytes, path) = bytes.map_err(|(path, source)| Failure::Open { path, source })?;
+        Ok(ProfileFile { bytes, home, path })
     }
 
     /// What `read` returns, and the home that was in force when it was asked.
-    async fn read_in_home<T: Send + 'static>(
+    pub(crate) async fn read_in_home<T: Send + 'static>(
         &self,
         read: impl FnOnce(&HomeDir) -> T + Send + 'static,
     ) -> Result<(Arc<HomeDir>, T), Failure> {

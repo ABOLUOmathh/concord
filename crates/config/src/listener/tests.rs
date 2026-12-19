@@ -1027,9 +1027,16 @@ fn a_hysteria2_masquerade_takes_a_file_path_or_an_http_url_and_nothing_else() {
         "hunter2:x@host:8443/path",
     ] {
         let message = refused(url);
-        assert!(message.contains("unknown masquerade URL scheme"), "{message}");
+        assert!(
+            message.contains("unknown masquerade URL scheme"),
+            "{message}"
+        );
     }
-    for url in ["https://", "https://user:hunter2@", "file:///%ff?token=hunter2"] {
+    for url in [
+        "https://",
+        "https://user:hunter2@",
+        "file:///%ff?token=hunter2",
+    ] {
         let message = refused(url);
         assert!(message.contains("parse masquerade URL"), "{message}");
     }

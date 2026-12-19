@@ -1,11 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use concord_common::mesh::InboundPorts;
-use concord_common::sync::lock;
 use concord_common::{CoreOptions, Origin};
 use concord_engine::{
-    ControllerCors, ControllerPatch, Failure, General, IpCidr, Legacy, LifeTicket, OnCommitted,
-    Outcome, PeerAdmission, ProfileSource, SetupRequest, TunPatch as EngineTunPatch, UpdateRequest,
+    ControllerCors, ControllerPatch, Failure, IpCidr, Legacy, LifeTicket, OnCommitted, Outcome,
+    PeerAdmission, ProfileSource, SetupRequest, TunPatch as EngineTunPatch, UpdateRequest,
     inbound_table, is_geox_key, ops,
 };
 use concord_proto::ApiError;
@@ -24,21 +23,8 @@ pub enum Reload {
 }
 
 #[derive(Default)]
-struct Apply {
-    /// The profile's own controller settings take effect with it.
-    loads: bool,
+pub(super) struct Apply {
     keep_listener_settings: bool,
-    secret: Secret,
-}
-
-/// What a commit does with the secret of a host's controller.
-#[derive(Default)]
-enum Secret {
-    /// Takes the one a request sent, or keeps the one in force.
-    #[default]
-    Keep,
-    /// A replay's: the one the platform gives now, or none, which leaves the controller closed.
-    Replace(Option<String>),
 }
 
 /// A value the engine would pass over while committing the rest of the patch.
@@ -82,10 +68,11 @@ fn core_options(options: Options) -> CoreOptions {
 }
 
 impl Control {
-    /// The file a core running on its own was started with, which a reload
-    /// that names no profile reads again, as mihomo's does.
-    pub fn set_profile_source(&self, path: PathBuf) {
-        *lock(&self.profile_source) = Some(path);
+    /// What a reload that names no profile reads again, as mihomo's does.
+    pub fn set_started_from(&self, config: Option<PathBuf>, compose: Option<PathBuf>) {
+        let file = config.map(|path| (self.read_scope(), path));
+        self.engine
+            .set_started_from(concord_engine::StartedFrom { file, compose });
     }
 
     /// Startup CLI watchdog defaults (`concord run`): lower precedence than explicit host patches,
@@ -121,8 +108,8 @@ impl Control {
                 "the host owns the profile",
             ));
         }
-        let started = lock(&self.profile_source).clone();
         let source = match reload {
+            Reload::Started => ProfileSource::Started,
             Reload::Text(text) => ProfileSource::Text(text.into_bytes()),
             Reload::Path(path) => {
                 if !Path::new(&path).is_absolute() {
@@ -138,15 +125,6 @@ impl Control {
                     .map_err(|failure| ApiError::invalid_field("path", failure.to_string()))?;
                 ProfileSource::File(file)
             }
-            Reload::Started => match started {
-                Some(path) => ProfileSource::File(
-                    self.engine
-                        .read_started_file(self.read_scope(), path)
-                        .await
-                        .map_err(|failure| ApiError::internal(failure.to_string()))?,
-                ),
-                None => ProfileSource::Started,
-            },
         };
         let profile_error = |failure: Failure| match failure {
             Failure::Open { .. } => ApiError::internal(failure.to_string()),
@@ -154,11 +132,8 @@ impl Control {
             failure => core_error(failure),
         };
         let params = ApplySetup::default();
-        let loads = origin == Origin::Host;
         let apply = Apply {
-            loads,
             keep_listener_settings: !force,
-            ..Apply::default()
         };
         self.config_apply_with(ticket, origin, source, params, profile_error, apply)
             .await
@@ -170,7 +145,6 @@ impl Control {
         params: ConfigApplyParams,
     ) -> Result<ConfigApplyResult, ApiError> {
         let ticket = self.life_ticket()?;
-        let mut apply = Apply::default();
         let (source, setup) = match params.source {
             ApplySource::Merged {
                 path,
@@ -183,6 +157,10 @@ impl Control {
                 (ProfileSource::Merged { path, overlay }, setup)
             }
             ApplySource::Whole { path, setup } => (ProfileSource::Whole { path }, setup),
+            ApplySource::Compose { compose, setup } => {
+                let recipe = super::compose::recipe_of(compose)?;
+                (ProfileSource::Recipe(recipe), setup)
+            }
             ApplySource::Fallback { reason, setup } => (ProfileSource::Fallback { reason }, setup),
             ApplySource::Replay(ReplaySource { platform, legacy }) => {
                 let PlatformInput {
@@ -192,11 +170,10 @@ impl Control {
                     external_controller,
                     external_controller_cors,
                 } = platform;
-                let given = |value: Option<String>| value.filter(|value| !value.is_empty());
-                apply.secret = Secret::Replace(given(secret));
                 let setup = ApplySetup {
                     host: Some(HostSettings {
                         host_credential: Some(host_credential.unwrap_or_default()),
+                        secret: secret.filter(|secret| !secret.is_empty()),
                         ..HostSettings::default()
                     }),
                     options: Options {
@@ -217,17 +194,19 @@ impl Control {
                         controller: ControllerPatch {
                             address: external_controller,
                             cors: external_controller_cors.map(controller_cors),
+                            secret: None,
                         },
                     }
                 });
                 (ProfileSource::Replay { legacy }, setup)
             }
         };
+        let apply = Apply::default();
         self.config_apply_with(ticket, origin, source, setup, core_error, apply)
             .await
     }
 
-    async fn config_apply_with(
+    pub(super) async fn config_apply_with(
         &self,
         ticket: LifeTicket,
         origin: Origin,
@@ -236,21 +215,20 @@ impl Control {
         error: impl FnOnce(Failure) -> ApiError,
         apply: Apply,
     ) -> Result<ConfigApplyResult, ApiError> {
-        let loads = apply.loads;
         self.require_initialized()?;
         let _answering = self.engine.hold_first_loads();
         let mut host = params.host.unwrap_or_default();
         let host_credential = host.host_credential.take();
         let admission = PeerAdmission {
             host_ports: self.host_peer_ports(params.tailscale_inbound)?,
-            controller: self.controller_address(&host, loads),
             keep_listener_settings: apply.keep_listener_settings,
             host_controller: ControllerPatch {
-                address: host.external_controller.clone(),
-                cors: host.external_controller_cors.clone().map(controller_cors),
+                address: host.external_controller,
+                cors: host.external_controller_cors.map(controller_cors),
+                secret: host.secret,
             },
         };
-        let warnings = self
+        let installed = self
             .engine
             .setup_admitting(
                 ticket,
@@ -261,29 +239,28 @@ impl Control {
                     options: core_options(params.options),
                 },
                 host_credential,
-                Some(self.on_committed(ticket, host, loads, apply.secret, true)),
+                Some(self.on_committed(ticket)),
                 admission,
             )
             .await
             .map_err(error)?;
         Ok(ConfigApplyResult {
-            warnings: warnings.into_iter().map(convert::warning).collect(),
+            warnings: installed
+                .warnings
+                .into_iter()
+                .map(convert::warning)
+                .collect(),
+            compose: installed.compose.map(convert::compose_report),
+            digest: installed.digest,
         })
     }
 
     /// Settles the commit on its own task, so a request that goes away leaves nothing undone.
-    fn on_committed(
-        &self,
-        ticket: LifeTicket,
-        host: HostSettings,
-        loads: bool,
-        secret: Secret,
-        moves_controller: bool,
-    ) -> OnCommitted {
+    fn on_committed(&self, ticket: LifeTicket) -> OnCommitted {
         let control = self.this.clone();
         Box::new(move |outcome| {
             if let Some(control) = control.upgrade() {
-                control.settle(ticket, outcome, host, loads, secret, moves_controller);
+                control.settle(ticket, outcome);
             }
         })
     }
@@ -299,81 +276,20 @@ impl Control {
             .map_err(|err| ApiError::invalid_field("tailscaleInbound", err.to_string()))
     }
 
-    /// Where the controller listens once the request has committed. The engine asks while it
-    /// holds the config guard, so the value in force is read no earlier than that.
-    fn controller_address(
-        &self,
-        host: &HostSettings,
-        loads: bool,
-    ) -> Box<dyn FnOnce(&General) -> String + Send> {
-        let control = self.this.clone();
-        let sent = host.external_controller.clone();
-        Box::new(move |general| {
-            let Some(control) = control.upgrade() else {
-                return String::new();
-            };
-            if loads {
-                return general.external_controller.clone();
-            }
-            match sent.filter(|_| control.host_owned()) {
-                Some(sent) => sent,
-                None => control.controller.borrow().address.clone(),
-            }
-        })
-    }
-
-    /// Publishes how a commit of `ticket` ended; the controller settings take effect only with
-    /// the request's own profile or patch: a host's where its config was accepted to listen,
-    /// with the secret `secret` leaves it, a core running on its own, when it `loads` its
-    /// profile, from the profile it installed. A host's controller moves only with an apply or
-    /// a patch that `moves_controller`.
-    fn settle(
-        &self,
-        ticket: LifeTicket,
-        outcome: Outcome<'_>,
-        host: HostSettings,
-        loads: bool,
-        secret: Secret,
-        moves_controller: bool,
-    ) {
+    /// Publishes how `ticket`'s commit ended and the controller it leaves listening.
+    fn settle(&self, ticket: LifeTicket, outcome: Outcome<'_>) {
         match outcome {
             Outcome::Installed {
                 general,
                 external_ui,
-                controller,
-                saved_controller,
             } => {
                 self.bus.gate().set_level(general.log_level);
-                if loads {
-                    self.set_external_controller(ControllerSettings {
-                        address: controller
-                            .unwrap_or(&general.external_controller)
-                            .to_owned(),
-                        secret: general.secret.clone(),
-                        cors: general.external_controller_cors.clone(),
-                        external_ui: external_ui.cloned(),
-                    });
-                } else if let Some(saved) = saved_controller.filter(|_| moves_controller) {
-                    let secret = self.host_secret(host.secret, secret);
-                    self.set_external_controller(match secret {
-                        Some(secret) => ControllerSettings {
-                            address: saved.address.clone(),
-                            secret,
-                            cors: saved.cors(),
-                            external_ui: None,
-                        },
-                        None => ControllerSettings::default(),
-                    });
-                }
-                self.publish(Some(ticket), None);
-            }
-            Outcome::InstalledDefault { log_level } => {
-                self.bus.gate().set_level(log_level);
-                // A replay's fallback opens no controller, and keeps no secret it was not given.
-                if let Secret::Replace(_) = secret {
-                    self.host_secret(None, secret);
-                    self.set_external_controller(ControllerSettings::default());
-                }
+                self.set_external_controller(ControllerSettings {
+                    address: general.external_controller.clone(),
+                    secret: general.secret.clone(),
+                    cors: general.external_controller_cors.clone(),
+                    external_ui: external_ui.cloned(),
+                });
                 self.publish(Some(ticket), None);
             }
             Outcome::Failed(failure) => {
@@ -383,20 +299,6 @@ impl Control {
         self.refresh();
     }
 
-    /// The secret a host's controller takes once a commit settles; `None` leaves it closed.
-    fn host_secret(&self, sent: Option<String>, secret: Secret) -> Option<String> {
-        let mut held = lock(&self.host_secret);
-        match secret {
-            Secret::Keep => {
-                if let Some(sent) = sent {
-                    *held = Some(sent);
-                }
-            }
-            Secret::Replace(given) => *held = given,
-        }
-        held.clone()
-    }
-
     pub async fn config_update_as(
         &self,
         origin: Origin,
@@ -404,8 +306,7 @@ impl Control {
     ) -> Result<ChangeSeq, ApiError> {
         let ticket = self.life_ticket()?;
         self.require_configured()?;
-        self.commit_config_update(ticket, origin, request, HostSettings::default())
-            .await
+        self.commit_config_update(ticket, origin, request).await
     }
 
     pub(super) async fn config_patch(
@@ -414,10 +315,6 @@ impl Control {
     ) -> Result<ChangeSeq, ApiError> {
         let ticket = self.life_ticket()?;
         patchable(&params)?;
-        let host = HostSettings {
-            secret: params.secret.clone(),
-            ..HostSettings::default()
-        };
         self.require_configured()?;
         let request = UpdateRequest {
             tun: params.tun.map(|tun| EngineTunPatch {
@@ -445,9 +342,10 @@ impl Control {
             controller: ControllerPatch {
                 address: params.external_controller,
                 cors: params.external_controller_cors.map(controller_cors),
+                secret: params.secret,
             },
         };
-        self.commit_config_update(ticket, Origin::Host, request, host)
+        self.commit_config_update(ticket, Origin::Host, request)
             .await
     }
 
@@ -456,12 +354,8 @@ impl Control {
         ticket: LifeTicket,
         origin: Origin,
         request: UpdateRequest,
-        host: HostSettings,
     ) -> Result<ChangeSeq, ApiError> {
-        let moves_controller = request.controller.address.is_some()
-            || request.controller.cors.is_some()
-            || host.secret.is_some();
-        let on_committed = self.on_committed(ticket, host, false, Secret::Keep, moves_controller);
+        let on_committed = self.on_committed(ticket);
         let seq = self
             .engine
             .update_with(ticket, origin, request, Some(on_committed))

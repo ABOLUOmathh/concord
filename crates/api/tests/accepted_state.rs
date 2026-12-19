@@ -932,3 +932,150 @@ async fn a_patch_that_leaves_the_controller_alone_keeps_a_replayed_fallback_s_cl
         next.shutdown().await;
     }
 }
+
+const UNRUNNABLE: &str = "mitm:\n  limits: {script-concurrency: 8, script-memory: 4}\n";
+
+fn invalid(error: &ApiError) -> bool {
+    matches!(error.data, ErrorData::InvalidParams { .. })
+}
+
+#[tokio::test]
+async fn limits_the_core_cannot_run_are_refused_and_leave_the_accepted_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = core(dir.path()).await;
+    apply_whole(&first, dir.path(), PROFILE).await.unwrap();
+    let header = std::fs::read(dir.path().join(HEADER)).unwrap();
+    let unrunnable = format!("{PROFILE}{UNRUNNABLE}");
+
+    let refused = apply_whole(&first, dir.path(), &unrunnable)
+        .await
+        .unwrap_err();
+    assert!(invalid(&refused), "{refused:?}");
+    let path = host_file(dir.path(), PROFILE);
+    let merged = ConfigApplyParams {
+        source: ApplySource::Merged {
+            path,
+            overlay: Some(
+                json!({"mitm": {"limits": {"script-concurrency": 8, "script-memory": 4}}}),
+            ),
+            setup: ApplySetup::default(),
+        },
+    };
+    let refused = first.config_apply(merged).await.unwrap_err();
+    assert!(invalid(&refused), "{refused:?}");
+    assert_ne!(general(&first).await["fellBack"], true);
+    assert_eq!(now(&first, "G").await.as_deref(), Some("DIRECT"));
+    assert_eq!(std::fs::read(dir.path().join(HEADER)).unwrap(), header);
+    first.shutdown().await;
+
+    let next = core(dir.path()).await;
+    replay(&next).await.unwrap();
+    assert_ne!(general(&next).await["fellBack"], true);
+    assert_eq!(now(&next, "G").await.as_deref(), Some("DIRECT"));
+    next.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_old_contract_refuses_limits_the_core_cannot_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let unrunnable = format!("{PROFILE}{UNRUNNABLE}");
+    std::fs::write(dir.path().join("config.yaml"), unrunnable).unwrap();
+    let control = core(dir.path()).await;
+    let refused = replay_with(&control, json!({"legacy": {}}))
+        .await
+        .unwrap_err();
+    assert!(invalid(&refused), "{refused:?}");
+    assert!(!dir.path().join(HEADER).exists());
+    control.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_replay_that_falls_back_opens_no_controller() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.yaml"), "rules: not a list\n").unwrap();
+    let control = core(dir.path()).await;
+    let platform = json!({"secret": "now", "externalController": "127.0.0.1:0"});
+    let fell_back = replay_with(&control, json!({"platform": platform, "legacy": {}})).await;
+    assert!(fell_back.is_err(), "{fell_back:?}");
+    assert_eq!(general(&control).await["fellBack"], true);
+    assert_eq!(control.external_controller().borrow().address, "");
+    control.shutdown().await;
+}
+
+/// A core whose replay fell back with the platform's secret `now`: one of a saved fallback, or
+/// of the old contract over a working profile that does not load.
+async fn fallen_back(home: &Path, saved: bool) -> Arc<Control> {
+    let replay = if saved {
+        a_fallback_after_a_controller(home).await;
+        json!({"platform": {"secret": "now"}})
+    } else {
+        std::fs::write(home.join("config.yaml"), "rules: not a list\n").unwrap();
+        let platform = json!({"secret": "now", "externalController": "127.0.0.1:0"});
+        json!({"platform": platform, "legacy": {}})
+    };
+    let control = core(home).await;
+    let _ = replay_with(&control, replay).await;
+    assert_eq!(general(&control).await["fellBack"], true);
+    assert_eq!(control.external_controller().borrow().address, "");
+    control
+}
+
+#[tokio::test]
+async fn a_replay_that_falls_back_keeps_what_brings_its_controller_back() {
+    let listens = |control: &Control| {
+        let settings = control.external_controller().borrow().clone();
+        (settings.address, settings.secret)
+    };
+    for saved in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let control = fallen_back(dir.path(), saved).await;
+        let mode: ConfigPatchParams = serde_json::from_value(json!({"mode": "global"})).unwrap();
+        control.config_patch(mode).await.unwrap();
+        assert_eq!(control.external_controller().borrow().address, "");
+        let address = "127.0.0.1:1".to_string();
+        let moved: ConfigPatchParams =
+            serde_json::from_value(json!({"externalController": address})).unwrap();
+        control.config_patch(moved).await.unwrap();
+        assert_eq!(listens(&control), (address, "now".into()), "saved: {saved}");
+        control.shutdown().await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let control = fallen_back(dir.path(), saved).await;
+        let path = host_file(dir.path(), PROFILE);
+        let fixed = json!({"source": {"whole": {"path": path}}});
+        control.config_apply(params(fixed)).await.unwrap();
+        let expected = ("127.0.0.1:0".to_string(), "now".to_string());
+        assert_eq!(listens(&control), expected, "saved: {saved}");
+        control.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_fresh_fallback_after_a_replay_that_fell_back_keeps_the_controller_closed() {
+    for saved in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let control = fallen_back(dir.path(), saved).await;
+        let fallback = json!({"source": {"fallback": {"reason": "the script failed"}}});
+        control.config_apply(params(fallback)).await.unwrap();
+        assert_eq!(
+            control.external_controller().borrow().address,
+            "",
+            "saved: {saved}"
+        );
+        let broken = host_file(dir.path(), "rules: not a list\n");
+        let refused = json!({"source": {"whole": {"path": broken}}});
+        assert!(control.config_apply(params(refused)).await.is_err());
+        assert_eq!(
+            control.external_controller().borrow().address,
+            "",
+            "saved: {saved}"
+        );
+        let path = host_file(dir.path(), PROFILE);
+        let fixed = json!({"source": {"whole": {"path": path}}});
+        control.config_apply(params(fixed)).await.unwrap();
+        let settings = control.external_controller().borrow().clone();
+        let listens = (settings.address.as_str(), settings.secret.as_str());
+        assert_eq!(listens, ("127.0.0.1:0", "now"), "saved: {saved}");
+        control.shutdown().await;
+    }
+}

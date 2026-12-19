@@ -222,7 +222,7 @@ fn unsupported(section: &str, key: &str) -> Notice {
 }
 
 impl RawConfig {
-    fn bare() -> RawConfig {
+    pub(crate) fn bare() -> RawConfig {
         RawConfig {
             general: keys::general_defaults(),
             proxies: Vec::new(),
@@ -379,7 +379,7 @@ impl RawConfig {
         Ok(raw)
     }
 
-    fn section(&mut self, name: &str, value: Value) -> Result<()> {
+    pub(crate) fn section(&mut self, name: &str, value: Value) -> Result<()> {
         let user = expect_map(value, name)?;
         let (slot, defaults) = match name {
             "dns" => (&mut self.dns, keys::dns_defaults()),

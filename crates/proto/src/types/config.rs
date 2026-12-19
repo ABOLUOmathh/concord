@@ -203,6 +203,54 @@ dto! {
 
     pub struct ConfigApplyResult {
         pub warnings: Vec<Warning>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub compose: Option<ComposeReport>,
+        /// The SHA-256 of the profile a host's apply saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub digest: Option<String>,
+    }
+
+    #[derive(Default)]
+    pub struct ComposeReport {
+        pub inbounds: u64,
+        pub removed: Vec<String>,
+        pub host_effects: Vec<String>,
+        pub unresolved: Vec<String>,
+    }
+
+    pub struct ConfigComposeParams {
+        pub compose: Json,
+        #[serde(flatten)]
+        pub setup: ApplySetup,
+    }
+
+    pub struct ProfilePreviewParams {
+        pub compose: Json,
+        #[serde(default)]
+        pub sections: Vec<String>,
+        #[serde(default)]
+        pub document: bool,
+    }
+
+    pub struct ProfilePreview {
+        pub proxies: Vec<OutboundRef>,
+        pub proxy_groups: Vec<OutboundRef>,
+        pub rules: u64,
+        pub match_rules: Vec<String>,
+        pub sections: BTreeMap<String, SectionPreview>,
+        pub report: ComposeReport,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub document: Option<String>,
+        /// The `digest` an apply would answer; it covers the profile's text only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub digest: Option<String>,
+    }
+
+    pub struct SectionPreview {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub value: Option<Json>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub error: Option<Issue>,
     }
 
     pub struct TunPatch {
@@ -367,6 +415,11 @@ pub enum ApplySource {
     /// leaves the built-in default, reported as rejected.
     Whole {
         path: String,
+        #[serde(flatten)]
+        setup: ApplySetup,
+    },
+    Compose {
+        compose: Json,
         #[serde(flatten)]
         setup: ApplySetup,
     },

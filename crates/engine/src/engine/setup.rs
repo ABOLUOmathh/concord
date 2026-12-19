@@ -1,22 +1,17 @@
-//! An apply from its request to its commit: what it reads before the config guard, what it
-//! plans and saves under it, and what it hands over to install.
-
+use super::source::{OwnProfile, Requested};
 use super::*;
-
-/// A request's source once its files are read.
-pub(super) enum Requested {
-    Profile(candidate::Input),
-    Replay(Option<Legacy>),
-}
+use crate::accepted::GeneralPatch;
+use crate::compose::InForce;
 
 /// What an apply installs, settled under the config guard.
 struct Plan {
     input: candidate::Input,
+    recipe: Option<Arc<InForce>>,
     selected: BTreeMap<String, String>,
     options: CoreOptions,
     inbound: concord_common::mesh::InboundPorts,
     /// What patches set over the profile since it was accepted.
-    patch: crate::accepted::GeneralPatch,
+    patch: GeneralPatch,
     accept: Accept,
 }
 
@@ -36,14 +31,56 @@ enum Accept {
 }
 
 impl Accept {
-    /// Where a host's controller listens once the config is in force.
-    fn controller(&self) -> Option<&str> {
-        let settings = match self {
-            Accept::Own => return None,
-            Accept::Fresh { header, .. } => &header.settings,
-            Accept::Replay(target, _) => &target.header.settings,
+    /// Puts where a host's controller listens in `applied`: a fresh header's, or `kept`'s when it
+    /// fell back; nowhere for a replay that fell back, whose header keeps what restores it.
+    fn listen(&mut self, applied: &mut Applied, fell_back: bool, kept: Option<&Applied>) {
+        let live = match self {
+            Accept::Own => return,
+            Accept::Fresh { header, controller } if fell_back => {
+                header.settings.controller = controller.clone();
+                keep_controller(applied, kept);
+                return;
+            }
+            Accept::Fresh { header, .. } => header.settings.controller.clone(),
+            Accept::Replay(_, _) if fell_back => crate::accepted::SavedController::closed(),
+            Accept::Replay(target, _) => target.header.settings.controller.clone(),
         };
-        Some(&settings.controller.address)
+        live.listen_in(&mut applied.general);
+    }
+}
+
+impl Plan {
+    /// Writes what the host gets into the header: `host-effects: false` leaves TUN off, no
+    /// controller and no tailnet port. Returns what a core on its own keeps its controller from.
+    fn settle<'p>(
+        &mut self,
+        previous: Option<&'p Applied>,
+        standalone: bool,
+        loads: bool,
+    ) -> Option<Option<&'p Applied>> {
+        let withheld = withheld(self.recipe.as_deref());
+        if withheld {
+            self.inbound = Default::default();
+            self.patch.withhold_tun();
+        }
+        let header = match &mut self.accept {
+            Accept::Own => None,
+            Accept::Fresh { header, controller } => {
+                if withheld {
+                    *controller = crate::accepted::SavedController::closed();
+                }
+                Some(header)
+            }
+            Accept::Replay(target, _) => Some(&mut target.header),
+        };
+        if let Some(header) = header {
+            if withheld {
+                header.settings.controller = crate::accepted::SavedController::closed();
+            }
+            header.settings.general = self.patch.clone();
+            header.inbound = crate::accepted::Inbound::of(&self.inbound);
+        }
+        (standalone && (withheld || !loads)).then(|| previous.filter(|_| !withheld))
     }
 }
 
@@ -73,53 +110,6 @@ type Saving = (
 );
 
 impl Engine {
-    /// Reads what a request names before its apply is admitted, so no caller's file is waited
-    /// for under the config guard. The home returned must still be in force at admission.
-    pub(super) async fn read_source(
-        &self,
-        ticket: LifeTicket,
-        source: ProfileSource,
-    ) -> Result<(Requested, Option<Arc<HomeDir>>), Failure> {
-        let profile = |source| Requested::Profile(candidate::Input::Profile(source));
-        Ok(match source {
-            ProfileSource::Working => (profile(apply::Source::Working), None),
-            ProfileSource::Started => (profile(apply::Source::Started), None),
-            ProfileSource::Text(bytes) => (profile(apply::Source::Replacement(bytes)), None),
-            ProfileSource::File(file) => (
-                profile(apply::Source::Replacement(file.bytes)),
-                Some(file.home),
-            ),
-            ProfileSource::Fallback { reason } => {
-                (Requested::Profile(candidate::Input::Default(reason)), None)
-            }
-            ProfileSource::Replay { legacy } => (Requested::Replay(legacy), None),
-            ProfileSource::Merged { path, overlay } => {
-                // A request of an ended lifetime is refused without opening its file.
-                self.lifetime.still(ticket)?;
-                let name = path.clone();
-                let (home, read) = self
-                    .read_in_home(move |home| home.read_caller(&name, ops::PROFILE_FILE_LIMIT))
-                    .await?;
-                let source = apply::Source::Merged {
-                    path,
-                    read,
-                    overlay,
-                };
-                (profile(source), Some(home))
-            }
-            ProfileSource::Whole { path } => {
-                self.lifetime.still(ticket)?;
-                let (home, read) = self
-                    .read_in_home(move |home| {
-                        let read = home.read_caller(&path, ops::PROFILE_FILE_LIMIT);
-                        read.map_err(|source| Failure::Open { path, source })
-                    })
-                    .await?;
-                (profile(apply::Source::Whole(read?)), Some(home))
-            }
-        })
-    }
-
     pub fn home(&self) -> Option<Arc<HomeDir>> {
         self.mitm.current_home()
     }
@@ -163,6 +153,7 @@ impl Engine {
             admission,
         )
         .await
+        .map(|installed| installed.warnings)
     }
 
     /// As [`Engine::setup_with`], for a request that also says what tailnet peers may reach.
@@ -174,14 +165,15 @@ impl Engine {
         host_credential: Option<String>,
         on_committed: Option<OnCommitted>,
         admission: PeerAdmission,
-    ) -> Result<Vec<crate::views::WarningView>, Failure> {
+    ) -> Result<Installed, Failure> {
         let SetupRequest {
             source,
             selected,
             options,
         } = request;
+        let loads = loads_its_profile(origin, &source);
         let (requested, read_in) = self.read_source(ticket, source).await?;
-        let state = self.admitted(ticket).await?;
+        let (state, requested, read_in) = self.admitted_remade(ticket, requested, read_in).await?;
         let mitm_term = self.mitm.snapshot_active()?;
         let home = Arc::clone(mitm_term.home());
         if read_in.is_some_and(|read_in| !Arc::ptr_eq(&read_in, &home)) {
@@ -192,7 +184,8 @@ impl Engine {
         let replay = matches!(requested, Requested::Replay(_));
         let host = (&admission.host_ports, &admission.host_controller);
         let request = (requested, selected, &options, host);
-        let (plan, held) = self.plan_held(&home, standalone, request).await?;
+        let (mut plan, held) = self.plan_held(&home, standalone, request).await?;
+        let controller = plan.settle(previous, standalone, loads);
         let selections = Arc::new(SelectionStore::new());
         if !standalone {
             selections.replace_all(plan.selected.clone());
@@ -203,6 +196,8 @@ impl Engine {
             limits: mitm_limits,
             save,
             fallback,
+            report,
+            digest,
         } = self
             .candidate(
                 &home,
@@ -214,18 +209,18 @@ impl Engine {
                 previous,
             )
             .await?;
+        (built.applied.recipe, built.applied.patch) = (plan.recipe.clone(), plan.patch);
         let accepted = fallback.is_none();
         // A replay replaces the loopback credential whatever it installs; a request's own
         // credential takes effect only with its own profile.
         let host_credential = host_credential.filter(|_| replay || accepted);
-        let kept = previous.filter(|_| admission.keep_listener_settings && accepted);
-        shape(&mut built, standalone, kept);
-        let controller = match plan.accept.controller() {
-            Some(address) => address.to_owned(),
-            None => (admission.controller)(&built.applied.general),
-        };
+        let listeners = previous.filter(|_| admission.keep_listener_settings && accepted);
+        shape(&mut built, standalone, listeners, controller);
+        let kept = previous.filter(|_| !withheld(plan.recipe.as_deref()));
+        plan.accept.listen(&mut built.applied, !accepted, kept);
         let applied = &built.applied;
-        peer_ports::refuse_own_ports(applied, &applied.general, &controller)?;
+        let controller = &applied.general.external_controller;
+        peer_ports::refuse_own_ports(applied, &applied.general, controller)?;
         #[cfg(any(test, feature = "test-support"))]
         self.pause_after_setup_read().await;
         let (save, target, pins) = self
@@ -252,7 +247,11 @@ impl Engine {
             .await?;
 
         let engine = Arc::clone(self);
-        let returned = built.warnings.read();
+        let returned = Installed {
+            warnings: built.warnings.read(),
+            compose: report,
+            digest,
+        };
         self.hand_over(async move {
             let committed = Arc::clone(&engine)
                 .commit_prepared_setup(
@@ -266,7 +265,6 @@ impl Engine {
                     super::update::Accepting { save, target, held },
                     host_credential,
                     on_committed,
-                    controller,
                 )
                 .await;
             engine.lifecycle_changed();
@@ -312,7 +310,9 @@ impl Engine {
         current: &Option<crate::accepted::Target>,
     ) -> Result<Plan, Failure> {
         match requested {
-            Requested::Profile(candidate::Input::Default(_)) if standalone => {
+            Requested::Profile(own)
+                if standalone && matches!(own.input, candidate::Input::Default(_)) =>
+            {
                 Err(Failure::InvalidArguments(
                     "a core that owns its profile falls back on its own".into(),
                 ))
@@ -320,11 +320,17 @@ impl Engine {
             Requested::Replay(_) if standalone => Err(Failure::InvalidArguments(
                 "a core that owns its profile saves no apply to replay".into(),
             )),
-            Requested::Profile(input) => {
+            Requested::Profile(own) => {
                 let request = (selected, options, host);
-                self.plan_profile(input, standalone, request, current.as_ref())
+                self.plan_profile(own, standalone, request, current.as_ref())
             }
-            Requested::Replay(legacy) => self.plan_replay(home, legacy, options).await,
+            Requested::Replay(legacy) => {
+                let secret = host.1.secret.clone();
+                self.plan_replay(home, legacy, options, secret).await
+            }
+            Requested::Update(_) | Requested::Started => {
+                unreachable!("a remake is made once admitted")
+            }
         }
     }
 
@@ -332,7 +338,7 @@ impl Engine {
     /// controller in force make.
     fn plan_profile(
         &self,
-        input: candidate::Input,
+        own: OwnProfile,
         standalone: bool,
         (selected, options, (host_ports, host_controller)): (
             BTreeMap<String, String>,
@@ -341,12 +347,18 @@ impl Engine {
         ),
         current: Option<&crate::accepted::Target>,
     ) -> Result<Plan, Failure> {
+        let OwnProfile {
+            input,
+            recipe,
+            patch,
+        } = own;
         let mut plan = Plan {
             input,
+            recipe: recipe.map(Arc::new),
             selected,
             options: self.merge_options(options),
             inbound: host_ports.clone(),
-            patch: Default::default(),
+            patch,
             accept: Accept::Own,
         };
         if standalone {
@@ -357,12 +369,9 @@ impl Engine {
             .unwrap_or_default();
         let mut controller = in_force.clone();
         host_controller.fold(&mut controller);
-        let header = crate::accepted::Header::new(
-            &plan.options,
-            controller,
-            plan.selected.clone(),
-            &plan.inbound,
-        );
+        let mut header =
+            crate::accepted::Header::new(&plan.options, controller, plan.selected.clone());
+        header.recipe = plan.recipe.as_ref().map(|in_force| in_force.recipe.clone());
         plan.accept = Accept::Fresh {
             header,
             controller: in_force,
@@ -376,6 +385,7 @@ impl Engine {
         home: &Arc<HomeDir>,
         legacy: Option<Legacy>,
         options: &CoreOptions,
+        secret: Option<String>,
     ) -> Result<Plan, Failure> {
         use crate::accepted::{Kept, Saved, Target};
         let reader = home.clone();
@@ -394,15 +404,17 @@ impl Engine {
                 let Some(legacy) = legacy else {
                     return Err(unreadable.failure());
                 };
-                return self.plan_legacy(home, legacy, unreadable).await;
+                return self.plan_legacy(home, legacy, unreadable, secret).await;
             }
         };
+        let mut header = header;
+        header.settings.controller.secret = secret;
         let (input, pins) = match (&header.outcome, body) {
             (_, Some(loaded)) => (
-                candidate::Input::Profile(apply::Source::Saved {
+                candidate::Input::Profile(Box::new(apply::Source::Saved {
                     profile: loaded.profile,
                     modules: loaded.modules,
-                }),
+                })),
                 loaded.pins,
             ),
             (Saved::Fallback { reason }, None) => (
@@ -412,8 +424,15 @@ impl Engine {
             (Saved::Accepted, None) => unreachable!("a checked header has a body"),
         };
         let settings = &header.settings;
+        let recipe = header.recipe.clone().map(|recipe| {
+            Arc::new(InForce {
+                recipe: recipe.relative_to(home.root()),
+                runtime: true,
+            })
+        });
         Ok(Plan {
             input,
+            recipe,
             selected: header.selection.clone(),
             options: settings.options.options(options.mitm_trusted_ca.clone()),
             inbound: header.inbound.ports(),
@@ -435,6 +454,7 @@ impl Engine {
         home: &Arc<HomeDir>,
         legacy: Legacy,
         unreadable: crate::accepted::Unreadable,
+        secret: Option<String>,
     ) -> Result<Plan, Failure> {
         use crate::accepted::{Header, Kept, SavedController};
         let opener = home.clone();
@@ -451,9 +471,11 @@ impl Engine {
         let options = self.merge_options(&legacy.options);
         let mut controller = SavedController::default();
         legacy.controller.fold(&mut controller);
-        let header = Header::new(&options, controller, legacy.selected.clone(), &inbound);
+        controller.secret = secret;
+        let header = Header::new(&options, controller, legacy.selected.clone());
         Ok(Plan {
-            input: candidate::Input::Profile(apply::Source::Working),
+            input: candidate::Input::Profile(Box::new(apply::Source::Working)),
+            recipe: None,
             selected: legacy.selected,
             options,
             inbound,
@@ -481,21 +503,19 @@ impl Engine {
         accept: Accept,
     ) -> Result<Saving, Failure> {
         use crate::accepted::{Kept, Saved, Target};
-        let (mut header, in_force) = match accept {
+        let mut header = match accept {
             Accept::Own => {
                 let save = save.map_or(Save::Nothing, |(text, _)| Save::Working(text));
                 return Ok((save, None, Arc::default()));
             }
             Accept::Replay(target, pins) => return Ok((Save::Nothing, Some(target), pins)),
-            Accept::Fresh { header, controller } => (header, controller),
+            Accept::Fresh { header, .. } => header,
         };
         let pins = match (fallback, save) {
             (Some(fallback), _) => {
                 header.outcome = Saved::Fallback {
                     reason: fallback.reason.clone(),
                 };
-                // A request's own controller takes effect only with its own profile.
-                header.settings.controller = in_force;
                 Arc::default()
             }
             (None, Some((profile, modules))) => {
@@ -524,13 +544,54 @@ impl Engine {
     }
 }
 
-/// Settles what `built` takes from the core's mode and from `kept`, the config whose listener
-/// settings it keeps.
-fn shape(built: &mut apply::Built, standalone: bool, kept: Option<&Applied>) {
+fn loads_its_profile(origin: Origin, source: &ProfileSource) -> bool {
+    let reload = matches!(
+        source,
+        ProfileSource::Started | ProfileSource::Text(_) | ProfileSource::File(_)
+    );
+    origin == Origin::Host && reload
+}
+
+pub(super) fn withheld(recipe: Option<&InForce>) -> bool {
+    recipe.is_some_and(|in_force| !in_force.recipe.host_effects)
+}
+
+/// Keeps the controller `current` listens with, as mihomo's `ApplyConfig` does, or none.
+fn keep_controller(next: &mut Applied, current: Option<&Applied>) {
+    let general = &mut next.general;
+    let Some(current) = current else {
+        general.external_controller.clear();
+        general.secret.clear();
+        general.external_controller_cors = Default::default();
+        next.external_ui = None;
+        return;
+    };
+    let kept = &current.general;
+    general
+        .external_controller
+        .clone_from(&kept.external_controller);
+    general.secret.clone_from(&kept.secret);
+    general
+        .external_controller_cors
+        .clone_from(&kept.external_controller_cors);
+    next.external_ui.clone_from(&current.external_ui);
+}
+
+/// Settles what `built` takes from the core's mode, and from the configs whose listener settings
+/// and controller it keeps.
+fn shape(
+    built: &mut apply::Built,
+    standalone: bool,
+    listeners: Option<&Applied>,
+    controller: Option<Option<&Applied>>,
+) {
     built.restore_selections &= standalone;
     built.applied.inbound_tls = reconcile::InboundTls::from_trust(built.trust.clone());
-    if let Some(kept) = kept {
+    if let Some(kept) = listeners {
         keep_listener_settings(&mut built.applied.general, &kept.general);
+    }
+    if let Some(kept) = controller {
+        keep_controller(&mut built.applied, kept);
     }
     if !standalone {
         let settled = &mut built.warnings.settled;

@@ -10,7 +10,6 @@ use std::sync::Arc;
 use bytes::Bytes;
 use concord_common::CoreOptions;
 use concord_common::mesh::InboundPorts;
-use concord_config::general::ControllerCors;
 use concord_config::mitm::modules::{ModuleTexts, Unreadable as ModuleUnreadable};
 use concord_mitm::{LineError, PinKey, PinRead, Pins};
 use concord_platform::{HomeDir, HomeEntry, ReplaceError};
@@ -20,11 +19,13 @@ use sha2::{Digest, Sha256};
 use crate::engine::{TunPatch, UpdateRequest};
 use crate::error::Failure;
 
+mod controller;
 mod target;
 #[cfg(test)]
 #[path = "accepted_tests.rs"]
 mod tests;
 
+pub use controller::{ControllerPatch, SavedController};
 pub(crate) use target::{Kept, Target};
 
 pub(crate) const HEADER: &str = "accepted.json";
@@ -44,6 +45,8 @@ pub(crate) struct Header {
     pub(crate) selection: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) inbound: Inbound,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recipe: Option<concord_config::compose::Recipe>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,7 +103,6 @@ pub(crate) struct Settings {
     pub(crate) general: GeneralPatch,
     #[serde(default)]
     pub(crate) options: SavedOptions,
-    /// Where the external controller listens; its secret is never saved.
     #[serde(default)]
     pub(crate) controller: SavedController,
 }
@@ -154,6 +156,16 @@ struct SavedTun {
 }
 
 impl GeneralPatch {
+    pub(crate) fn withhold_tun(&mut self) {
+        if let Some(tun) = self.tun.as_mut() {
+            tun.enable = false;
+        }
+    }
+
+    pub(crate) fn tun_on(&self) -> bool {
+        self.tun.as_ref().is_some_and(|tun| tun.enable)
+    }
+
     /// Takes every value `request` sets over this one's.
     pub(crate) fn fold(&mut self, request: &UpdateRequest) {
         fn take<T: Clone>(into: &mut Option<T>, from: Option<&T>) {
@@ -311,56 +323,6 @@ impl SavedOptions {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SavedController {
-    #[serde(default)]
-    pub address: String,
-    pub allow_origins: Vec<String>,
-    pub allow_private_network: bool,
-}
-
-impl Default for SavedController {
-    fn default() -> Self {
-        SavedController::of(String::new(), ControllerCors::default())
-    }
-}
-
-impl SavedController {
-    pub fn of(address: String, cors: ControllerCors) -> Self {
-        SavedController {
-            address,
-            allow_origins: cors.allow_origins,
-            allow_private_network: cors.allow_private_network,
-        }
-    }
-
-    pub fn cors(&self) -> ControllerCors {
-        ControllerCors {
-            allow_origins: self.allow_origins.clone(),
-            allow_private_network: self.allow_private_network,
-        }
-    }
-}
-
-/// What a request changes of where the controller listens; an absent part keeps what is saved.
-#[derive(Clone, Debug, Default)]
-pub struct ControllerPatch {
-    pub address: Option<String>,
-    pub cors: Option<ControllerCors>,
-}
-
-impl ControllerPatch {
-    pub(crate) fn fold(&self, saved: &mut SavedController) {
-        if let Some(address) = &self.address {
-            saved.address.clone_from(address);
-        }
-        if let Some(cors) = &self.cors {
-            *saved = SavedController::of(std::mem::take(&mut saved.address), cors.clone());
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Inbound {
@@ -392,7 +354,6 @@ impl Header {
         options: &CoreOptions,
         controller: SavedController,
         selection: BTreeMap<String, String>,
-        inbound: &InboundPorts,
     ) -> Self {
         Header {
             version: VERSION,
@@ -404,7 +365,8 @@ impl Header {
                 controller,
             },
             selection,
-            inbound: Inbound::of(inbound),
+            inbound: Inbound::default(),
+            recipe: None,
         }
     }
 }

@@ -627,6 +627,7 @@ async fn invalid_mitm_limits_reject_apply_without_mutating_active_mitm_or_module
         .init_async(home.path().to_str().unwrap(), 0)
         .await
         .unwrap();
+    engine.set_profile_controller(true);
 
     let good_cfg = "\
 mixed-port: 0
@@ -1335,7 +1336,7 @@ async fn mitm_old_gen_download_finishing_inside_a_setup_never_reaches_the_new_pr
     .await
     .unwrap()
     .unwrap();
-    let limits_b = engine.mitm().resolve_limits(&profile_b.mitm).unwrap();
+    let limits_b = concord_mitm::resolve_limits(profile_b.mitm.limits).unwrap();
     let term_b = engine.mitm().snapshot_active().unwrap();
     let trust_b = engine.mitm().current_mitm().unwrap().current_trust();
     let prep_b = engine
@@ -2115,7 +2116,7 @@ rules:
     .await
     .unwrap()
     .unwrap();
-    let limits = engine.mitm().resolve_limits(&profile.mitm).unwrap();
+    let limits = concord_mitm::resolve_limits(profile.mitm.limits).unwrap();
     let staged = engine
         .mitm()
         .prepare_apply(
