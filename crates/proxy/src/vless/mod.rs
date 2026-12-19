@@ -54,26 +54,13 @@ struct Vless {
     eh: Option<Arc<Eh>>,
 }
 
-pub(crate) fn vless_header(
-    user: &[u8; 16],
-    flow: Option<&str>,
-    command: u8,
-    dst: &Address,
-    eh: Option<&Eh>,
-) -> io::Result<Vec<u8>> {
-    let mut header = request_header(user, flow, command, dst)?;
-    if let Some(eh) = eh {
-        eh.append(user, &mut header);
-    }
-    Ok(header)
-}
-
 impl Vless {
     async fn stream(&self, cx: &DialCx<'_>, command: u8, dst: &Address) -> io::Result<BoxStream> {
         let flow = self.vision.then_some(FLOW_VISION);
-        let header = vless_header(&self.user, flow, command, dst, self.eh.as_deref())?;
+        let mut header = request_header(&self.user, flow, command, dst)?;
         if let Some(encryption) = &self.encryption {
             let encrypted = encryption.handshake(self.link.open(cx).await?).await?;
+            self.append_eh(&mut header);
             if self.vision {
                 let (read, write) = encrypted.into_halves();
                 return Ok(Box::new(Vision::from_halves(
@@ -96,6 +83,7 @@ impl Vless {
                 ));
             }
             let tls = self.link.open_tls(cx).await?;
+            self.append_eh(&mut header);
             return Ok(Box::new(Vision::new(
                 tls,
                 header,
@@ -104,10 +92,19 @@ impl Vless {
             )?));
         }
         let io = self.link.open(cx).await?;
+        self.append_eh(&mut header);
         Ok(Box::new(response_skip_eh(
             HeadFirst::new(io, header),
             self.eh.clone(),
         )))
+    }
+
+    /// Called once the link is up: mihomo takes `h` at the first write, past every
+    /// handshake, so a reply that lands while this connection dials is what it sends.
+    fn append_eh(&self, header: &mut Vec<u8>) {
+        if let Some(eh) = &self.eh {
+            eh.append(&self.user, header);
+        }
     }
 }
 
