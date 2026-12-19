@@ -194,12 +194,12 @@ async fn a_recipe_that_makes_nothing_leaves_the_default_and_stays_the_one_to_cha
 
     let wrong = json!({
         "source": {"path": "source.yaml"},
-        "patch": [{"op": "append", "path": "/mode", "value": [1]}],
+        "patch": [{"op": "append", "path": "/proxy-groups/0", "value": [1]}],
     });
     let error = rig.apply(wrong).await.unwrap_err();
     assert_eq!(
         rejected(&error),
-        (Some("compose_patch"), Some("/mode"), Some(true))
+        (Some("compose_patch"), Some("/proxy-groups/0"), Some(true))
     );
     let unloadable = json!({
         "source": {"path": "source.yaml"},
@@ -932,10 +932,13 @@ async fn a_working_profile_that_is_a_recipe_is_kept_as_it_was_written() {
         assert_eq!(std::fs::read_to_string(&working).unwrap(), shell);
         assert_eq!(mode(&control).await, wanted);
     }
-    let path = Reload::Path(working.to_str().unwrap().to_string());
-    control.reload_profile_as(Origin::Host, path).await.unwrap();
-    assert_eq!(std::fs::read_to_string(&working).unwrap(), shell);
-    assert_eq!(mode(&control).await, TunnelMode::Global);
+    let spelled = rig.home.join("missing/../config.yaml");
+    for named in [&working, &spelled] {
+        let path = Reload::Path(named.to_str().unwrap().to_string());
+        control.reload_profile_as(Origin::Host, path).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&working).unwrap(), shell);
+        assert_eq!(mode(&control).await, TunnelMode::Global);
+    }
     control.shutdown().await;
 
     let rig = Rig::new().await;

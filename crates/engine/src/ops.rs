@@ -101,8 +101,8 @@ pub async fn validate_config(
             Ok(bytes) => bytes,
             Err(failure) => return Some(failure.to_string()),
         };
-        match profile_raw(&scope, &path, &bytes) {
-            Ok(raw) => apply::load(raw, &context).err().map(|err| err.to_string()),
+        match profile_raw(&scope, &path, &bytes, false) {
+            Ok((raw, _)) => apply::load(raw, &context).err().map(|err| err.to_string()),
             Err(failure) => Some(failure.to_string()),
         }
     })
@@ -116,11 +116,44 @@ pub async fn check_config(
     path: String,
     context: LoadContext,
 ) -> Result<Vec<WarningView>, Failure> {
+    let (warnings, ()) = checked(scope, path, context, false, |_| ()).await?;
+    Ok(warnings)
+}
+
+pub struct CheckedDocument {
+    pub warnings: Vec<WarningView>,
+    pub document: String,
+    pub digest: String,
+}
+
+/// [`check_config`] with the profile a host's apply of it would save, and its digest.
+pub async fn check_document(
+    scope: CallerScope,
+    path: String,
+    context: LoadContext,
+) -> Result<CheckedDocument, Failure> {
+    let host_text = |raw: &concord_config::RawConfig| apply::host_text(raw);
+    let (warnings, text) = checked(scope, path, context, true, host_text).await?;
+    Ok(CheckedDocument {
+        warnings,
+        digest: apply::profile_digest(&text),
+        document: String::from_utf8_lossy(&text).into_owned(),
+    })
+}
+
+async fn checked<T: Send + 'static>(
+    scope: CallerScope,
+    path: String,
+    context: LoadContext,
+    staged: bool,
+    keep: impl FnOnce(&concord_config::RawConfig) -> T + Send + 'static,
+) -> Result<(Vec<WarningView>, T), Failure> {
     on_parse_stack(move || {
         let bytes = read_yaml(&scope, &path)?;
-        let raw = profile_raw(&scope, &path, &bytes)?;
-        let (profile, _) = apply::load(raw, &context).map_err(Failure::Config)?;
-        Ok(crate::views::warning_views(&profile))
+        let (raw, composed) = profile_raw(&scope, &path, &bytes, staged)?;
+        let kept = keep(&raw);
+        let (profile, _) = apply::load(raw, &context).map_err(unloaded(staged && composed))?;
+        Ok((crate::views::warning_views(&profile), kept))
     })
     .await?
 }
@@ -130,7 +163,8 @@ fn profile_raw(
     scope: &CallerScope,
     path: &str,
     bytes: &[u8],
-) -> Result<concord_config::RawConfig, Failure> {
+    staged: bool,
+) -> Result<(concord_config::RawConfig, bool), Failure> {
     use crate::compose::{Document, Reads, document_of};
     let file = Path::new(path);
     let reads = Reads {
@@ -139,12 +173,22 @@ fn profile_raw(
         keep: None,
     };
     let dir = file.parent().unwrap_or(Path::new(""));
-    let document =
+    let (document, composed) =
         match document_of(&reads, (bytes, Some(file), dir), None).map_err(Failure::Config)? {
-            Document::Profile(document) => document,
-            Document::Composed(made, _) => made.map_err(Failure::Compose)?.document,
+            Document::Profile(document) => (document, false),
+            Document::Composed(made, _) => (made.map_err(Failure::Compose)?.document, true),
         };
-    concord_config::RawConfig::from_document(document).map_err(Failure::Config)
+    let raw = concord_config::RawConfig::from_document(document);
+    Ok((raw.map_err(unloaded(staged && composed))?, composed))
+}
+
+fn unloaded(staged: bool) -> impl Fn(concord_config::ConfigError) -> Failure {
+    move |error| match staged {
+        true => Failure::Compose(crate::compose::ComposeError::at(
+            crate::compose::Stage::Load,
+        )(error)),
+        false => Failure::Config(error),
+    }
 }
 
 pub async fn read_config(scope: CallerScope, path: String) -> Result<Value, Failure> {

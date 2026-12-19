@@ -105,9 +105,37 @@ fn merge_follows_rfc_7386() {
         json!({"op": "merge", "path": "", "value": {"rule-providers": {}}}),
         json!({"op": "merge", "path": "", "value": {"rule-providers": {"gone": null}}}),
         json!({"op": "merge", "path": "/rule-providers", "value": {}}),
+        json!({"op": "merge", "path": "/rule-providers/outbound", "value": {}}),
     ] {
         let (doc, _) = patched(providers, json!([entry])).unwrap();
         assert_eq!(root_of(&doc), root_of(&document(providers)), "{entry}");
+    }
+}
+
+#[test]
+fn a_list_written_as_one_value_takes_items_as_a_list_of_that_value() {
+    let tun = "tun:\n  route-address: 1.0.0.0/8\n  route-exclude-address: 192.168.0.0/16\n";
+    for (op, path, wanted) in [
+        (
+            "append",
+            "/tun/route-exclude-address",
+            json!(["192.168.0.0/16", "2.0.0.0/8"]),
+        ),
+        (
+            "append",
+            "/tun/route-address",
+            json!(["1.0.0.0/8", "2.0.0.0/8"]),
+        ),
+        (
+            "prepend",
+            "/tun/route-address",
+            json!(["2.0.0.0/8", "1.0.0.0/8"]),
+        ),
+    ] {
+        let entry = json!([{"op": op, "path": path, "value": ["2.0.0.0/8"]}]);
+        let (doc, _) = patched(tun, entry).unwrap();
+        let key = path.rsplit('/').next().unwrap();
+        assert_eq!(root_of(&doc)["tun"][key], wanted, "{op} {path}");
     }
 }
 
@@ -138,10 +166,10 @@ fn lists_take_items_first_or_last_and_refuse_a_value_that_is_not_a_list() {
     assert_eq!(error.path.as_deref(), Some("/rules"));
     let error = patched(
         "tun: {mtu: 1}\n",
-        json!([{"op": "append", "path": "/tun/mtu", "value": [1]}]),
+        json!([{"op": "append", "path": "/tun", "value": [1]}]),
     )
     .unwrap_err();
-    assert_eq!(error.path.as_deref(), Some("/tun/mtu"));
+    assert_eq!(error.path.as_deref(), Some("/tun"));
 }
 
 #[test]

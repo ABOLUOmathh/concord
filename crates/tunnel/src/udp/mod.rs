@@ -31,6 +31,9 @@ use tokio_util::sync::CancellationToken;
 pub(crate) use self::assoc::open_assoc;
 pub(crate) use self::batch::BatchRound;
 use self::batch::{flush_batch, forget_round_flow, is_staged, stage, take_round_flow};
+#[cfg(test)]
+use self::idle::UDP_IDLE;
+pub(crate) use self::idle::idle_for;
 pub(crate) use self::nat::{UdpNat, handle};
 #[cfg(test)]
 use self::recv::{adopt, receive_loop};
@@ -46,6 +49,7 @@ use crate::tcp::{failed_record, new_record, server_host};
 
 mod assoc;
 mod batch;
+mod idle;
 mod nat;
 pub use nat::ConnectionMemory;
 mod recv;
@@ -207,10 +211,12 @@ struct Flow {
     pending: Mutex<Pending>,
     sniffed: Notify,
     last_active: AtomicU32,
+    /// In sweep ticks.
+    idle: AtomicU32,
 }
 
 impl Flow {
-    fn new(now: u32, sniff: SniffState) -> Arc<Self> {
+    fn new(now: u32, sniff: SniffState, idle: Duration) -> Arc<Self> {
         Arc::new(Flow {
             phase: RwLock::new(FlowPhase::Setting),
             pending: Mutex::new(Pending {
@@ -219,6 +225,7 @@ impl Flow {
             }),
             sniffed: Notify::new(),
             last_active: AtomicU32::new(now),
+            idle: AtomicU32::new(idle::ticks(idle)),
         })
     }
 
@@ -406,6 +413,9 @@ struct Session {
     /// `None` once the session has retired in `UdpNat::end_session`, rejecting late bindings.
     flows: Mutex<Option<HashMap<FlowId, Weak<Flow>>>>,
     last_active: AtomicU32,
+    /// The longest `idle` of any flow ever bound to it, so it outlives each of them; until the
+    /// first binds, right after the session is made, the shortest any flow has.
+    idle: AtomicU32,
     overflow: Overflow,
     ended: AtomicBool,
     /// Woken when an adopted session ends, so its writer polls it once more and drops it.
@@ -853,6 +863,7 @@ pub(crate) mod tests {
             restore: Restores::default(),
             flows: Mutex::new(Some(HashMap::new())),
             last_active: AtomicU32::new(0),
+            idle: AtomicU32::new(idle::ticks(UDP_IDLE)),
             overflow: Overflow::default(),
             ended: AtomicBool::new(false),
             replies: Mutex::new(None),
@@ -876,7 +887,7 @@ pub(crate) mod tests {
     }
 
     fn pending_flow() -> Arc<Flow> {
-        Flow::new(0, SniffState::Idle)
+        Flow::new(0, SniffState::Idle, UDP_IDLE)
     }
 
     #[tokio::test]
@@ -946,6 +957,7 @@ pub(crate) mod tests {
             }),
             sniffed: Notify::new(),
             last_active: AtomicU32::new(0),
+            idle: AtomicU32::new(idle::ticks(UDP_IDLE)),
         })
     }
 

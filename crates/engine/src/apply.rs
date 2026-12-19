@@ -552,7 +552,6 @@ pub(crate) async fn build(
         live: LiveOptions {
             mode: profile.general.mode,
             find_process_mode: profile.general.find_process_mode,
-            ..LiveOptions::default()
         },
     });
     let (inbounds, carried) =

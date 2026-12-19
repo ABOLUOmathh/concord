@@ -35,8 +35,6 @@ use crate::tcp;
 use crate::udp::UdpNat;
 use crate::upstream::TunnelUpstream;
 
-pub const DEFAULT_UDP_TIMEOUT: Duration = Duration::from_secs(60);
-
 /// The routing program and services for one applied config.
 pub struct Runtime {
     pub program: RouteProgram,
@@ -236,7 +234,6 @@ impl OwnerCache {
 pub struct LiveOptions {
     pub mode: TunnelMode,
     pub find_process_mode: FindProcessMode,
-    pub udp_timeout: Duration,
 }
 
 impl Default for LiveOptions {
@@ -244,7 +241,6 @@ impl Default for LiveOptions {
         LiveOptions {
             mode: TunnelMode::Rule,
             find_process_mode: FindProcessMode::Off,
-            udp_timeout: DEFAULT_UDP_TIMEOUT,
         }
     }
 }

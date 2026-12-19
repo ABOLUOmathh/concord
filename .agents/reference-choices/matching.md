@@ -573,9 +573,10 @@ Concord already takes these from the references; keep them unless the reference 
 - [language-neutral] **mieru** MTU 1400, window 16–4096, send queue 1024, ACK delay 1 ms, retransmission check 10 ms,
   back-off 1.5 up to 10 s, heartbeat 5 s with 1 s jitter, initial RTO 2 s, stream padding at most 255
   (`mieru/v3/pkg/protocol/session.go:51-54`, `:82`, `pkg/congestion/rtt.go`).
-- [language-neutral] **Tunnel and sockets** follow mihomo: UDP session timeout 60 s (`tunnel/tunnel.go:63`), dial
-  timeout 5 s (`component/dialer/dialer.go:22`), TCP keepalive 15 s. **WireGuard** MTU 1408 (`adapter/outbound/wireguard.go`).
-  **TUN** MTU 9000 (`listener/sing_tun/server.go`).
+- [language-neutral] **Tunnel and sockets** follow mihomo: dial timeout 5 s (`component/dialer/dialer.go:22`), TCP
+  keepalive 15 s. UDP idle follows sing-box instead of mihomo's 60 s (`tunnel/tunnel.go:63`): 10 s for DNS, NTP and
+  STUN, 30 s for QUIC and DTLS, 5 min otherwise (`constant/timeout.go:12,22-35`), as in `tunables/tunnel.md`.
+  **WireGuard** MTU 1408 (`adapter/outbound/wireguard.go`). **TUN** MTU 9000 (`listener/sing_tun/server.go`).
 
 - [language-neutral] **Hysteria, Hysteria2 and ShadowQUIC Brutal admission** make each reference's check under Quinn's
   API. mihomo's Hysteria admits a packet while the bytes in flight are strictly less than the window
@@ -747,8 +748,8 @@ Concord already takes these from the references; keep them unless the reference 
   (`Poll::Ready(Ok(()))` only, sampling the post-send timestamp under `RelayOut`'s single `Mutex` state lock,
   matching `common/canceler/packet_timeout.go:39-40,53-57`, while `Pending`/errors do not renew and sends at
   or after expiry are refused with `BrokenPipe` without touching the socket; separate from `concord-tunnel`'s
-  60 s default UDP idle threshold at `crates/tunnel/src/runtime.rs:35` and 1 s sweep tick at
-  `crates/tunnel/src/udp/sweep.rs:3,18-23`), validates declared endpoints and access policy upfront (`0x08`
+  per-port UDP idle timeouts in `crates/tunnel/src/udp/idle.rs` and 1 s sweep tick at
+  `crates/tunnel/src/udp/sweep.rs`), validates declared endpoints and access policy upfront (`0x08`
   on wire `ATYP_DOMAIN`, unknown `ATYP`, or incompatible cross-family declarations other than
   unspecified-address fallback to the TCP peer IP and cross-family loopback port-0 fallback to loopback;
   `0x02` on multicast/broadcast/LAN deny/cross-IP handshake-auth policy violations; `0x01` on `MAX_ASSOCS`

@@ -107,7 +107,10 @@ fn apply_value(
             if let Value::Object(target) = slot {
                 changed |= merge_into(target, patch, &mut at, marks)?;
             }
-            if let Some(Value::Object(target)) = get(root, segments).filter(|_| changed) {
+            if !changed {
+                return Ok(());
+            }
+            if let Some(Value::Object(target)) = get(root, segments) {
                 marks.set(segments, target_of(target, site(root, segments))?);
             }
         }
@@ -118,8 +121,12 @@ fn apply_value(
         }
         Edit::Prepend(items) | Edit::Append(items) => {
             let slot = walk(root, segments, true)?.ok_or_else(unreachable)?;
-            if slot.is_null() {
-                *slot = Value::Array(Vec::new());
+            match slot {
+                Value::Null => *slot = Value::Array(Vec::new()),
+                Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                    *slot = Value::Array(vec![slot.take()]);
+                }
+                Value::Array(_) | Value::Object(_) => {}
             }
             let Value::Array(list) = slot else {
                 return Err(ConfigError::new("is not a list"));

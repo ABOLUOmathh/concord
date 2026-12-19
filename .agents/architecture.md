@@ -93,8 +93,9 @@ destination) are routed once, and sessions keyed by (source, outbound) are share
 own rule while the external mapping stays endpoint-independent. A protocol that can reach only one destination per
 session (plain vmess) adds the destination to the session key. One connection record per session. A task that runs
 only while there is UDP traffic sweeps idle flows and sessions once a second, and the NAT clock counts its ticks. A
-full flow table evicts the least recently active entry on each insert (as sing-tun's freelru does) from queues kept
-per sweep tick, moving the flows found active since to their newer tick, so a port scan does not rescan it for every
+flow's idle limit comes from its first datagram or else its destination port (`udp/idle.rs`); a session keeps the
+longest limit of any flow bound to it since it was made. A full flow table evicts the least recently active entry on
+each insert (as sing-tun's freelru does) from queues kept per sweep tick, moving the flows found active since to their newer tick, so a port scan does not rescan it for every
 new flow. One eviction can move every entry first, under the queues' lock.
 
 The TUN driver hands each receive round to the tunnel as one batch (`udp/batch.rs`). Inside a `BatchRound`, datagrams

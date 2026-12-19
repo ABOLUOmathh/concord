@@ -336,12 +336,12 @@ fn prepare_flow_state(runtime: &Runtime, meta: FlowMeta) -> Option<(FlowState, O
     Some((state, plan))
 }
 
-fn build_flow(inner: &Inner, plan: Option<QuicPlan>) -> Arc<Flow> {
+fn build_flow(inner: &Inner, plan: Option<QuicPlan>, idle: Duration) -> Arc<Flow> {
     let sniff = plan.map_or(SniffState::Idle, |plan| SniffState::Waiting {
         sniffer: plan.into_sniffer(),
         deadline: Instant::now() + QUIC_WAIT,
     });
-    Flow::new(inner.nat.now(), sniff)
+    Flow::new(inner.nat.now(), sniff, idle)
 }
 
 fn spawn_established(inner: &Arc<Inner>, init: FlowInit) {
@@ -362,9 +362,10 @@ fn start_flow(
         return;
     };
     let epoch = CloseEpoch::capture(inner);
+    let idle = idle_for(id.dst.port(), payload.as_slice());
     let slot = inner
         .nat
-        .get_or_create_flow(id.clone(), move || build_flow(inner, plan));
+        .get_or_create_flow(id.clone(), move || build_flow(inner, plan, idle));
     let (flow, created) = match slot {
         FlowSlot::Existing(flow) => (flow, false),
         FlowSlot::Created(flow) => (flow, true),
@@ -435,6 +436,8 @@ pub(super) async fn finish_sniffing(flow: &Flow, state: &mut FlowState) {
     }
     let prev = std::mem::replace(&mut lock(&flow.pending).sniff, SniffState::Idle);
     if let SniffState::Done(outcome) = prev {
+        flow.idle
+            .store(idle::ticks(idle::QUIC_IDLE), Ordering::Relaxed);
         outcome.apply(&mut state.sniff_target());
     }
 }
@@ -462,6 +465,9 @@ pub(super) fn bind_flow_to_session(
     }
     flows.insert(id.clone(), Arc::downgrade(&flow));
     drop(guard);
+    session
+        .idle
+        .fetch_max(flow.idle.load(Ordering::Relaxed), Ordering::Relaxed);
     let restore = id.dst.ip().and_then(|origin| {
         let (ip, origin) = (unmap(target.addr.ip()), unmap(origin));
         session.map_target(ip, origin).then_some((ip, origin))

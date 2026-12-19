@@ -395,6 +395,21 @@ async fn a_flow_whose_socket_stays_ready_gives_the_worker_back() {
 }
 
 #[tokio::test]
+async fn a_flow_that_opens_with_a_dtls_record_ends_once_idle_as_dtls() {
+    const DTLS_HELLO: [u8; 13] = [22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let rig = rig();
+    let assoc = rig.tunnel.open_udp_assoc_fixed().unwrap();
+    let (service, addr) = udp_service(Ipv4Addr::LOCALHOST.into()).await;
+    Peer::new(40000).send(&assoc, addr, &DTLS_HELLO);
+    received(&service).await;
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(29)).await;
+    assert!(!rig.inner().table.is_empty());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(rig.inner().table.is_empty());
+}
+
+#[tokio::test]
 async fn only_the_target_answers_a_flow() {
     let rig = rig();
     let assoc = rig.tunnel.open_udp_assoc_fixed().unwrap();

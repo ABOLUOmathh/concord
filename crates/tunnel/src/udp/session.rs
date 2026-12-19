@@ -196,6 +196,7 @@ fn create(inner: &Arc<Inner>, keyed: Keyed<'_>, mut wire: PendingWire) -> Option
         restore: Restores::default(),
         flows: Mutex::new(Some(HashMap::new())),
         last_active: AtomicU32::new(now),
+        idle: AtomicU32::new(idle::ticks(idle::QUERY_IDLE)),
         overflow: Overflow::default(),
         ended: AtomicBool::new(false),
         replies: Mutex::new(None),

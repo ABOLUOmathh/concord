@@ -425,9 +425,10 @@ impl Engine {
     pub async fn read_profile_file(&self, path: String) -> Result<ProfileFile, Failure> {
         let (home, bytes) = self
             .read_in_home(move |home| {
-                let read = home.read_bounded(&path, ops::PROFILE_FILE_LIMIT);
-                read.map(|bytes| (bytes, PathBuf::from(&path)))
-                    .map_err(|source| (path, source))
+                let read = home
+                    .confine(&path)
+                    .and_then(|at| Ok((home.read_bounded(&at, ops::PROFILE_FILE_LIMIT)?, at)));
+                read.map_err(|source| (path, source))
             })
             .await?;
         let (bytes, path) = bytes.map_err(|(path, source)| Failure::Open { path, source })?;
