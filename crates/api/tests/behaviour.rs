@@ -37,6 +37,16 @@ struct Rig {
     _dir: tempfile::TempDir,
 }
 
+/// The home's `config.yaml`, applied whole.
+fn whole(home: &std::path::Path) -> ConfigApplyParams {
+    ConfigApplyParams {
+        source: ApplySource::Whole {
+            path: home.join("config.yaml").to_str().unwrap().into(),
+            setup: Default::default(),
+        },
+    }
+}
+
 fn parts() -> (Arc<Control>, Arc<Engine>, Arc<EventBus>) {
     let bus = EventBus::new();
     let engine = Engine::new(EngineConfig {
@@ -74,13 +84,16 @@ impl Rig {
     }
 
     async fn apply(&self) -> Result<ConfigApplyResult, ApiError> {
-        self.control
-            .config_apply(ConfigApplyParams::default())
-            .await
+        self.control.config_apply(whole(&self.home)).await
     }
 
-    async fn apply_with(&self, params: ConfigApplyParams) -> Result<ConfigApplyResult, ApiError> {
-        self.control.config_apply(params).await
+    /// `config.yaml` applied whole with `setup`.
+    async fn apply_with(&self, setup: ApplySetup) -> Result<ConfigApplyResult, ApiError> {
+        let path = self.home.join("config.yaml").to_str().unwrap().to_string();
+        let source = ApplySource::Whole { path, setup };
+        self.control
+            .config_apply(ConfigApplyParams { source })
+            .await
     }
 
     async fn groups(&self) -> ProxyGroups {
@@ -233,7 +246,9 @@ async fn config_general_is_not_fell_back_before_first_apply_or_after_valid_apply
 async fn calls_that_need_an_earlier_step_answer_conflict_with_the_state_they_need() {
     let (control, engine, _bus) = parts();
 
-    let apply = control.config_apply(ConfigApplyParams::default()).await;
+    let apply = control
+        .config_apply(whole(std::path::Path::new("/nowhere")))
+        .await;
     let error = apply.unwrap_err();
     assert_eq!(
         error.data,
@@ -267,13 +282,13 @@ async fn options_take_effect_before_the_profile_is_read() {
     rig.write_config("rules:\n  - NOT-A-RULE,x,DIRECT\n");
 
     let error = rig
-        .apply_with(ConfigApplyParams {
+        .apply_with(ApplySetup {
             options: Options {
                 test_url: "http://127.0.0.1:1/probe".into(),
                 delay_test_timeout: 1500,
                 ..Options::default()
             },
-            ..ConfigApplyParams::default()
+            ..ApplySetup::default()
         })
         .await
         .unwrap_err();
@@ -299,12 +314,12 @@ async fn padded_host_defaults_share_one_history_and_live_updates_wait_for_apply_
     let first = "http://127.0.0.1:1/first";
     let second = "http://127.0.0.1:1/second";
     rig.write_config("proxies: [{name: n, type: direct}]\nproxy-groups: [{name: G, type: url-test, proxies: [n]}]\n");
-    rig.apply_with(ConfigApplyParams {
+    rig.apply_with(ApplySetup {
         options: Options {
             test_url: format!("  {first}\t"),
             ..Options::default()
         },
-        ..ConfigApplyParams::default()
+        ..ApplySetup::default()
     })
     .await
     .unwrap();
@@ -398,46 +413,56 @@ async fn an_apply_with_a_profile_and_a_json_overlay_leaves_a_config_that_loads_a
     )
     .unwrap();
 
-    rig.apply_with(ConfigApplyParams {
-        profile: Some(rig.profile("profile.yaml")),
-        overlay: Some(json!({"mode": "global", "rules": ["DOMAIN,first.test,DIRECT"]})),
-        ..ConfigApplyParams::default()
-    })
-    .await
-    .unwrap();
-
-    let read = rig
-        .control
-        .config_read(ConfigReadParams {
-            profile: rig.profile("config.yaml"),
-            output: Output::default(),
+    rig.control
+        .config_apply(ConfigApplyParams {
+            source: ApplySource::Merged {
+                path: rig.profile("profile.yaml").path,
+                overlay: Some(json!({"mode": "global", "rules": ["DOMAIN,first.test,DIRECT"]})),
+                setup: ApplySetup::default(),
+            },
         })
         .await
         .unwrap();
-    let config = read.config.unwrap();
-    assert_eq!(config["mode"], "global", "{config}");
-    assert_eq!(config["rules"][0], "DOMAIN,first.test,DIRECT");
-    assert_eq!(config["rules"][1], "MATCH,DIRECT");
-    assert!(config.get("rule").is_none(), "the mihomo key is renamed");
-    assert_eq!(config["proxies"][0]["name"], "a");
+
+    assert!(
+        !rig.home.join("config.yaml").exists(),
+        "a host's apply is saved, not written as the working profile"
+    );
     let leftovers: Vec<String> = std::fs::read_dir(&rig.home)
         .unwrap()
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .filter(|name| name.contains("tmp") || name.starts_with('.'))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
-
-    let overlay_alone = rig
-        .apply_with(ConfigApplyParams {
-            overlay: Some(json!({})),
-            ..ConfigApplyParams::default()
+    // What was saved loads alone: a core started on the home runs it with nothing else.
+    let (control, _engine, _bus) = parts();
+    control
+        .core_init(CoreInitParams {
+            home: rig.home.to_str().unwrap().to_string(),
+            sdk_int: None,
         })
         .await
-        .unwrap_err();
-    assert!(matches!(
-        overlay_alone.data,
-        ErrorData::InvalidParams { .. }
-    ));
+        .unwrap();
+    let replay = ConfigApplyParams {
+        source: ApplySource::Replay(ReplaySource::default()),
+    };
+    control.config_apply(replay).await.unwrap();
+    let general = control.config_general(Empty {}).await.unwrap();
+    assert_eq!(general.mode, TunnelMode::Global);
+    let rules = control.rule_list(Empty {}).await.unwrap().rules;
+    let kinds: Vec<_> = rules
+        .iter()
+        .map(|rule| (rule.kind.as_str(), rule.payload.as_str()))
+        .collect();
+    assert_eq!(
+        kinds[..2],
+        [("Domain", "first.test"), ("Match", "")],
+        "{kinds:?}"
+    );
+    let groups = control.proxy_groups(Empty {}).await.unwrap();
+    assert!(groups.nodes.iter().any(|node| node.name == "a"));
+    control.shutdown().await;
+
     rig.finish().await;
 }
 
@@ -596,8 +621,8 @@ async fn a_selection_is_answered_while_an_apply_is_still_applying() {
          rules:\n  - GEOIP,CN,DIRECT\n  - MATCH,G\n"
     ));
     let control = rig.control.clone();
-    let applying =
-        tokio::spawn(async move { control.config_apply(ConfigApplyParams::default()).await });
+    let params = whole(&rig.home);
+    let applying = tokio::spawn(async move { control.config_apply(params).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!applying.is_finished(), "the apply answered early");
 
@@ -626,12 +651,12 @@ async fn a_selection_for_a_gone_member_is_kept_in_the_map_and_refused_as_a_pick(
          rules:\n  - MATCH,G\n",
     );
 
-    rig.apply_with(ConfigApplyParams {
+    rig.apply_with(ApplySetup {
         selection: [("G", "gone"), ("Ghost", "DIRECT")]
             .into_iter()
             .map(|(group, proxy)| (group.to_string(), proxy.to_string()))
             .collect(),
-        ..ConfigApplyParams::default()
+        ..ApplySetup::default()
     })
     .await
     .unwrap();
@@ -837,10 +862,7 @@ async fn the_engine_state_stream_reports_each_step_the_core_takes() {
         EngineState::Initialized
     );
     std::fs::write(dir.path().join("config.yaml"), "rules:\n  - MATCH,DIRECT\n").unwrap();
-    control
-        .config_apply(ConfigApplyParams::default())
-        .await
-        .unwrap();
+    control.config_apply(whole(dir.path())).await.unwrap();
     assert_eq!(next(&mut watch.events).await.state, EngineState::Configured);
     control.engine_start(Empty::default()).await.unwrap();
     assert_eq!(next(&mut watch.events).await.state, EngineState::Running);
@@ -852,12 +874,7 @@ async fn the_engine_state_stream_reports_each_step_the_core_takes() {
         "rules:\n  - NOPE,x,DIRECT\n",
     )
     .unwrap();
-    assert!(
-        control
-            .config_apply(ConfigApplyParams::default())
-            .await
-            .is_err()
-    );
+    assert!(control.config_apply(whole(dir.path())).await.is_err());
     control.shutdown().await;
     assert_eq!(next(&mut watch.events).await.state, EngineState::Created);
 }
@@ -1197,14 +1214,14 @@ async fn an_apply_hands_the_host_settings_to_a_core_nobody_patched() {
         "mixed-port: {mixed}\nauthentication:\n  - user:pass\nrules:\n  - MATCH,DIRECT\n"
     ));
     let controller = format!("127.0.0.1:{}", port_to_bind_later());
-    rig.apply_with(ConfigApplyParams {
+    rig.apply_with(ApplySetup {
         host: Some(HostSettings {
             external_controller: Some(controller.clone()),
             secret: Some("s3cret".into()),
             host_credential: Some("host:key".into()),
             ..HostSettings::default()
         }),
-        ..ConfigApplyParams::default()
+        ..ApplySetup::default()
     })
     .await
     .unwrap();
@@ -1222,37 +1239,29 @@ async fn an_apply_hands_the_host_settings_to_a_core_nobody_patched() {
             .starts_with("HTTP/1.1 200")
     );
 
-    let refused = rig
-        .apply_with(ConfigApplyParams {
-            overlay: Some(serde_json::from_str("{}").unwrap()),
-            host: Some(HostSettings {
-                external_controller: Some(format!("127.0.0.1:{}", port_to_bind_later())),
-                host_credential: Some("host:guess".into()),
-                ..HostSettings::default()
-            }),
-            ..ConfigApplyParams::default()
-        })
-        .await;
-    assert!(refused.is_err(), "an overlay needs its profile");
     let profile = rig.home.join("profile.yaml");
     std::fs::write(
         &profile,
         format!("mixed-port: {mixed}\nrules:\n  - MATCH,DIRECT\n"),
     )
     .unwrap();
+    let setup = ApplySetup {
+        host: Some(HostSettings {
+            external_controller: Some(format!("127.0.0.1:{}", port_to_bind_later())),
+            secret: Some("guessed".into()),
+            host_credential: Some("host:guess".into()),
+            ..HostSettings::default()
+        }),
+        ..ApplySetup::default()
+    };
     let fell_back = rig
-        .apply_with(ConfigApplyParams {
-            profile: Some(ProfileRef {
+        .control
+        .config_apply(ConfigApplyParams {
+            source: ApplySource::Merged {
                 path: profile.to_str().unwrap().to_string(),
-            }),
-            overlay: Some(serde_json::from_str(r#"{"rules": "not a list"}"#).unwrap()),
-            host: Some(HostSettings {
-                external_controller: Some(format!("127.0.0.1:{}", port_to_bind_later())),
-                secret: Some("guessed".into()),
-                host_credential: Some("host:guess".into()),
-                ..HostSettings::default()
-            }),
-            ..ConfigApplyParams::default()
+                overlay: Some(serde_json::from_str(r#"{"rules": "not a list"}"#).unwrap()),
+                setup,
+            },
         })
         .await;
     assert!(

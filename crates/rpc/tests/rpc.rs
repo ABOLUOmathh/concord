@@ -143,7 +143,10 @@ impl ControlService for Mock {
     }
 
     async fn config_apply(&self, params: ConfigApplyParams) -> Result<ConfigApplyResult, ApiError> {
-        let name = format!("apply {}", params.options.test_url);
+        let ApplySource::Fallback { reason, .. } = params.source else {
+            unreachable!("each apply here names itself in a fallback")
+        };
+        let name = format!("apply {reason}");
         self.note(format!("start {name}"));
         let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(now, Ordering::SeqCst);
@@ -349,7 +352,7 @@ fn queue<T>(
 }
 
 fn named(name: &str) -> Value {
-    json!({"options": {"testUrl": name}})
+    json!({"source": {"fallback": {"reason": name}}})
 }
 
 fn traffic(up: i64) -> Traffic {
@@ -1458,7 +1461,7 @@ async fn a_numeric_id_is_held_and_answered_as_it_was_written() {
 async fn parameters_in_flight_are_held_to_one_message_of_bytes() {
     let (mut client, mock, _) = start_with(Mock::default(), limited(4096));
     client.hello().await;
-    let long = |tag: &str| json!({"options": {"testUrl": format!("{tag}{}", "x".repeat(3000))}});
+    let long = |tag: &str| named(&format!("{tag}{}", "x".repeat(3000)));
     let first = client.request("config.apply", long("a")).await;
     until(|| mock.running.load(Ordering::SeqCst) == 1).await;
 

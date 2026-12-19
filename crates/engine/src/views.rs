@@ -183,28 +183,36 @@ fn tun_offload_note(tun: &TunConfig, offloads: bool) -> Option<WarningView> {
     })
 }
 
+/// The keys only a host sets on a core it drives: a profile's own are ignored, and a host's
+/// saved apply never keeps them.
+pub(crate) const HOST_OWNED_KEYS: [&str; 5] = [
+    "external-controller",
+    "secret",
+    "external-controller-cors",
+    "external-ui",
+    "external-ui-name",
+];
+
 pub(crate) fn host_owns_controller(
     general: &mut concord_config::general::General,
     warnings: &mut Vec<WarningView>,
 ) {
     const MESSAGE: &str = "the host sets this; the profile's value is ignored";
+    let [controller, secret, cors, ui, ui_name] = HOST_OWNED_KEYS;
     let written = [
         (
-            "external-controller",
+            controller,
             !std::mem::take(&mut general.external_controller).is_empty(),
         ),
-        ("secret", !std::mem::take(&mut general.secret).is_empty()),
+        (secret, !std::mem::take(&mut general.secret).is_empty()),
         (
-            "external-controller-cors",
+            cors,
             std::mem::take(&mut general.external_controller_cors)
                 != concord_config::general::ControllerCors::default(),
         ),
+        (ui, !std::mem::take(&mut general.external_ui).is_empty()),
         (
-            "external-ui",
-            !std::mem::take(&mut general.external_ui).is_empty(),
-        ),
-        (
-            "external-ui-name",
+            ui_name,
             !std::mem::take(&mut general.external_ui_name).is_empty(),
         ),
     ];

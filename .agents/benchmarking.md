@@ -24,7 +24,7 @@ run`: `--only hysteria2 --workloads tcp-up` measures one cell, and `--rounds 8` 
 list` prints the cases, workloads and tiers.
 
 While you change code, run the cases your change reaches, and run nothing else on the machine while it measures. The
-full tier runs only when the user asks for it; `performance.md` says what a change measures. Results go to
+full tier runs only when the maintainers ask for it; `performance.md` says what a change measures. Results go to
 `target/bench/runs/<time>/`: `report.md`, `results.json` with every trial, `logs/`, and copies of the binaries that were
 measured.
 

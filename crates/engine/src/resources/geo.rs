@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -70,6 +71,40 @@ impl GeoUrls {
             } = link;
         }
         true
+    }
+
+    /// What `links` changes, each file once under its own `geox-url` key: a link left empty
+    /// changes nothing, and an unknown key is left out.
+    pub fn changes(links: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let mut changes = BTreeMap::new();
+        for (kind, link) in links {
+            match GeoFile::from_kind(&kind.to_ascii_uppercase()) {
+                None => tracing::warn!("geox-url: unknown geo resource {kind:?}"),
+                Some(_) if link.is_empty() => {}
+                Some(file) => {
+                    changes.insert(file.kind().to_ascii_lowercase(), link.clone());
+                }
+            }
+        }
+        changes
+    }
+
+    /// These URLs with `changes`, as [`GeoUrls::changes`] makes them, set over them.
+    pub fn with(mut self, changes: &BTreeMap<String, String>) -> Self {
+        for (kind, link) in changes {
+            self.set(kind, link.clone());
+        }
+        self
+    }
+
+    /// Sets `changes` over the URLs `config` names, so a build fetches from them.
+    pub fn set_over(config: &mut GeoConfig, changes: &BTreeMap<String, String>) {
+        let urls = GeoUrls::from_config(config).with(changes);
+        *config = GeoConfig {
+            mmdb_url: urls.mmdb,
+            asn_url: urls.asn,
+            geosite_url: urls.geosite,
+        };
     }
 }
 

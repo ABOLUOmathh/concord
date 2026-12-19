@@ -6,33 +6,79 @@ use concord_group::SelectionStore;
 use concord_platform::HomeDir;
 
 use super::{Engine, peer_ports};
+use crate::accepted::GeneralPatch;
 use crate::apply::{self, Applied};
 use crate::error::Failure;
 
 /// What an apply installs: the profile its request asked for, or the built-in default in place
-/// of one it rejected.
+/// of one it rejected or a host could not make.
 pub(super) struct Candidate {
     pub(super) built: apply::Built,
     pub(super) limits: concord_mitm::Limits,
-    pub(super) save: Option<Vec<u8>>,
+    pub(super) save: Option<apply::ToSave>,
+    pub(super) fallback: Option<Fallback>,
+}
+
+/// The built-in default standing in for a profile.
+pub(super) struct Fallback {
+    /// Why, as a saved apply keeps it.
+    pub(super) reason: String,
+    /// How the request fails; `None` for a fallback the host asked for.
     pub(super) rejected: Option<Failure>,
 }
 
+/// What a candidate is built with besides its profile.
+struct Base<'a> {
+    patch: &'a GeneralPatch,
+    selections: &'a Arc<SelectionStore>,
+    options: &'a CoreOptions,
+    previous: Option<&'a Applied>,
+}
+
+/// Where a candidate's profile comes from.
+pub(super) enum Input {
+    Profile(apply::Source),
+    /// The built-in default, for a profile a host could not make.
+    Default(String),
+}
+
 impl Engine {
-    /// Reads and builds the request's profile in `home`. A core that owns its profile keeps the config it runs over a rejected one, as
+    /// Reads and builds the request's profile in `home`, with `patch` set over it. A core that owns its profile keeps the config it runs over a rejected one, as
     /// mihomo does; a host, or a core running nothing, gets the built-in default.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one apply's inputs, read once under the config guard"
+    )]
     pub(super) async fn candidate(
         &self,
         home: &Arc<HomeDir>,
-        source: apply::Source,
+        input: Input,
+        patch: &GeneralPatch,
         ports: &peer_ports::Source<'_>,
         selections: &Arc<SelectionStore>,
         options: &CoreOptions,
         previous: Option<&Applied>,
     ) -> Result<Candidate, Failure> {
-        let keep_running = matches!(ports, peer_ports::Source::Profile) && previous.is_some();
-        let loaded = match apply::read_profile(&self.shared, home, source).await? {
-            Ok((profile, save)) => Ok((self.mitm.resolve_limits(&profile.mitm)?, profile, save)),
+        let standalone = matches!(ports, peer_ports::Source::Profile);
+        let keep_running = standalone && previous.is_some();
+        let source = match input {
+            Input::Profile(source) => source,
+            Input::Default(reason) => {
+                self.ensure_bootstrap(home).await?;
+                let base = Base {
+                    patch,
+                    selections,
+                    options,
+                    previous,
+                };
+                return self.fallback(home, base, reason, None).await;
+            }
+        };
+        let loaded = match apply::read_profile(&self.shared, home, source, !standalone).await? {
+            Ok(apply::Read { mut profile, save }) => {
+                set_over(patch, &mut profile);
+                Ok((self.mitm.resolve_limits(&profile.mitm)?, profile, save))
+            }
             Err(err) => Err(err),
         };
         self.ensure_bootstrap(home).await?;
@@ -57,7 +103,7 @@ impl Engine {
                             built,
                             limits,
                             save,
-                            rejected: None,
+                            fallback: None,
                         });
                     }
                     Err(err) => err,
@@ -71,8 +117,38 @@ impl Engine {
         tracing::error!(
             "config apply failed, falling back to the built-in default - no proxies will be available: {err}"
         );
-        let Ok(mut built) = build(Profile::rejected_empty()).await else {
-            return Err(Failure::config_rejected(err));
+        let reason = err.to_string();
+        let rejected = Some(Failure::config_rejected(err));
+        let base = Base {
+            patch,
+            selections,
+            options,
+            previous,
+        };
+        self.fallback(home, base, reason, rejected).await
+    }
+
+    /// The built-in default with `patch` set over it, as a profile takes it.
+    async fn fallback(
+        &self,
+        home: &Arc<HomeDir>,
+        base: Base<'_>,
+        reason: String,
+        rejected: Option<Failure>,
+    ) -> Result<Candidate, Failure> {
+        let mut profile = Profile::rejected_empty();
+        set_over(base.patch, &mut profile);
+        let built = apply::build(
+            &self.shared,
+            base.previous,
+            home,
+            profile,
+            base.selections,
+            base.options,
+        )
+        .await;
+        let Ok(mut built) = built else {
+            return Err(rejected.unwrap_or_else(|| Failure::core(reason)));
         };
         built.applied.fell_back = true;
         built.restore_selections = false;
@@ -80,7 +156,13 @@ impl Engine {
             built,
             limits: concord_mitm::Limits::defaults(),
             save: None,
-            rejected: Some(Failure::config_rejected(err)),
+            fallback: Some(Fallback { reason, rejected }),
         })
     }
+}
+
+/// Sets what `patch` saves over `profile`, before anything is built from it.
+fn set_over(patch: &GeneralPatch, profile: &mut Profile) {
+    super::update::assign(&mut profile.general, &mut profile.tun, &patch.request());
+    crate::resources::GeoUrls::set_over(&mut profile.geo, patch.geox_url());
 }

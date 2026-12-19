@@ -182,6 +182,7 @@ impl Rig {
             modules,
             limits: concord_mitm::Limits::defaults(),
             trust: TrustStore::from_parts(Vec::new(), &[], Vec::new()),
+            pins: Default::default(),
             tasks: self.tasks.clone(),
         });
         self.store.prepare_apply(self.mitm.clone(), applied).await

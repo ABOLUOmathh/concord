@@ -187,22 +187,20 @@ async fn a_refused_reload_from_the_last_lifetime_leaves_the_next_one_as_it_is() 
 
     control.shutdown().await;
     init(&control, b.path()).await;
-    std::fs::write(b.path().join("config.yaml"), "rules:\n  - MATCH,DIRECT\n").unwrap();
-    control
-        .config_apply(ConfigApplyParams::default())
-        .await
-        .unwrap();
     let profile = b.path().join("profile.yaml");
     std::fs::write(&profile, "rules:\n  - MATCH,DIRECT\n").unwrap();
+    let merged = ConfigApplyParams {
+        source: ApplySource::Merged {
+            path: profile.to_str().unwrap().to_string(),
+            overlay: None,
+            setup: ApplySetup::default(),
+        },
+    };
+    control.config_apply(merged.clone()).await.unwrap();
     std::fs::remove_file(b.path().join("config.yaml")).unwrap();
     std::fs::create_dir(b.path().join("config.yaml")).unwrap();
     control
-        .config_apply(ConfigApplyParams {
-            profile: Some(ProfileRef {
-                path: profile.to_str().unwrap().to_string(),
-            }),
-            ..ConfigApplyParams::default()
-        })
+        .config_apply(merged)
         .await
         .expect_err("the merged profile cannot be saved over a directory");
     let failed = control

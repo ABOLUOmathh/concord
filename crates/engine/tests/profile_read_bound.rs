@@ -111,6 +111,8 @@ async fn the_file_a_core_was_started_with() {
 async fn the_profile_a_node_definition_is_read_from() {
     let home = tempfile::tempdir().unwrap();
     let engine = engine(home.path()).await;
+    // Only a core that owns its profile reads one from `config.yaml`.
+    engine.set_profile_controller(true);
     oversized(&home.path().join("config.yaml"));
     let read = engine.proxy_definition("node".to_string()).await;
     let err = read.unwrap_err().to_string();

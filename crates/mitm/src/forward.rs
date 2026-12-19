@@ -458,8 +458,8 @@ async fn mock_body(
 ) {
     let body = match body {
         LocalBody::Bytes(bytes) => full(bytes.clone()),
-        LocalBody::File { home, path } => {
-            match file_body(home.clone(), path.clone(), tasks).await {
+        LocalBody::File { home, path, range } => {
+            match file_body(home.clone(), path.clone(), *range, tasks).await {
                 Ok(opened) => opened,
                 Err(err) => {
                     tracing::warn!(

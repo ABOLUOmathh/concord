@@ -54,7 +54,12 @@ impl Rig {
         write(rig.home(), "config.yaml", profile);
         let applied = rig
             .control
-            .config_apply(ConfigApplyParams::default())
+            .config_apply(ConfigApplyParams {
+                source: ApplySource::Whole {
+                    path: rig.home().join("config.yaml").to_str().unwrap().into(),
+                    setup: Default::default(),
+                },
+            })
             .await
             .unwrap();
         rig.control

@@ -4,18 +4,18 @@ use concord_inbound::Cidr;
 
 use crate::engine::UpdateRequest;
 
-pub(crate) fn apply(general: &mut General, request: &mut UpdateRequest) {
+pub(crate) fn apply(general: &mut General, request: &UpdateRequest) {
     if let Some(allow) = request.allow_lan {
         general.allow_lan = allow;
     }
-    if let Some(bind) = request.bind_address.take() {
-        general.bind_address = bind;
+    if let Some(bind) = &request.bind_address {
+        general.bind_address.clone_from(bind);
     }
-    if let Some(allowed) = request.lan_allowed_ips.take() {
-        general.lan_allowed_ips = allowed;
+    if let Some(allowed) = &request.lan_allowed_ips {
+        general.lan_allowed_ips.clone_from(allowed);
     }
-    if let Some(disallowed) = request.lan_disallowed_ips.take() {
-        general.lan_disallowed_ips = disallowed;
+    if let Some(disallowed) = &request.lan_disallowed_ips {
+        general.lan_disallowed_ips.clone_from(disallowed);
     }
 }
 

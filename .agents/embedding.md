@@ -114,6 +114,45 @@ event above it is answered or counted as dropped, and a sized method (`usage.tak
 `limits.maxMessage`. These refusals do not wait for the host to read: when its answers are
 backed up, the refusal is dropped and the request times out on the host's side.
 
+## Saved Apply
+
+Every `config.apply` names its `source`: `merged` (a profile file with an optional JSON overlay), `whole` (a file that
+is the whole config, such as the one a script returned), `fallback` (the built-in empty config, with the `reason` the
+host had for it) or `replay`. The first three carry, beside their own fields, the `selection`, `options`, `host` and
+`tailscaleInbound` of the apply; `replay` carries only `platform` and `legacy`, and any other field there, even an
+empty one, makes the request invalid. While a host drives the core, an apply that is accepted, or rejected and
+replaced by the fallback, is saved before it takes effect: `<home>/accepted.json` names a body under
+`<home>/accepted/` that holds the profile as the core parsed it, the text of each module it loads by path and the
+local MITM resources those name, together with the `selection`, the `options` (not `mitmTrustedCa`), the
+`tailscaleInbound` table, the controller address and CORS, and every later `config.patch` and pick. The body keeps
+what the profile itself holds, proxy passwords, `authentication`, provider credentials and the tailnet auth key among
+it, and leaves out the keys a host owns (`external-controller`, `secret`, `external-controller-cors`, `external-ui`,
+`external-ui-name`). Nothing under `host` that grants access (`secret`, `hostCredential`) and no platform trust is
+written. A pick or patch that cannot be saved, or that would put one of the core's own listeners on a port
+`tailscaleInbound` opens, is refused and changes nothing. A fallback is saved with the patches made over it and
+replays with them. What is saved goes with the config in force: after `core.init` moves the core to another home, a
+patch or pick is checked against the running config and saved with it in the home it was saved in, until an apply or
+replay installs a config of the new home. `config.yaml` is neither written nor removed.
+
+`replay` installs what was saved and writes nothing; `platform` holds what the host knows now and the saved state
+never carries (`secret`, `hostCredential`, `mitmTrustedCa`, and the controller address and CORS for `legacy`). The
+controller opens at its saved address only with a `secret` given there; a replayed fallback leaves it closed, and a
+later patch opens it only if it sets the address, CORS or `secret`. By the time an apply, replay or patch is
+announced, a login or port it drops admits no one: the proxy ports it closes are closed, a login begun on one of them
+fails, and a proxy client is checked against what its port takes when it logs in, the global logins or a listener's
+own `users`, with the policy of the same config; a controller request is checked against the settings in force when it
+arrives, and refused on a connection the controller no longer listens for. A client that has logged in over HTTP stays
+in, and a session that has already settled on no login keeps it, as in mihomo: an HTTP connection accepted on a port
+that asked for none, or a SOCKS5 one that negotiated no authentication. A home with no saved apply answers `conflict`
+with state `accepted_absent`, and one whose header or body does not verify `accepted_damaged`, unless `legacy` is
+given and `config.yaml` opens: then the working profile runs with the `selection`, `options` and `tailscaleInbound` in
+`legacy`, and nothing is saved. `legacy` is part of `source.replay` and is read, and its table checked, only then: a
+saved apply that verifies runs whatever `legacy` holds. A host keeps the data it builds `legacy` from until it retires
+the old contract.
+
+The exit node is part of the config a host applies: under a host, `mesh.setExitNode` answers `unsupported` with
+capability `exit_node_live`.
+
 ## Memory Views
 
 `core.stats` without a view returns only `rss`, the resident bytes of the process hosting the core (the working set
@@ -152,6 +191,8 @@ measurement. Samples across components can span an update.
 field takes mihomo's default (every origin, private network allowed), and `allowOrigins: []` refuses every
 cross-origin request, which a profile cannot ask for. The profile's `external-controller`, `secret` and
 `external-controller-cors` are ignored while a host drives the core (`host_owned_key`, at `info`).
+After a replayed fallback the controller is closed, and a later patch opens it only if it sets the address, CORS or
+`secret`; an empty `secret` there means no authentication.
 
 A dashboard may change what the host keeps: a group's pick (`PUT /proxies/:name`, `DELETE` to clear a fixed pick)
 and the general settings `PATCH /configs` reaches (`mode`, `log-level`, `ipv6`, `allow-lan`, `bind-address`,

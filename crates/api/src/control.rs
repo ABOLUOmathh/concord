@@ -64,6 +64,8 @@ pub struct Control {
     /// The last failure and the lifetime it happened in; it shows only while that lifetime lasts.
     failed: Mutex<Option<(Option<LifeTicket>, String)>>,
     controller: watch::Sender<ControllerSettings>,
+    /// The secret of a host's controller; `None` keeps it closed until a host gives one.
+    host_secret: Mutex<Option<String>>,
     profile_source: Mutex<Option<PathBuf>>,
     #[cfg(unix)]
     fds: AdoptedFds,
@@ -114,6 +116,7 @@ impl Control {
                 status,
                 failed: Mutex::new(None),
                 controller: watch::Sender::new(ControllerSettings::default()),
+                host_secret: Mutex::new(Some(String::new())),
                 profile_source: Mutex::new(None),
                 #[cfg(unix)]
                 fds: AdoptedFds::default(),

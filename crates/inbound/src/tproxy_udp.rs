@@ -332,7 +332,7 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::ctx::{Auth, ListenCtx, Live, Shared, Snapshot};
+    use crate::ctx::{Auth, ListenCtx, Live, Snapshot};
     use crate::listener::Service;
     use crate::socks_udp::AssocGate;
     use crate::spec::{ListenSpec, Policy};
@@ -422,32 +422,34 @@ mod tests {
         let handler = Arc::new(RecordingHandler {
             delivered: Mutex::new(Vec::new()),
         });
-        let shared = Arc::new(Shared::new(Policy::from_spec(&ListenSpec::default())));
-        shared.publish(Arc::new(Snapshot {
+        let policy = Arc::new(Policy::from_spec(&ListenSpec::default()));
+        let snapshot = Arc::new(Snapshot {
             handler: handler.clone(),
-            policy: Arc::new(Policy::from_spec(&ListenSpec::default())),
+            policy: policy.clone(),
             tls: None,
-        }));
+        });
         let ctx = Arc::new(ListenCtx {
-            shared: shared.clone(),
-            snapshot: shared.load(),
+            snapshot: snapshot.clone(),
             name: Arc::from("tproxy"),
             special: None,
         });
-        let slot = Arc::new(Slot::new(Arc::new(Live {
-            tcp: ctx.clone(),
-            udp: ctx,
-            auth: Auth::Open,
-            service: Arc::new(Service::TProxy { udp: true }),
-            mark: 0,
-            assoc_gate: AssocGate::default(),
-            cx: Arc::new(concord_common::serve::InboundCx {
-                name: Arc::from("tproxy"),
-                special: None,
-                handler: handler.clone(),
-                tasks: tasks.clone(),
+        let slot = Arc::new(Slot::new(
+            Arc::new(Live {
+                tcp: ctx.clone(),
+                udp: ctx,
+                auth: Auth::Open,
+                service: Arc::new(Service::TProxy { udp: true }),
+                mark: 0,
+                assoc_gate: AssocGate::default(),
+                cx: Arc::new(concord_common::serve::InboundCx {
+                    name: Arc::from("tproxy"),
+                    special: None,
+                    handler: handler.clone(),
+                    tasks: tasks.clone(),
+                }),
             }),
-        })));
+            tokio_util::sync::CancellationToken::new(),
+        ));
         let transparent = Arc::new(CountingTransparent {
             bound: AtomicUsize::new(0),
             fail_bind: AtomicBool::new(false),

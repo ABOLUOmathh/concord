@@ -6,7 +6,7 @@ use concord_common::addr::unmap;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::ctx::dst_address;
-use crate::spec::{AuthMode, Authenticated, CredentialPolicy};
+use crate::spec::{Asks, Authenticated};
 
 const ATYP_IPV4: u8 = 1;
 const ATYP_DOMAIN: u8 = 3;
@@ -159,10 +159,7 @@ async fn reject_auth<S: AsyncWrite + Unpin, T>(io: &mut S) -> io::Result<T> {
 /// when the client offers only method `0x02`; any other command, or an unknown address
 /// type on CONNECT, closes with no reply. UDP ASSOCIATE preserves wire ATYP so
 /// unsupported types receive `0x08`.
-pub(crate) async fn server_handshake<S>(
-    io: &mut S,
-    creds: CredentialPolicy<'_>,
-) -> io::Result<Request>
+pub(crate) async fn server_handshake<S>(io: &mut S, creds: impl Asks) -> io::Result<Request>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -175,7 +172,7 @@ where
         .ok_or_else(|| refused("invalid method count"))?;
     io.read_exact(methods).await?;
 
-    let auth = if matches!(creds.mode(), AuthMode::Required(_)) || methods == [2] {
+    let auth = if creds.requires() || methods == [2] {
         io.write_all(&[5, 2]).await?;
         io.flush().await?;
         let mut header = [0u8; 2];
@@ -301,7 +298,7 @@ pub(crate) fn decode_udp(packet: &[u8]) -> Option<(Address, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{ListenSpec, Policy};
+    use crate::spec::{CredentialPolicy, ListenSpec, Policy};
 
     fn policy(user: &str, pass: &str) -> Policy {
         Policy::from_spec(&ListenSpec {

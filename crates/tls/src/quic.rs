@@ -1,10 +1,9 @@
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use concord_common::sync::lock;
 use rustls::ClientConfig;
 
-use crate::ech::{ByList, EchLookup, rejected_with};
+use crate::ech::{Adopted, ByList, EchLookup, rejected_with};
 use crate::{TlsError, TlsOptions, TrustStore, quic_client_config};
 
 /// The QUIC client config of a node that offers ECH. A list a server answers a rejection with
@@ -44,7 +43,7 @@ impl Build {
         Ok(Arc::new(Entry {
             config: self.config(list)?,
             build: self.clone(),
-            adopted: Mutex::new(None),
+            adopted: Adopted::default(),
         }))
     }
 }
@@ -52,7 +51,7 @@ impl Build {
 struct Entry {
     config: Arc<ClientConfig>,
     build: Build,
-    adopted: Mutex<Option<Arc<ClientConfig>>>,
+    adopted: Adopted<ClientConfig>,
 }
 
 impl QuicTls {
@@ -107,15 +106,17 @@ pub struct QuicOffer(Arc<Entry>);
 
 impl QuicOffer {
     pub fn config(&self) -> Arc<ClientConfig> {
-        let adopted = lock(&self.0.adopted).clone();
-        adopted.unwrap_or_else(|| self.0.config.clone())
+        self.0
+            .adopted
+            .get()
+            .unwrap_or_else(|| self.0.config.clone())
     }
 
     /// The config to dial again with if `err` is an ECH rejection that carries a usable list,
     /// which also becomes what later dials offer.
     pub fn retry(&self, err: &rustls::Error) -> Option<Arc<ClientConfig>> {
-        let config = self.0.build.config(Some(rejected_with(err)?)).ok()?;
-        *lock(&self.0.adopted) = Some(config.clone());
-        Some(config)
+        self.0
+            .adopted
+            .adopt(rejected_with(err), |list| self.0.build.config(Some(list)))
     }
 }

@@ -672,6 +672,12 @@ async fn dynamic_lan_deny_drops_bound_datagrams_and_reload_preserves_unverified_
     };
     assert!(open(&listeners, &initial, fake.clone()).await.is_empty());
     let tcp = listeners.bound().await[0].addr;
+    // On its own port from here, so the reload below keeps it.
+    let initial = ListenSpec {
+        mixed_port: Some(tcp.port()),
+        ..initial
+    };
+    assert!(open(&listeners, &initial, fake.clone()).await.is_empty());
     let header = [0, 0, 0, 1, 8, 8, 8, 8, 0, 53];
 
     // Bind an active association first, then dynamically deny 127.0.0.1 on reload.
@@ -730,6 +736,12 @@ async fn authenticated_handshake_allows_cross_ip_after_policy_reload() {
     };
     assert!(open(&listeners, &initial, fake.clone()).await.is_empty());
     let tcp = listeners.bound().await[0].addr;
+    // On its own port from here, so the reload below keeps it.
+    let initial = ListenSpec {
+        mixed_port: Some(tcp.port()),
+        ..initial
+    };
+    assert!(open(&listeners, &initial, fake.clone()).await.is_empty());
 
     // Complete real RFC 1929 authentication from 127.0.0.1 while auth is required.
     let mut auth_ctrl = connect(tcp).await;

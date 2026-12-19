@@ -67,10 +67,16 @@ impl Rig {
     }
 }
 
+/// A controller at `address`, as a host asks for one and as a core's own profile names one.
 fn controller_at(address: &str) -> PeerAdmission {
+    let host_controller = crate::accepted::ControllerPatch {
+        address: Some(address.to_owned()),
+        cors: None,
+    };
     let address = address.to_owned();
     PeerAdmission {
         controller: Box::new(move |_| address),
+        host_controller,
         ..PeerAdmission::default()
     }
 }

@@ -22,7 +22,7 @@ impl ConnInterceptor for Blocker {
     }
 
     fn drop_quic(&self, flow: &InterceptFlow) -> bool {
-        let name = match (&flow.host, flow.dst_ip) {
+        let name = match (flow.name.rule(), flow.dst_ip) {
             (Some(host), _) => host.to_string(),
             (None, ip) => ip.map(|ip| ip.to_string()).unwrap_or_default(),
         };

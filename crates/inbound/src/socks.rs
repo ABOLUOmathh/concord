@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use concord_common::quota::OwnedQuotaGuard;
 use concord_common::{InboundKind, PeekedStream};
@@ -6,21 +7,21 @@ use tokio::io::BufReader;
 use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout, timeout_at};
 
-use crate::ctx::{Client, HANDSHAKE_TIMEOUT, ListenCtx, Live, Peer};
+use crate::ctx::{Client, HANDSHAKE_TIMEOUT, ListenCtx, Live, Peer, Slot};
 use crate::socks_udp::DedicatedRelay;
 use crate::socks4;
 use crate::socks5::{self, Command};
-use crate::spec::CredentialPolicy;
+use crate::spec::Asks;
 
 pub(crate) async fn handle_socks4(
     ctx: &ListenCtx,
     mut stream: TcpStream,
     peer: Peer,
-    creds: CredentialPolicy<'_>,
+    creds: impl Asks,
 ) {
     let Ok(Ok(request)) = timeout(
         HANDSHAKE_TIMEOUT,
-        socks4::server_handshake(&mut stream, creds.mode()),
+        socks4::server_handshake(&mut stream, creds),
     )
     .await
     else {
@@ -34,12 +35,14 @@ pub(crate) async fn handle_socks4(
     ctx.hand_off(meta, Box::new(stream));
 }
 
+/// `live` is what `port` served when the client was accepted: a CONNECT goes where it sends
+/// it, while an association is opened only if the port still admits.
 pub(crate) async fn handle_socks5(
-    live: &Live,
+    (port, live): (&Arc<Slot>, &Live),
     stream: TcpStream,
     peer: Peer,
     bind_local: SocketAddr,
-    creds: CredentialPolicy<'_>,
+    creds: impl Asks,
     permit: OwnedQuotaGuard,
 ) {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
@@ -76,7 +79,7 @@ pub(crate) async fn handle_socks5(
             }
         }
         Command::UdpAssociate(declared) => {
-            let relay = match DedicatedRelay::open(live, &peer, bind_local, &declared, request.auth)
+            let relay = match DedicatedRelay::open(port, &peer, bind_local, &declared, request.auth)
             {
                 Ok(relay) => relay,
                 Err(err) => {

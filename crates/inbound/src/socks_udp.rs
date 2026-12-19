@@ -20,7 +20,7 @@ use tokio::time::Instant;
 
 use crate::accept::next_backoff;
 use crate::bind::{bind_udp_ephemeral, ephemeral_addr};
-use crate::ctx::{LanCheck, ListenCtx, Live, Peer, unmap_addr};
+use crate::ctx::{LanCheck, ListenCtx, Peer, Slot, unmap_addr};
 use crate::listener::Service;
 use crate::socks5::{
     MAX_UDP_HEADER, REP_ADDRESS_TYPE_NOT_SUPPORTED, REP_COMMAND_NOT_SUPPORTED, REP_GENERAL_FAILURE,
@@ -318,6 +318,9 @@ fn resolve_declared_endpoint(
 }
 
 struct SocksAssoc {
+    /// The port the association was opened on: its LAN lists in force admit each datagram, and
+    /// none once it is retired, as no datagram reaches a closed mihomo listener.
+    port: Arc<Slot>,
     conn: u64,
     ctx: Arc<ListenCtx>,
     inbound: InboundInfo,
@@ -328,7 +331,10 @@ struct SocksAssoc {
 impl SocksAssoc {
     fn admit(&mut self, mut packet: PacketBuf, from: SocketAddr, out: &Arc<RelayOut>) {
         let src = unmap_addr(from);
-        if !self.lan.allows(&self.ctx.shared.policy(), src.ip()) {
+        let Some(live) = self.port.admitting() else {
+            return;
+        };
+        if !self.lan.allows(&live.udp.snapshot.policy, src.ip()) {
             return;
         }
         let reply = match &self.state {
@@ -421,12 +427,13 @@ pub(crate) struct DedicatedRelay {
 
 impl DedicatedRelay {
     pub(crate) fn open(
-        live: &Live,
+        port: &Arc<Slot>,
         peer: &Peer,
         bind_local: SocketAddr,
         declared: &UdpBindTarget,
         auth: Authenticated,
     ) -> Result<Self, OpenAssocError> {
+        let live = port.admitting().ok_or(OpenAssocError::NotAllowed)?;
         if !matches!(
             &*live.service,
             Service::Socks { udp: true, .. } | Service::Mixed { udp: true, .. }
@@ -451,6 +458,7 @@ impl DedicatedRelay {
             bind_udp_ephemeral(relay_target, live.mark).map_err(OpenAssocError::Bind)?;
         Ok(DedicatedRelay {
             assoc: SocksAssoc {
+                port: port.clone(),
                 conn: next_conn(),
                 ctx: live.udp.clone(),
                 inbound: live.udp.inbound_for(
@@ -548,21 +556,18 @@ mod tests {
         spec: &ListenSpec,
         handler: Arc<dyn concord_common::FlowHandler>,
         gate: AssocGate,
-    ) -> Live {
-        let shared = Arc::new(crate::ctx::Shared::new(Policy::from_spec(spec)));
-        shared.publish(Arc::new(crate::ctx::Snapshot {
+    ) -> Arc<Slot> {
+        let snapshot = Arc::new(crate::ctx::Snapshot {
             handler,
             policy: Arc::new(Policy::from_spec(spec)),
             tls: None,
-        }));
-        let snapshot = shared.load();
+        });
         let ctx = Arc::new(ListenCtx {
-            shared: shared.clone(),
             snapshot: snapshot.clone(),
             name: Arc::from("test"),
             special: None,
         });
-        Live {
+        let live = crate::ctx::Live {
             tcp: ctx.clone(),
             udp: ctx,
             auth: Auth::Global,
@@ -578,7 +583,9 @@ mod tests {
                 handler: snapshot.handler.clone(),
                 tasks: Tasks::current(Default::default(), Default::default()),
             }),
-        }
+        };
+        let retired = tokio_util::sync::CancellationToken::new();
+        Arc::new(crate::ctx::Slot::new(Arc::new(live), retired))
     }
 
     fn relay(handler: &Arc<impl FlowHandler + 'static>) -> (DedicatedRelay, AssocGate) {
@@ -994,7 +1001,7 @@ mod tests {
             let live = live.clone();
             async move {
                 crate::socks::handle_socks5(
-                    &live,
+                    (&live, &live.load()),
                     server,
                     unbindable,
                     unbindable.local,
@@ -1023,7 +1030,15 @@ mod tests {
         let task1 = tokio::spawn({
             let live = live.clone();
             async move {
-                crate::socks::handle_socks5(&live, srv1, peer, peer.local, creds, permit).await
+                crate::socks::handle_socks5(
+                    (&live, &live.load()),
+                    srv1,
+                    peer,
+                    peer.local,
+                    creds,
+                    permit,
+                )
+                .await
             }
         });
         ctrl1.write_all(&req).await.unwrap();
@@ -1047,7 +1062,15 @@ mod tests {
         let task2 = tokio::spawn({
             let live = live.clone();
             async move {
-                crate::socks::handle_socks5(&live, srv2, peer, peer.local, creds, permit).await
+                crate::socks::handle_socks5(
+                    (&live, &live.load()),
+                    srv2,
+                    peer,
+                    peer.local,
+                    creds,
+                    permit,
+                )
+                .await
             }
         });
         ctrl2.write_all(&req).await.unwrap();
@@ -1067,7 +1090,15 @@ mod tests {
         let task3 = tokio::spawn({
             let live = live.clone();
             async move {
-                crate::socks::handle_socks5(&live, srv3, peer, peer.local, creds, permit).await
+                crate::socks::handle_socks5(
+                    (&live, &live.load()),
+                    srv3,
+                    peer,
+                    peer.local,
+                    creds,
+                    permit,
+                )
+                .await
             }
         });
         ctrl3.write_all(&req).await.unwrap();

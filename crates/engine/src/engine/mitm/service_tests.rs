@@ -114,6 +114,7 @@ async fn aggregated_module_fetch_over_64_mib_emits_failed_keeps_old_file_and_cle
             vec![module],
             Limits::defaults(),
             trust,
+            Default::default(),
             tasks.clone(),
         )
         .await

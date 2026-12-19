@@ -1,5 +1,6 @@
 //! Composition root: lifecycle, apply, and the state that outlives a config.
 
+mod accepted;
 mod apply;
 mod dns_server;
 mod engine;
@@ -41,8 +42,9 @@ pub use concord_platform::{CallerScope, HomeDir};
 pub use engine::ListedProxyProvider;
 pub use engine::is_geox_key;
 pub use engine::{
-    Engine, EngineConfig, LifeTicket, MitmService, OnCommitted, Outcome, PeerAdmission,
-    ProfileFile, ProfileSource, Providers, SetupRequest, TunPatch, UpdateRequest,
+    ControllerPatch, Engine, EngineConfig, Legacy, LifeTicket, MitmService, OnCommitted, Outcome,
+    PeerAdmission, ProfileFile, ProfileSource, Providers, SavedController, SelectFailure,
+    SetupRequest, TunPatch, UpdateRequest,
 };
 pub use error::Failure;
 pub use faults::{Service, ServiceFault};

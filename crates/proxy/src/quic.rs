@@ -16,7 +16,7 @@ use concord_quic::{
     Hop, Inbox, ObfsSpec, QuicConn, SessionSocket, SocketOpener, SwitchFactory, TrackedRuntime,
     Transport, close_on_stop, io_error, wrap_socket,
 };
-use concord_tls::{QuicOffer, QuicTls, TlsOptions, TrustStore};
+use concord_tls::{EchFailure, QuicOffer, QuicTls, TlsOptions, TrustStore, redial_once};
 use concord_transport::DialScope;
 
 use crate::ctx::{BuildCtx, BuildError};
@@ -94,26 +94,6 @@ pub(crate) enum Crypto {
 enum Offer {
     Plain(Arc<dyn quinn::crypto::ClientConfig>),
     Ech(QuicOffer, Arc<rustls::ClientConfig>),
-}
-
-enum Failed {
-    Error(io::Error),
-    /// The server rejected the ECH offer and this one offers the list it answered with.
-    Rejected(Offer, io::Error),
-}
-
-impl Failed {
-    fn into_error(self) -> io::Error {
-        match self {
-            Failed::Error(err) | Failed::Rejected(_, err) => err,
-        }
-    }
-}
-
-impl From<io::Error> for Failed {
-    fn from(err: io::Error) -> Self {
-        Failed::Error(err)
-    }
 }
 
 fn handshake_deadline(cx: &DialCx<'_>) -> tokio::time::Instant {
@@ -284,21 +264,25 @@ impl QuicLink {
         endpoint: EndpointConfig,
     ) -> io::Result<QuicConn> {
         let remote = self.first_port(remote);
-        let (raw, opener) = self.open_socket(cx, remote).await?;
+        let mut opened = Some(self.open_socket(cx, remote).await?);
         let offer = self.offer(cx, remote).await?;
         let until = handshake_deadline(cx);
-        let first = self.handshake(cx, raw, opener, remote, endpoint.clone(), offer);
-        let retry = match within(until, first).await? {
-            Ok(conn) => return Ok(conn),
-            Err(Failed::Error(err)) => return Err(err),
-            Err(Failed::Rejected(retry, _)) => retry,
-        };
-        within(until, async {
-            let (raw, opener) = self.open_socket(cx, remote).await?;
-            let second = self.handshake(cx, raw, opener, remote, endpoint, retry);
-            second.await.map_err(Failed::into_error)
+        redial_once(offer, |offer| {
+            let socket = opened.take();
+            let endpoint = endpoint.clone();
+            async move {
+                within(until, async {
+                    let (raw, opener) = match socket {
+                        Some(socket) => socket,
+                        None => self.open_socket(cx, remote).await?,
+                    };
+                    self.handshake(cx, raw, opener, remote, endpoint, offer)
+                        .await
+                })
+                .await?
+            }
         })
-        .await?
+        .await
     }
 
     /// Dials the server's first address and completes the QUIC handshake, as mihomo's
@@ -344,7 +328,9 @@ impl QuicLink {
         let offer = self.offer(cx, remote).await?;
         let until = handshake_deadline(cx);
         let handshake = self.handshake(cx, raw, None, remote, client_endpoint_config(), offer);
-        within(until, handshake).await?.map_err(Failed::into_error)
+        within(until, handshake)
+            .await?
+            .map_err(EchFailure::into_error)
     }
 
     async fn handshake(
@@ -355,7 +341,7 @@ impl QuicLink {
         remote: SocketAddr,
         endpoint_config: EndpointConfig,
         offer: Offer,
-    ) -> Result<QuicConn, Failed> {
+    ) -> Result<QuicConn, EchFailure<Offer>> {
         let socket = wrap_socket(
             raw,
             &self.obfs,
@@ -398,7 +384,7 @@ impl QuicLink {
                     && let Some(rejected) = rejection.as_ref().and_then(|slot| slot.get())
                     && let Some(config) = offer.retry(rejected)
                 {
-                    return Err(Failed::Rejected(Offer::Ech(offer, config), err));
+                    return Err(EchFailure::Rejected(Offer::Ech(offer, config), err));
                 }
                 return Err(err.into());
             }

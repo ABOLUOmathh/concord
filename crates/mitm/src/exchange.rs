@@ -174,11 +174,11 @@ async fn answer_local(
     guard: ActivityGuard,
     tasks: &concord_common::Tasks,
 ) -> Response<Body> {
-    let (home, path) = match body {
+    let (home, path, range) = match body {
         LocalBody::Bytes(bytes) => return local(cap, method, status, headers, full(bytes), guard),
-        LocalBody::File { home, path } => (home, path),
+        LocalBody::File { home, path, range } => (home, path, range),
     };
-    match file_body(home, path.clone(), tasks).await {
+    match file_body(home, path.clone(), range, tasks).await {
         Ok(opened) => local(cap, method, status, headers, opened, guard),
         Err(err) => {
             let message = format!("map-local {} cannot be read: {err}", path.display());

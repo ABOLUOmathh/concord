@@ -88,8 +88,8 @@ Size every run to the change; no review round runs the full gate.
 - No review round runs the full gate, the last one included, not even for a change to a shared base: the root
   `Cargo.toml` and `Cargo.lock`, `rust-toolchain.toml`, `vendor/`, `crates/common`, `crates/platform` and
   `crates/test-support`. Most of the workspace depends on those three crates, so `-p` names it anyway.
-- The full gate guards `main`, not `dev`. The maintainer runs it on `dev`'s head from time to time and on the
-  commit `main` is about to take, and a failure is repaired by a further change.
+- The full gate guards `main`: CI runs it on every push to `main` and on every pull request, and a failure is repaired
+  by a further change.
 - Run a test that only runs on another platform (a `cfg(target_os = ...)` test, the Windows tests) on a machine of
   that platform; on the host, run only that platform's clippy.
 - When a Linux container or VM gets the tree as an archive made on macOS, create it with `COPYFILE_DISABLE=1 tar` and

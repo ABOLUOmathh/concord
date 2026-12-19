@@ -90,15 +90,29 @@ impl Engine {
         }
     }
 
+    /// What the listeners take of `applied`, with the host's loopback credential.
+    fn listen_spec_of(&self, applied: &Applied) -> ListenSpec {
+        ListenSpec {
+            host_credential: lock(&self.host_credential).clone(),
+            ..listen_spec(&applied.general)
+        }
+    }
+
     /// `updateListeners`: nothing happens until the host has asked the core to run.
     pub(super) async fn reconcile_listeners(&self, applied: &Applied) {
+        self.hand_over_listeners(applied).await;
+        if self.running.load(Ordering::SeqCst) && self.shared.host.tun == TunOwner::Core {
+            self.reconcile_tun(applied).await;
+        }
+    }
+
+    /// Moves the proxy listeners to what `applied` asks for, once the host has asked the core to
+    /// run: the ports it drops stop admitting before what it admits is in force on the rest.
+    pub(super) async fn hand_over_listeners(&self, applied: &Applied) {
         if !self.running.load(Ordering::SeqCst) {
             return;
         }
-        let spec = ListenSpec {
-            host_credential: lock(&self.host_credential).clone(),
-            ..listen_spec(&applied.general)
-        };
+        let spec = self.listen_spec_of(applied);
         let handler = Arc::new(self.shared.tunnel.clone());
         let errors = self
             .listeners
@@ -126,9 +140,6 @@ impl Engine {
                 .chain(applied.inbounds.unbuilt.iter().cloned())
                 .collect(),
         );
-        if self.shared.host.tun == TunOwner::Core {
-            self.reconcile_tun(applied).await;
-        }
     }
 
     pub(super) async fn plan_mesh_for_setup(

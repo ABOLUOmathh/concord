@@ -49,6 +49,10 @@ pub enum Failure {
     GeoUpdating(String),
     EngineBusy(&'static str),
     TeardownOwed,
+    /// A replay found no saved apply in the home, or, with `damaged`, one it cannot read.
+    NoSavedApply {
+        damaged: Option<String>,
+    },
     Config(ConfigError),
     Io(io::Error),
     Core(String),
@@ -74,6 +78,12 @@ impl std::fmt::Display for Failure {
             Failure::TeardownOwed => {
                 f.write_str("previous engine shutdown was cancelled; call shutdown before init")
             }
+            Failure::NoSavedApply { damaged: None } => {
+                f.write_str("the home holds no saved apply; the host has to apply a profile")
+            }
+            Failure::NoSavedApply {
+                damaged: Some(reason),
+            } => write!(f, "the saved apply cannot be read: {reason}"),
             Failure::Config(err) => write!(f, "{err}"),
             Failure::Io(err) => write!(f, "{err}"),
         }
@@ -101,6 +111,7 @@ impl std::error::Error for Failure {
             | Failure::GeoUpdating(_)
             | Failure::EngineBusy(_)
             | Failure::TeardownOwed
+            | Failure::NoSavedApply { .. }
             | Failure::Core(_) => None,
         }
     }

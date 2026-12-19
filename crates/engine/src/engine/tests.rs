@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 
+use super::setup::Requested;
 use super::*;
 
 struct NoEvents;
@@ -503,9 +504,12 @@ async fn staged(
     source: ProfileSource,
 ) -> Option<concord_config::Profile> {
     let ticket = engine.life_ticket().unwrap();
-    let (source, _) = engine.read_source(ticket, source).await.unwrap();
-    match apply::read_profile(&engine.shared, home, source).await {
-        Ok(Ok((profile, _))) => Some(profile),
+    let (requested, _) = engine.read_source(ticket, source).await.unwrap();
+    let Requested::Profile(candidate::Input::Profile(source)) = requested else {
+        return None;
+    };
+    match apply::read_profile(&engine.shared, home, source, false).await {
+        Ok(Ok(apply::Read { profile, .. })) => Some(profile),
         _ => None,
     }
 }
@@ -1257,7 +1261,9 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
         "an apply must refuse a hard-linked config.yaml when elevated"
     );
 
-    // 2. proxy.definition rejects hard-linked config.yaml and reads single-link config.yaml.
+    // 2. proxy.definition rejects hard-linked config.yaml and reads single-link config.yaml; only
+    // a core that owns its profile reads one there.
+    engine.set_profile_controller(true);
     assert!(
         engine.proxy_definition("p1".into()).await.is_err(),
         "proxy_definition must reject hard-linked config.yaml when elevated"
@@ -1271,6 +1277,7 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
             .unwrap()
             .is_some()
     );
+    engine.set_profile_controller(false);
 
     // 3. apply::module_texts rejects hard-linked module file.
     let mitm_dir = dir.path().join("mitm");

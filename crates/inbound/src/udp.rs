@@ -362,41 +362,40 @@ mod tests {
         }
 
         let count = Arc::new(Count::default());
-        let shared = Arc::new(crate::ctx::Shared::new(crate::spec::Policy::from_spec(
+        let policy = Arc::new(crate::spec::Policy::from_spec(
             &crate::spec::ListenSpec::default(),
-        )));
-        shared.publish(Arc::new(crate::ctx::Snapshot {
+        ));
+        let snapshot = Arc::new(crate::ctx::Snapshot {
             handler: count.clone(),
-            policy: Arc::new(crate::spec::Policy::from_spec(
-                &crate::spec::ListenSpec::default(),
-            )),
+            policy: policy.clone(),
             tls: None,
-        }));
-        let snapshot = shared.load();
+        });
         let ctx = Arc::new(ListenCtx {
-            shared: shared.clone(),
             snapshot: snapshot.clone(),
             name: Arc::from("test"),
             special: None,
         });
-        let slot = Arc::new(Slot::new(Arc::new(crate::ctx::Live {
-            tcp: ctx.clone(),
-            udp: ctx,
-            auth: crate::ctx::Auth::Open,
-            service: Arc::new(Service::Tunnel {
-                tcp: false,
-                udp: true,
-                target: Address::new("127.0.0.1", 53),
+        let slot = Arc::new(Slot::new(
+            Arc::new(crate::ctx::Live {
+                tcp: ctx.clone(),
+                udp: ctx,
+                auth: crate::ctx::Auth::Open,
+                service: Arc::new(Service::Tunnel {
+                    tcp: false,
+                    udp: true,
+                    target: Address::new("127.0.0.1", 53),
+                }),
+                mark: 0,
+                assoc_gate: crate::socks_udp::AssocGate::default(),
+                cx: Arc::new(concord_common::serve::InboundCx {
+                    name: Arc::from("test"),
+                    special: None,
+                    handler: snapshot.handler.clone(),
+                    tasks: Tasks::current(Default::default(), Default::default()),
+                }),
             }),
-            mark: 0,
-            assoc_gate: crate::socks_udp::AssocGate::default(),
-            cx: Arc::new(concord_common::serve::InboundCx {
-                name: Arc::from("test"),
-                special: None,
-                handler: snapshot.handler.clone(),
-                tasks: Tasks::current(Default::default(), Default::default()),
-            }),
-        })));
+            tokio_util::sync::CancellationToken::new(),
+        ));
         let cancel = CancellationToken::new();
         let task = tokio::spawn(run(
             slot,
@@ -526,41 +525,40 @@ mod tests {
         let udp = UdpSocket::bind(addr).await.unwrap();
 
         let notify_udp = Arc::new(NotifyUdp(tokio::sync::Notify::new()));
-        let shared = Arc::new(crate::ctx::Shared::new(crate::spec::Policy::from_spec(
+        let policy = Arc::new(crate::spec::Policy::from_spec(
             &crate::spec::ListenSpec::default(),
-        )));
-        shared.publish(Arc::new(crate::ctx::Snapshot {
+        ));
+        let snapshot = Arc::new(crate::ctx::Snapshot {
             handler: notify_udp.clone(),
-            policy: Arc::new(crate::spec::Policy::from_spec(
-                &crate::spec::ListenSpec::default(),
-            )),
+            policy: policy.clone(),
             tls: None,
-        }));
-        let snapshot = shared.load();
+        });
         let ctx = Arc::new(ListenCtx {
-            shared: shared.clone(),
             snapshot: snapshot.clone(),
             name: Arc::from("test"),
             special: None,
         });
-        let slot = Arc::new(Slot::new(Arc::new(crate::ctx::Live {
-            tcp: ctx.clone(),
-            udp: ctx,
-            auth: crate::ctx::Auth::Open,
-            service: Arc::new(Service::Tunnel {
-                tcp: true,
-                udp: true,
-                target: Address::new("127.0.0.1", 53),
+        let slot = Arc::new(Slot::new(
+            Arc::new(crate::ctx::Live {
+                tcp: ctx.clone(),
+                udp: ctx,
+                auth: crate::ctx::Auth::Open,
+                service: Arc::new(Service::Tunnel {
+                    tcp: true,
+                    udp: true,
+                    target: Address::new("127.0.0.1", 53),
+                }),
+                mark: 0,
+                assoc_gate: crate::socks_udp::AssocGate::default(),
+                cx: Arc::new(concord_common::serve::InboundCx {
+                    name: Arc::from("test"),
+                    special: None,
+                    handler: snapshot.handler.clone(),
+                    tasks: Tasks::current(Default::default(), Default::default()),
+                }),
             }),
-            mark: 0,
-            assoc_gate: crate::socks_udp::AssocGate::default(),
-            cx: Arc::new(concord_common::serve::InboundCx {
-                name: Arc::from("test"),
-                special: None,
-                handler: snapshot.handler.clone(),
-                tasks: Tasks::current(Default::default(), Default::default()),
-            }),
-        })));
+            tokio_util::sync::CancellationToken::new(),
+        ));
 
         let cancel = CancellationToken::new();
         let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();

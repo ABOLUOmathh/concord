@@ -57,16 +57,21 @@ mod providers;
 mod proxies;
 mod reconcile;
 mod resource_ops;
+#[cfg(test)]
+mod saved_tests;
 mod selected_file;
+mod setup;
 #[cfg(test)]
 pub(crate) mod tests;
 mod tun;
 #[cfg(all(test, unix))]
 mod tun_tests;
+use setup::Save;
 use tun::TunSlot;
 mod update;
 mod views;
 
+pub use crate::accepted::{ControllerPatch, SavedController};
 pub use peer_ports::PeerAdmission;
 pub use providers::ListedProxyProvider;
 pub use update::is_geox_key;
@@ -78,6 +83,7 @@ pub use mitm::{
     ResourceStatus,
 };
 pub use providers::Providers;
+pub use proxies::SelectFailure;
 pub(crate) use update::same_home;
 pub use update::{TunPatch, UpdateRequest};
 
@@ -102,6 +108,25 @@ pub enum ProfileSource {
     Text(Vec<u8>),
     /// As `Text`, from [`Engine::read_profile_file`] or [`Engine::read_started_file`].
     File(ProfileFile),
+    /// A file that is a host's whole profile, read as `Merged` reads its own. One that does not
+    /// load leaves the built-in default.
+    Whole { path: String },
+    /// The built-in default, for a profile a host could not make; `reason` says why.
+    Fallback { reason: String },
+    /// What the home's saved apply holds, as it was accepted. While the home holds none that
+    /// reads, `legacy` runs the working profile with the parameters a host kept for it, and
+    /// saves nothing.
+    Replay { legacy: Option<Legacy> },
+}
+
+/// The parameters a host kept for the working profile before its applies were saved, checked
+/// only for a replay that runs them.
+pub struct Legacy {
+    pub selected: BTreeMap<String, String>,
+    pub options: CoreOptions,
+    /// The TCP and UDP ports of the table tailnet peers may reach, as the host sent them.
+    pub tailscale_inbound: (Vec<i64>, Vec<i64>),
+    pub controller: crate::accepted::ControllerPatch,
 }
 
 /// A profile file read before its apply waited for the config, and the home it was read in.
@@ -145,8 +170,10 @@ pub enum Outcome<'a> {
         /// The controller address a setup's peer ports were checked against. An update
         /// checks none.
         controller: Option<&'a str>,
+        /// Where a host's controller listens, as its config was accepted.
+        saved_controller: Option<&'a crate::accepted::SavedController>,
     },
-    /// The built-in default is in force in place of the request's rejected profile.
+    /// The built-in default is in force in place of the request's profile.
     InstalledDefault { log_level: concord_common::LogLevel },
     /// The commit stopped before it installed anything.
     Failed(&'a Failure),
@@ -181,6 +208,10 @@ pub struct Engine {
     listeners: Listeners,
     /// `configMu`: one apply or update at a time, with what is in force.
     state: Arc<AsyncMutex<Option<Applied>>>,
+    /// What the config in force was accepted as, under a host. Taken after `state` and before
+    /// `intent`, and alone by a pick, which an apply in flight must not hold up. A replay's
+    /// guard outlives the request that takes it.
+    accepted: Arc<AsyncMutex<Option<crate::accepted::Target>>>,
     /// Taken after `state`, never the other way round.
     tun: AsyncMutex<TunSlot>,
     tun_config: StdMutex<Option<tun::DesiredTun>>,
@@ -343,6 +374,7 @@ impl Engine {
             table: table.clone(),
             listeners: Listeners::native(),
             state: Arc::new(AsyncMutex::new(None)),
+            accepted: Arc::new(AsyncMutex::new(None)),
             tun: AsyncMutex::new(TunSlot::new(owner.clone())),
             tun_config: StdMutex::new(None),
             dns_server: AsyncMutex::new(None),
@@ -417,43 +449,6 @@ impl Engine {
         Ok((home, read))
     }
 
-    /// Reads what a request names before its apply is admitted, so no caller's file is waited
-    /// for under the config guard. The home returned must still be in force at admission.
-    async fn read_source(
-        &self,
-        ticket: LifeTicket,
-        source: ProfileSource,
-    ) -> Result<(apply::Source, Option<Arc<HomeDir>>), Failure> {
-        Ok(match source {
-            ProfileSource::Working => (apply::Source::Working, None),
-            ProfileSource::Started => (apply::Source::Started, None),
-            ProfileSource::Text(bytes) => (apply::Source::Replacement(bytes), None),
-            ProfileSource::File(file) => (apply::Source::Replacement(file.bytes), Some(file.home)),
-            ProfileSource::Merged { path, overlay } => {
-                // A request of an ended lifetime is refused without opening its file.
-                self.lifetime.still(ticket)?;
-                let name = path.clone();
-                let (home, read) = self
-                    .read_in_home(move |home| home.read_caller(&name, ops::PROFILE_FILE_LIMIT))
-                    .await?;
-                let source = apply::Source::Merged {
-                    path,
-                    read,
-                    overlay,
-                };
-                (source, Some(home))
-            }
-        })
-    }
-
-    pub fn home(&self) -> Option<Arc<HomeDir>> {
-        self.mitm.current_home()
-    }
-
-    pub fn host(&self) -> &crate::HostProfile {
-        &self.shared.host
-    }
-
     /// The context a profile this engine applies is loaded in.
     pub fn load_context(&self) -> crate::ops::LoadContext {
         crate::ops::LoadContext {
@@ -515,130 +510,6 @@ impl Engine {
         self.install_runtime(&built.runtime);
         self.shared.tunnel.set_status(TunnelStatus::Inner);
         Ok(())
-    }
-
-    pub async fn setup(self: &Arc<Self>, request: SetupRequest) -> Result<(), Failure> {
-        self.setup_as(Origin::Host, request).await
-    }
-
-    pub async fn setup_as(
-        self: &Arc<Self>,
-        origin: Origin,
-        request: SetupRequest,
-    ) -> Result<(), Failure> {
-        let ticket = self.life_ticket()?;
-        self.setup_with(ticket, origin, request, None, None)
-            .await
-            .map(drop)
-    }
-
-    /// Returns the warnings of the profile it installed. `host_credential` takes effect with
-    /// the request's own profile, before its listeners start.
-    pub async fn setup_with(
-        self: &Arc<Self>,
-        ticket: LifeTicket,
-        origin: Origin,
-        request: SetupRequest,
-        host_credential: Option<String>,
-        on_committed: Option<OnCommitted>,
-    ) -> Result<Vec<crate::views::WarningView>, Failure> {
-        let admission = PeerAdmission::default();
-        self.setup_admitting(
-            ticket,
-            origin,
-            request,
-            host_credential,
-            on_committed,
-            admission,
-        )
-        .await
-    }
-
-    /// As [`Engine::setup_with`], for a request that also says what tailnet peers may reach.
-    pub async fn setup_admitting(
-        self: &Arc<Self>,
-        ticket: LifeTicket,
-        origin: Origin,
-        request: SetupRequest,
-        host_credential: Option<String>,
-        on_committed: Option<OnCommitted>,
-        admission: PeerAdmission,
-    ) -> Result<Vec<crate::views::WarningView>, Failure> {
-        let (source, read_in) = self.read_source(ticket, request.source).await?;
-        let state = self.admitted(ticket).await?;
-        let mitm_term = self.mitm.snapshot_active()?;
-        let home = Arc::clone(mitm_term.home());
-        if read_in.is_some_and(|read_in| !Arc::ptr_eq(&read_in, &home)) {
-            return Err(Failure::core("the home changed after the profile was read"));
-        }
-        let selections = Arc::new(SelectionStore::new());
-        let standalone = self.profile_controller.load(Ordering::Relaxed);
-        if !standalone {
-            selections.replace_all(request.selected);
-        }
-        let options = self.merge_options(&request.options);
-        let previous = state.as_ref();
-        let ports = peer_ports::Source::of(standalone, &admission.host_ports);
-        let candidate::Candidate {
-            mut built,
-            limits: mitm_limits,
-            save,
-            rejected,
-        } = self
-            .candidate(&home, source, &ports, &selections, &options, previous)
-            .await?;
-        built.restore_selections &= standalone;
-        let host_credential = host_credential.filter(|_| rejected.is_none());
-        built.applied.inbound_tls = reconcile::InboundTls::from_trust(built.trust.clone());
-        if admission.keep_listener_settings
-            && rejected.is_none()
-            && let Some(previous) = previous
-        {
-            keep_listener_settings(&mut built.applied.general, &previous.general);
-        }
-        if !standalone {
-            let settled = &mut built.warnings.settled;
-            crate::views::host_owns_controller(&mut built.applied.general, settled);
-        }
-        let controller = (admission.controller)(&built.applied.general);
-        peer_ports::refuse_own_ports(&built, &controller)?;
-        #[cfg(any(test, feature = "test-support"))]
-        self.pause_after_setup_read().await;
-        let prepared_mitm = self
-            .mitm
-            .prepare_apply(
-                mitm_term,
-                &built.mitm,
-                std::mem::take(&mut built.modules),
-                mitm_limits,
-                built.trust.clone(),
-                self.shared.proxy_tasks.tasks(),
-            )
-            .await?;
-
-        let engine = Arc::clone(self);
-        let returned = built.warnings.read();
-        self.hand_over(async move {
-            let committed = Arc::clone(&engine)
-                .commit_prepared_setup(
-                    state,
-                    home,
-                    origin,
-                    options,
-                    selections,
-                    built,
-                    prepared_mitm,
-                    save,
-                    host_credential,
-                    on_committed,
-                    controller,
-                )
-                .await;
-            engine.lifecycle_changed();
-            committed
-        })
-        .await?;
-        rejected.map_or(Ok(returned), Err)
     }
 
     /// Where work the host starts for the engine runs, such as a delay run; shutdown stops it.

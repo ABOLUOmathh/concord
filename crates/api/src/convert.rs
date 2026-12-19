@@ -598,6 +598,10 @@ pub fn api_error(failure: Failure, blame: Blame) -> ApiError {
         }
         Failure::EngineBusy(state) => ApiError::conflict(state, message),
         Failure::TeardownOwed => ApiError::conflict("teardown_owed", message),
+        Failure::NoSavedApply { damaged: None } => ApiError::conflict("accepted_absent", message),
+        Failure::NoSavedApply { damaged: Some(_) } => {
+            ApiError::conflict("accepted_damaged", message)
+        }
         Failure::ProviderUpdate { .. } => ApiError::rejected(message, false),
         Failure::RuleSet(err) => ApiError::rejected_because(err.code(), message),
         Failure::Request {

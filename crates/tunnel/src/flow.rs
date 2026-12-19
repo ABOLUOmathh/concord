@@ -12,7 +12,7 @@ use concord_dns::Resolver;
 use concord_rules::Observed;
 use tokio::time::Instant;
 
-use crate::intercept::InterceptFlow;
+use crate::intercept::{FlowName, InterceptFlow};
 use crate::route::Decision;
 use crate::sniff::SniffTarget;
 
@@ -80,11 +80,13 @@ impl FlowState {
     /// A flow the MITM engine dials on behalf of its client.
     pub fn of_intercept(flow: &InterceptFlow) -> Self {
         let mut state = FlowState::new(flow.meta.clone());
-        if flow.sniffed {
-            state.sniff_host = flow.host.clone();
-            state.host = flow.dialed.clone();
-        } else if flow.host.is_some() {
-            state.host = flow.host.clone();
+        match &flow.name {
+            FlowName::Unnamed => {}
+            FlowName::Given(host) => state.host = Some(host.clone()),
+            FlowName::Sniffed { name, dialed } => {
+                state.sniff_host = Some(name.clone());
+                state.host = dialed.clone();
+            }
         }
         state.dst_ip = flow.dst_ip;
         state.port = flow.port;
@@ -97,9 +99,7 @@ impl FlowState {
     pub fn intercept(&self) -> InterceptFlow {
         InterceptFlow {
             meta: self.meta.clone(),
-            host: self.rule_host().cloned(),
-            sniffed: self.sniff_host.is_some(),
-            dialed: self.sniff_host.as_ref().and(self.host.clone()),
+            name: FlowName::new(self.host.clone(), self.sniff_host.clone()),
             dst_ip: self.dst_ip,
             port: self.port,
             timing: self.timing.clone(),
@@ -443,6 +443,24 @@ mod tests {
         let upstream = FlowState::of_intercept(&flow.intercept());
         assert_eq!(upstream.route_state().host.as_deref(), Some("b.example"));
         assert_eq!(upstream.remote_address().domain(), Some("a.example"));
+    }
+
+    #[test]
+    fn an_intercepted_flow_comes_back_with_the_names_it_left_with() {
+        let dialed = [None, Some(Host::const_new("a.example"))];
+        let sniffed = [None, Some(Host::const_new("b.example"))];
+        for host in &dialed {
+            for sniff_host in &sniffed {
+                let mut flow = state(Address::new("198.18.0.5", 443));
+                flow.host = host.clone();
+                flow.sniff_host = sniff_host.clone();
+                let back = FlowState::of_intercept(&flow.intercept());
+                assert_eq!(
+                    (back.host, back.sniff_host),
+                    (host.clone(), sniff_host.clone())
+                );
+            }
+        }
     }
 
     #[test]

@@ -9,7 +9,16 @@ use super::{ApplyError, Shared, capabilities};
 use crate::error::Failure;
 use crate::ops::{LoadContext, PROFILE_FILE_LIMIT, on_parse_stack};
 
-type Staged = Result<(RawConfig, Option<Vec<u8>>), ApplyError>;
+type Staged = Result<(RawConfig, Saves), ApplyError>;
+
+/// What of a source an apply saves once it is installed.
+enum Saves {
+    Nothing,
+    /// The text as its caller gave it, which a core that owns its profile keeps.
+    Given(Vec<u8>),
+    /// The text the parsed profile writes.
+    Parsed,
+}
 
 /// A [`ProfileSource`](crate::ProfileSource) once every file its caller names has been read.
 pub(crate) enum Source {
@@ -21,6 +30,24 @@ pub(crate) enum Source {
         overlay: String,
     },
     Replacement(Vec<u8>),
+    /// A host's whole profile; one that does not load leaves the built-in default.
+    Whole(Vec<u8>),
+    /// The body of the home's saved apply.
+    Saved {
+        profile: Vec<u8>,
+        modules: ModuleTexts,
+    },
+}
+
+/// What a profile that replaces the working one saves: the text, and each module it read by a
+/// path or why it could not. Under a host the text is the profile as parsed, without the keys a
+/// host owns.
+pub(crate) type ToSave = (Vec<u8>, ModuleTexts);
+
+/// A profile as an apply read it.
+pub(crate) struct Read {
+    pub(crate) profile: Profile,
+    pub(crate) save: Option<ToSave>,
 }
 
 /// A profile that replaces the working one must read and parse, or the apply changes nothing.
@@ -37,9 +64,7 @@ fn merged(path: String, read: io::Result<Vec<u8>>, overlay: &str) -> Staged {
     let source_bytes = read.map_err(|source| ApplyError::Open { path, source })?;
     let merged = concord_config::merge_document(&source_bytes, overlay, None)?;
     drop(source_bytes);
-    let raw = RawConfig::from_document(merged)?;
-    let text = concord_config::raw_to_yaml(&raw);
-    Ok((raw, Some(text.into_bytes())))
+    Ok((RawConfig::from_document(merged)?, Saves::Parsed))
 }
 
 fn working(home: &HomeDir, path: &std::path::Path) -> Staged {
@@ -48,48 +73,86 @@ fn working(home: &HomeDir, path: &std::path::Path) -> Staged {
         path: path.display().to_string(),
         source: err,
     })?;
-    Ok((concord_config::parse_raw(&bytes)?, None))
+    Ok((concord_config::parse_raw(&bytes)?, Saves::Nothing))
 }
 
-/// The profile and the text to save as the working profile once it is installed. A profile that
-/// replaces the working one and does not load is a `Failure`; the built-in default may stand in
-/// for one rejected with an `ApplyError`.
+fn whole(bytes: Vec<u8>) -> Staged {
+    if bytes.is_empty() {
+        return Err(ApplyError::from(ConfigError::new("the profile is empty")));
+    }
+    Ok((concord_config::parse_raw(&bytes)?, Saves::Given(bytes)))
+}
+
+/// The profile a host's apply saves: as the core parsed it, with no key a host owns.
+fn host_text(raw: &RawConfig) -> Vec<u8> {
+    let mut kept = raw.clone();
+    let general = kept.general_mut();
+    for key in crate::views::HOST_OWNED_KEYS {
+        general.remove(key);
+    }
+    concord_config::raw_to_yaml(&kept).into_bytes()
+}
+
+/// The profile, and what to save once it is installed. A profile that replaces the working one
+/// and does not load is a `Failure`; the built-in default may stand in for one rejected with an
+/// `ApplyError`. `host` saves the text a host's apply keeps.
 pub(crate) async fn read_profile(
     shared: &Shared,
     home: &Arc<HomeDir>,
     source: Source,
-) -> Result<Result<(Profile, Option<Vec<u8>>), ApplyError>, Failure> {
+    host: bool,
+) -> Result<Result<Read, ApplyError>, Failure> {
     let platform = shared.host.platform;
     let home = home.clone();
     on_parse_stack(move || {
         let path = home.join("config.yaml");
+        let mut saved_modules = None;
         let (staged, replaces) = match source {
-            Source::Working => (working(&home, &path), false),
+            // Under a host the working profile is saved as an apply of it parsed it.
+            Source::Working => {
+                let saves = if host { Saves::Parsed } else { Saves::Nothing };
+                let staged = working(&home, &path).map(|(raw, _)| (raw, saves));
+                (staged, false)
+            }
             Source::Merged {
                 path,
                 read,
                 overlay,
             } => (merged(path, read, &overlay), false),
-            Source::Replacement(bytes) => (Ok((replacement(&bytes)?, Some(bytes))), true),
+            Source::Whole(bytes) => (whole(bytes), false),
+            Source::Replacement(bytes) => (Ok((replacement(&bytes)?, Saves::Given(bytes))), true),
             Source::Started => {
                 let read = home.read_bounded(&path, PROFILE_FILE_LIMIT);
                 let bytes = read.map_err(|source| Failure::Open {
                     path: path.display().to_string(),
                     source,
                 })?;
-                (Ok((replacement(&bytes)?, None)), true)
+                (Ok((replacement(&bytes)?, Saves::Nothing)), true)
+            }
+            Source::Saved { profile, modules } => {
+                saved_modules = Some(modules);
+                let raw = concord_config::parse_raw(&profile).map_err(ApplyError::from);
+                (raw.map(|raw| (raw, Saves::Nothing)), false)
             }
         };
-        let (raw, save) = match staged {
+        let (raw, saves) = match staged {
             Ok(staged) => staged,
             Err(err) => return Ok(Err(err)),
         };
+        let text = match saves {
+            Saves::Nothing => None,
+            _ if host => Some(host_text(&raw)),
+            Saves::Given(bytes) => Some(bytes),
+            Saves::Parsed => Some(concord_config::raw_to_yaml(&raw).into_bytes()),
+        };
+        let modules = saved_modules.unwrap_or_else(|| module_texts(&home, &raw.mitm));
+        let save = text.map(|text| (text, modules.clone()));
         let context = LoadContext {
             home: Some(home.clone()),
             platform,
         };
-        match load(raw, &context) {
-            Ok(profile) => Ok(Ok((profile, save))),
+        match load_with(raw, &context, modules) {
+            Ok(profile) => Ok(Ok(Read { profile, save })),
             Err(err) if replaces => Err(Failure::Config(err)),
             Err(err) => Ok(Err(ApplyError::from(err))),
         }
@@ -105,6 +168,14 @@ pub(crate) fn load(raw: RawConfig, context: &LoadContext) -> Result<Profile, Con
         .as_deref()
         .map(|home| module_texts(home, &raw.mitm))
         .unwrap_or_default();
+    load_with(raw, context, modules)
+}
+
+fn load_with(
+    raw: RawConfig,
+    context: &LoadContext,
+    modules: ModuleTexts,
+) -> Result<Profile, ConfigError> {
     let options = LoadOptions {
         capabilities: capabilities(),
         platform: context.platform,

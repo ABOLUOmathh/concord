@@ -142,7 +142,12 @@ pub(crate) fn configured_proxy(
     let bytes = home
         .read_bounded(path, PROFILE_FILE_LIMIT)
         .map_err(Failure::from)?;
-    let raw = parse_raw(&bytes).map_err(Failure::Config)?;
+    proxy_named(&bytes, name)
+}
+
+/// The definition of the proxy `name` in the profile `bytes`.
+pub(crate) fn proxy_named(bytes: &[u8], name: &str) -> Result<Option<Map>, Failure> {
+    let raw = parse_raw(bytes).map_err(Failure::Config)?;
     Ok(raw
         .proxies
         .into_iter()

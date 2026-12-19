@@ -53,6 +53,24 @@ impl ActiveTerm {
     pub(crate) fn home(&self) -> &Arc<HomeDir> {
         self.0.store.home()
     }
+
+    /// Reads, once, the local resource files the section and the modules in force name; a
+    /// read that blocks, to run where one may.
+    pub(crate) fn pin_reader(
+        &self,
+        section: &MitmDef,
+        modules: &[AppliedModule],
+    ) -> impl FnOnce() -> Vec<(
+        concord_mitm::PinKey,
+        Result<concord_mitm::PinRead, concord_mitm::LineError>,
+    )> + Send
+    + 'static {
+        let composed = section
+            .enable
+            .then(|| concord_config::mitm::modules::compose(section, modules, |_| None));
+        let (mitm, inline) = (self.0.mitm.clone(), store::inline_files(modules));
+        move || composed.map_or_else(Vec::new, |composed| mitm.read_pins(&composed, &inline))
+    }
 }
 
 #[derive(Default)]
@@ -258,6 +276,10 @@ impl MitmService {
 
     /// Waits for `gate` and compiles the section before any profile state is published.
     /// Cancelling this future leaves active MITM state, trust and status intact.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the section, what it loads and what it is compiled under"
+    )]
     pub(crate) async fn prepare_apply(
         &self,
         term: ActiveTerm,
@@ -265,6 +287,7 @@ impl MitmService {
         modules: Vec<AppliedModule>,
         limits: Limits,
         trust: Arc<TrustStore>,
+        pins: Arc<concord_mitm::Pins>,
         tasks: Tasks,
     ) -> Result<PreparedApply, Failure> {
         let active = term.0;
@@ -273,6 +296,7 @@ impl MitmService {
             modules,
             limits,
             trust,
+            pins,
             tasks,
         });
         active

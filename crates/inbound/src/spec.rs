@@ -201,6 +201,23 @@ impl<'a> AuthMode<'a> {
     }
 }
 
+/// What a proxy handshake asks of the logins it checks a client against.
+pub(crate) trait Asks: Copy {
+    /// Whether a client has to log in at all.
+    fn requires(self) -> bool;
+    fn authenticate(self, credentials: Option<(&[u8], &[u8])>) -> Option<Authenticated>;
+}
+
+impl Asks for CredentialPolicy<'_> {
+    fn requires(self) -> bool {
+        matches!(self.mode, AuthMode::Required(_))
+    }
+
+    fn authenticate(self, credentials: Option<(&[u8], &[u8])>) -> Option<Authenticated> {
+        CredentialPolicy::authenticate(self, credentials)
+    }
+}
+
 /// Authentication policy shared by HTTP and SOCKS inbounds.
 #[derive(Clone, Copy)]
 pub(crate) struct CredentialPolicy<'a> {
@@ -217,10 +234,6 @@ impl<'a> CredentialPolicy<'a> {
             mode: auth.map_or(AuthMode::Open, AuthMode::Required),
             host,
         }
-    }
-
-    pub(crate) fn mode(self) -> AuthMode<'a> {
-        self.mode
     }
 
     pub(crate) fn authenticate(self, credentials: Option<(&[u8], &[u8])>) -> Option<Authenticated> {

@@ -37,6 +37,21 @@ rules:
   - MATCH,G
 ";
 
+/// The home's `config.yaml`, applied whole.
+fn whole(home: &std::path::Path) -> ConfigApplyParams {
+    whole_with(home, ApplySetup::default())
+}
+
+/// The home's `config.yaml`, applied whole with `setup`.
+fn whole_with(home: &std::path::Path, setup: ApplySetup) -> ConfigApplyParams {
+    ConfigApplyParams {
+        source: ApplySource::Whole {
+            path: home.join("config.yaml").to_str().unwrap().to_string(),
+            setup,
+        },
+    }
+}
+
 struct Rig {
     control: Arc<Control>,
     bus: Arc<EventBus>,
@@ -90,10 +105,7 @@ impl Rig {
                 .await
                 .unwrap();
         } else {
-            control
-                .config_apply(ConfigApplyParams::default())
-                .await
-                .unwrap();
+            control.config_apply(whole(dir.path())).await.unwrap();
         }
         let stop = CancellationToken::new();
         let served = tokio::spawn(concord_controller::serve(control.clone(), stop.clone()));
@@ -353,7 +365,7 @@ async fn an_embedded_core_ignores_the_profiles_allowed_origins_and_notes_it() {
     let rig = Rig::with_profile(false, &format!("{PROFILE}{LISTED_CORS}")).await;
     let applied = rig
         .control
-        .config_apply(ConfigApplyParams::default())
+        .config_apply(whole(rig._dir.path()))
         .await
         .unwrap();
     assert!(
@@ -2038,13 +2050,16 @@ async fn a_rotated_secret_takes_effect() {
     let rig = Rig::new(false).await;
     takes_the_new_secret(&rig, "tightened", async {
         rig.control
-            .config_apply(ConfigApplyParams {
-                host: Some(HostSettings {
-                    secret: Some("tightened".into()),
-                    ..HostSettings::default()
-                }),
-                ..ConfigApplyParams::default()
-            })
+            .config_apply(whole_with(
+                rig._dir.path(),
+                ApplySetup {
+                    host: Some(HostSettings {
+                        secret: Some("tightened".into()),
+                        ..HostSettings::default()
+                    }),
+                    ..ApplySetup::default()
+                },
+            ))
             .await
             .unwrap();
     })
@@ -2354,7 +2369,7 @@ rules:
     )
     .unwrap();
     rig.control
-        .config_apply(ConfigApplyParams::default())
+        .config_apply(whole(rig._dir.path()))
         .await
         .unwrap();
 

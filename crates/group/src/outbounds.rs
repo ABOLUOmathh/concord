@@ -30,7 +30,7 @@ use crate::node::{Ghost, Item, Leaf, Node};
 use crate::provider::{self, ProviderNodes, ProxyProvider};
 use crate::shared::Shared;
 
-pub use self::select::{SelectError, Staged};
+pub use self::select::{Prepared, SelectError, Staged};
 
 pub(crate) enum Entry {
     Leaf(Arc<Leaf>),

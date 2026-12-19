@@ -5327,7 +5327,7 @@ impl ClaimRig {
         concord_common::intercept::Route,
         concord_common::intercept::UpstreamRequest,
     ) {
-        use concord_common::intercept::{InterceptFlow, UpstreamRequest};
+        use concord_common::intercept::{FlowName, InterceptFlow, UpstreamRequest};
         use concord_common::mesh::TAILSCALE;
         use concord_common::{ConnTiming, FlowMeta, InboundInfo, InboundKind, Network};
 
@@ -5339,9 +5339,7 @@ impl ClaimRig {
                 src: "127.0.0.1:40000".parse().unwrap(),
                 dst: Address::Domain(dst.into(), 80),
             },
-            host: Some(sniffed.unwrap_or(dst).into()),
-            sniffed: sniffed.is_some(),
-            dialed: sniffed.map(|_| dst.into()),
+            name: FlowName::new(Some(dst.into()), sniffed.map(Into::into)),
             dst_ip: None,
             port: 80,
             timing: ConnTiming::default(),
