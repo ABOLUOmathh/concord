@@ -191,18 +191,16 @@ The control plane is layered: `proto` (types, errors, the method registry with e
 a Unix socket, named pipe or loopback port) or `ffi` (C ABI for in-process hosts). Core work never blocks on event
 delivery.
 
-## Pending Restructure
-
-Nothing is open.
+## Settled Decisions
 
 `quic/src/congestion.rs` and `quic/src/socket.rs` already use `concord_common::sync::lock`.
 mieru's and AmneziaWG's `invalid` add a protocol prefix and stay local.
 
-Settled, not pending: `ss::crypto::CryptoIo` and `SsKey` stay in `ss`, because Trojan's `ss` option is the Shadowsocks
+`ss::crypto::CryptoIo` and `SsKey` stay in `ss`, because Trojan's `ss` option is the Shadowsocks
 AEAD stream itself, not a general AEAD layer. The per-protocol counting nonces stay separate: mieru increments
 big-endian (`proxy/src/mieru/cipher.rs`), Snell little-endian (`proxy/src/snell/frame.rs`), VMess writes a 16-bit
 count over the first two IV bytes (`proxy/src/vmess/crypto.rs`), and REALITY XORs the TLS 1.3 sequence into the last
-eight (`tls/src/reality/schedule.rs`); each follows its protocol, so one helper would need a mode per caller.
+eight (`tls/src/tls13/schedule.rs`, which REALITY uses); each follows its protocol, so one helper would need a mode per caller.
 `net::relay`'s `Half` asks its streams for `tcp` and `direct` at each use rather than once per turn:
 `PeekedStream::tcp` and `direct` (`common/src/stream.rs`) turn from `None` to `Some` once the replayed head has been
 read inside the same `Half::poll` loop, and `RecordIo`'s `RecordReader::tcp` (`tls/src/record/recv.rs`) follows record

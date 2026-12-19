@@ -4,8 +4,8 @@
 |---|---|---|---|
 | `platform::file_server::reply::CHUNK` | 32 KiB | B | Go's `http.FileServer` sends a file with `io.CopyN` (metacubex/http v0.1.8 `fs.go:418`, the net/http backport mihomo's `masquerade: file://` and `external-ui` serve with), whose `io.Copy` buffer is 32 KiB (Go 1.27.3 `io/io.go:418`); same value. |
 | `platform::file_server::content_type::SNIFF_LEN` | 512 | B | Go's `serveContent` sniffs the first `sniffLen` = 512 bytes of a file without a known extension (metacubex/http v0.1.8, which mihomo serves its masquerade and `external-ui` with: `sniff.go:13`, read at `fs.go:280`); same value. |
-| `platform::limits::PRESSURE_DENOMINATOR` | 4 | O | Denominator of Concord's 3/4 `RLIMIT_NOFILE` descriptor-pressure gate, a behaviour the host relies on (`.agents/behaviour-checklist.md:92`, item 39). |
-| `platform::limits::PRESSURE_NUMERATOR` | 3 | O | Numerator of Concord's 3/4 `RLIMIT_NOFILE` descriptor-pressure gate, a behaviour the host relies on (`.agents/behaviour-checklist.md:92`, item 39). |
+| `platform::limits::PRESSURE_DENOMINATOR` | 4 | O | Denominator of Concord's 3/4 `RLIMIT_NOFILE` descriptor-pressure gate, a behaviour the host relies on (`.agents/behaviour-checklist.md:96`, item 39). |
+| `platform::limits::PRESSURE_NUMERATOR` | 3 | O | Numerator of Concord's 3/4 `RLIMIT_NOFILE` descriptor-pressure gate, a behaviour the host relies on (`.agents/behaviour-checklist.md:96`, item 39). |
 | `platform::netinfo::tables::MAX_AGE` | 20 s | B | mihomo re-reads its interface table after 20 s, `singledo.NewSingle(time.Second * 20)` (`component/iface/iface.go:35`); Concord 20 s matches. |
 | `platform::owner::linux::DIAG_BUF` | 65536 | B | sing-box reads Linux `SOCK_DIAG` netlink responses into a 64 KiB buffer (`common/process/socket_diag_linux.go:190`, `:248`, `make([]byte, 64<<10)`); same value. |
 | `platform::owner::linux::DIAG_TIMEOUT` | 100 ms | B | sing-box bounds Linux `SOCK_DIAG` netlink sends and reads with `socketDiagTimeout = 100 * time.Millisecond` (`common/process/socket_diag_linux.go:23`, applied at `:112-120`); same value. |
