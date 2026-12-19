@@ -303,7 +303,18 @@ fn parse_vless(f: &mut Fields<'_>, caps: &Capabilities) -> R<VlessOpts> {
         packet_addr,
         xudp,
         packet_encoding,
+        e: f.boolean("e")?,
+        h: vless_h(f.string("h")?)?,
     })
+}
+
+fn vless_h(text: String) -> R<Option<Vec<u8>>> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    hex::decode(text)
+        .map(Some)
+        .map_err(|_| Fail::Hard(ConfigError::new("invalid VLESS h: expected hex bytes")))
 }
 
 fn parse_trojan(f: &mut Fields<'_>, caps: &Capabilities) -> R<TrojanOpts> {
@@ -1262,6 +1273,60 @@ mod tests {
             parse(raw).unwrap_err().to_string(),
             "masque handshake timeout must be non-negative"
         );
+    }
+
+    fn vless_opts(extra: Value) -> VlessOpts {
+        let mut node = json!({"name": "n", "type": "vless", "server": "127.0.0.1", "port": 443,
+            "uuid": "00112233-4455-6677-8899-aabbccddeeff", "network": "tcp"});
+        node.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        match def(node).kind {
+            ProxyKind::Vless(opts) => *opts,
+            other => panic!("expected vless, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn vless_eh_fields_parse() {
+        let opts = vless_opts(json!({"e": true, "h": "03aabbcc"}));
+        assert!(opts.e);
+        assert_eq!(opts.h, Some(vec![0x03, 0xaa, 0xbb, 0xcc]));
+    }
+
+    #[test]
+    fn vless_eh_fields_are_not_reported_as_ignored() {
+        let node = json!({"name": "n", "type": "vless", "server": "127.0.0.1", "port": 443,
+            "uuid": "00112233-4455-6677-8899-aabbccddeeff", "e": true, "h": "03aabbcc"});
+        assert!(texts(&def(node)).is_empty());
+    }
+
+    #[test]
+    fn vless_without_eh_keeps_defaults() {
+        let opts = vless_opts(json!({}));
+        assert!(!opts.e);
+        assert_eq!(opts.h, None);
+    }
+
+    #[test]
+    fn vless_empty_h_is_absent() {
+        assert_eq!(vless_opts(json!({"h": ""})).h, None);
+    }
+
+    #[test]
+    fn vless_invalid_h_is_a_hard_error() {
+        for bad in ["zz", "abc"] {
+            let node = json!({"name": "n", "type": "vless", "server": "127.0.0.1", "port": 443,
+                "uuid": "00112233-4455-6677-8899-aabbccddeeff", "e": true, "h": bad});
+            assert!(error(node).contains("invalid VLESS h"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn vless_reality_keeps_mlkem768_off_by_default() {
+        let opts = vless_opts(json!({"tls": true,
+            "reality-opts": {"public-key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"}}));
+        assert!(!opts.tls.reality.unwrap().support_x25519_mlkem768);
     }
 }
 

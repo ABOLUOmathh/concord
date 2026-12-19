@@ -337,6 +337,10 @@ pub struct VlessOpts {
     pub packet_addr: bool,
     pub xudp: bool,
     pub packet_encoding: String,
+    /// Sends MD5 of the raw UUID after the request header.
+    pub e: bool,
+    /// Raw bytes sent after the request header, replaced by the server's reply.
+    pub h: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
