@@ -12,7 +12,6 @@ mod fw4;
 #[cfg(linux_host)]
 mod iptables;
 #[cfg(linux_host)]
-mod lease;
 #[cfg(linux_host)]
 mod listener;
 #[cfg(linux_host)]
@@ -68,9 +67,7 @@ pub const REDIRECT_OFF: &str = "[TUN] auto-redirect is off: it needs nftables, o
                                 route address sets, and TCP goes through the TUN";
 
 #[cfg(linux_host)]
-pub(crate) use lease::Lease;
-#[cfg(linux_host)]
-pub(crate) use runtime::{AutoRedirect, Start, claim};
+pub(crate) use runtime::{AutoRedirect, Start, take_over};
 
 /// How a TUN is asked to tell the TCP it redirects.
 #[derive(Clone, Debug, PartialEq, Eq)]

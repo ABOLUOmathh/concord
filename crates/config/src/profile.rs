@@ -821,11 +821,11 @@ rules:
             ),
             (
                 "dns: {default-nameserver: [1.1.1.1, dns.google]}\n",
-                "dns.default-nameserver[1]: default nameserver should be pure IP",
+                "dns.default-nameserver[1]: default nameserver should be pure IP: dns.google",
             ),
             (
                 "dns: {default-nameserver: ['https://dns.google/secret-token']}\n",
-                "dns.default-nameserver[0]: default nameserver should be pure IP",
+                "dns.default-nameserver[0]: default nameserver should be pure IP: https://dns.google/secret-token",
             ),
             ("dns: {fake-ip-range: x}\n", "dns.fake-ip-range: "),
             (
@@ -873,7 +873,8 @@ rules:
             assert_eq!(only.dns.default_nameserver[0].scheme, refused, "{scheme}");
 
             let named = dns(&format!("'{scheme}://192.0.2.1', 'udp://ns.example'")).unwrap_err();
-            let expected = "dns.default-nameserver[1]: default nameserver should be pure IP";
+            let expected =
+                "dns.default-nameserver[1]: default nameserver should be pure IP: udp://ns.example";
             assert!(named.message().contains(expected), "{named}");
         }
     }
@@ -1210,7 +1211,7 @@ proxy-groups:
     }
 
     #[test]
-    fn what_a_dns_entry_is_reported_by_leaves_out_its_credentials() {
+    fn a_dns_entry_keeps_its_parts_and_reports_parse_errors() {
         let text = "dns:\n  enable: true\n  nameserver:\n\
                     \x20   - ts://user:hunter2@node/hunter2\n\
                     \x20   - dhcp://user:hunter2?x@en0\n\
@@ -1221,7 +1222,7 @@ proxy-groups:
         let paths: Vec<&str> = reported.iter().map(|w| w.path()).collect();
         assert_eq!(paths, ["dns.nameserver[0]", "dns.nameserver"]);
         let warned = format!("{reported:?}");
-        assert!(!warned.contains("hunter2"), "{warned}");
+        assert!(warned.contains("ts://user:hunter2@node/hunter2"), "{warned}");
         let https = profile.dns.nameserver.last().unwrap();
         assert_eq!(
             (https.host.as_str(), https.path.as_str()),
@@ -1242,11 +1243,12 @@ proxy-groups:
                 refused.contains("NameServer[0]") && refused.ends_with(reason),
                 "{refused}"
             );
-            assert!(!refused.contains("hunter2"), "{refused}");
         }
         let named = error("dns:\n  default-nameserver: ['udp://hunter2#x@1.1.1.1']\n");
-        assert!(named.contains("default-nameserver[0]"), "{named}");
-        assert!(!named.contains("hunter2"), "{named}");
+        assert!(
+            named.contains("default-nameserver[0]: default nameserver should be pure IP: udp://hunter2#x@1.1.1.1"),
+            "{named}"
+        );
     }
 
     #[test]

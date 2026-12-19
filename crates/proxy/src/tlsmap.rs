@@ -176,7 +176,7 @@ fn client_identity(
     }
     crate::ctx::read_pem_or_file(ctx.home.as_deref(), value, is_valid_pem)
         .map(Some)
-        .map_err(|err| BuildError::invalid(format!("{field}: {err}")))
+        .map_err(|err| BuildError::invalid(format!("{field} {value}: {err}")))
 }
 
 pub(crate) fn connector(
@@ -363,28 +363,6 @@ mod tests {
         tls.client_fingerprint = "chrome".into();
         let options = tls_options(&tls, spec(), &test_ctx(), false).unwrap();
         assert!(options.reality.is_some());
-    }
-
-    #[test]
-    fn a_key_that_is_neither_pem_nor_a_readable_path_is_not_quoted() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Arc::new(concord_platform::HomeDir::new(dir.path()));
-        // A PEM block with a broken boundary is taken for a path.
-        let broken = "-----BEGIN PRIVATE KEY----\nhunter2\n-----END PRIVATE KEY-----";
-        for ctx in [test_ctx(), test_ctx().with_home(home)] {
-            let tls = TlsOpts {
-                enabled: true,
-                private_key: broken.into(),
-                ..TlsOpts::default()
-            };
-            let err = tls_options(&tls, spec(), &ctx, false).unwrap_err();
-            for text in [err.to_string(), format!("{err:?}")] {
-                assert!(text.contains("private-key"), "{text}");
-                assert!(!text.contains("hunter2"), "{text}");
-            }
-            let err = ctx.read_file("ssh private-key", "hunter2").unwrap_err();
-            assert!(!err.to_string().contains("hunter2"), "{err}");
-        }
     }
 
     #[test]

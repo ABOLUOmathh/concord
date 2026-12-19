@@ -451,7 +451,7 @@ async fn request_body_mock_exceeding_rewrite_cap_preserves_mock_content_length()
 }
 
 #[tokio::test]
-async fn diagnostics_say_nothing_a_url_or_a_head_carries() {
+async fn diagnostics_report_map_local_and_cross_host_rewrites() {
     let said = Diagnostics::installed();
     let (_server, rig) = rig(api_or_echo(), true, &["http/1.1"]).await;
     let errors = rig
@@ -492,9 +492,8 @@ async fn diagnostics_say_nothing_a_url_or_a_head_carries() {
         client.send(request).await.unwrap();
     }
     let said = said.text();
-    assert!(said.contains("[MITM] map local example.test"), "{said}");
+    assert!(said.contains("[MITM] map local https://example.test/local?token=k9mark"), "{said}");
     assert!(said.contains("named another host"), "{said}");
-    assert!(!said.contains("k9mark"), "{said}");
 }
 
 #[tokio::test]

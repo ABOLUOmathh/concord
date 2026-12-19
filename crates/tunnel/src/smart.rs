@@ -81,8 +81,15 @@ pub(crate) struct Before {
     proxied: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Before {
     pub fn now(inner: &Inner, outbounds: &Outbounds) -> Self {
+        #[cfg(test)]
+        BEFORE_READS.with(|reads| reads.set(reads.get() + 1));
         Before {
             epoch: outbounds.network_epoch(),
             proxied: inner.table.total(true).1,

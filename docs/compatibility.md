@@ -118,7 +118,8 @@ mihomo; a key that only uses one, such as `copy: *domain`, is still unknown.
 | A downloaded `GeoSite.dat`, mmdb or ASN database that cannot be used | A missing or invalid `GeoSite.dat` is downloaded straight to its path; an update checks only `cn` | Nothing is written unless the download can serve; a `GeoSite.dat` must also build every category in use |
 | Automatic Geo updates with no database file on disk | Not scheduled | Scheduled |
 | A `hosts` entry that maps a name to itself, such as `a.example: a.example` | Loaded; an address lookup of the name never returns, nor does loading a later entry that points at the name | Loaded; the entry is skipped, noted at `info`, and the name is resolved by DNS. A cycle through two or more entries is refused, as in mihomo |
-| A regular expression with .NET-only syntax, such as `\p{IsCJKUnifiedIdeographs}`, in a group `filter`, `DOMAIN-REGEX`, `PROCESS-NAME-REGEX` or `override.proxy-name` | Accepted | Refused when loading |
+| A regular expression with .NET-only syntax, such as the `(?n)` option or a control escape like `\cA` | Accepted | In a group's or a proxy provider's `filter` or `exclude-filter`, `override.proxy-name`, or a `DOMAIN-REGEX`, `PROCESS-NAME-REGEX` or `PROCESS-PATH-REGEX` rule in the profile: refused when loading, and the error names the pattern. In a classical rule provider: the entry is skipped and a warning is logged, as mihomo does with an entry it cannot compile. When a pattern does not compile as written, a `-` after a class escape inside brackets (`[\w-.]`, `[\d-z]`), an unescaped `[` inside brackets (`[a[b]`) and `&` and `~` there are read as literals, as in mihomo, and the pattern is compiled again; one that compiles as written, such as `^[a[b]]$` or `[a&&b]`, keeps Rust's reading |
+| How those expressions match | regexp2 (.NET): outside multiline mode a final `$` also matches before a trailing newline, `\w` leaves out spacing marks and letter numbers such as `Ⅰ`, and ignoring case folds as Go's `unicode.ToLower` does, so `İ` matches `i` | Rust `regex`: outside multiline mode `$` matches only at the end, `\w` takes both, and ignoring case uses Unicode simple case folding, so `ſ` matches `s` and `İ` does not match `i` |
 | An OpenVPN node without `ping` or `ping-restart` whose server pushes them | The pushed values are ignored, so a tunnel left idle past the server's timeout is not noticed and the next dial waits for its timeout | The pushed values apply where the node sets none, as in OpenVPN 2.6 |
 | An OpenVPN server whose own certificate is X.509 v1 | Accepted when it chains to `ca` | The handshake is refused with `UnsupportedCertVersion`; a v1 certificate as `ca` works, as do v1 and v2 client certificates |
 | An OpenVPN node with `cert` and no `key` | `cert` is ignored and the node connects without a client certificate | The node is refused when loading |
@@ -624,14 +625,18 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   iptables refuses the rules, the TUN starts without redirection, logs a warning and marks nothing. There is no
   nfqueue pre-matching.
 
-  A network namespace runs one `auto-redirect`, whichever backend it uses, as the rules have fixed names: while one
-  core holds it, a TUN of another that asks for `auto-redirect` fails to start and changes nothing.
+  A network namespace runs one `auto-redirect`, whichever backend it uses, as the rules have fixed names, and a second
+  core there is not detected, as in sing-tun: below Linux 5.12 or with iptables, the later core's TUN replaces the
+  earlier one's rules and either one stopping removes them; with nftables on Linux 5.12 or later, the later core's TUN
+  fails to start while the table of the same name still has its owner.
 
   iptables rules, the fw4 file and the accepts in `DOCKER-USER` do not go away with the process. They are removed when
-  the TUN stops, and, after a core that was killed, by the next core running as root that initializes or starts a TUN
-  with `auto-route`, unless another core's `auto-redirect` is running by then. Only the `concord-*` chains Concord
-  creates and its own jumps to them are removed; other chains with that prefix are not touched. Between the kill and
-  that start the rules stay: with iptables, TCP and hijacked DNS that they redirect fail until the core runs again.
+  the TUN stops, and, after a core that was killed, by the next core that starts a TUN with `auto-route`, with or
+  without `auto-redirect`, or that initializes for the first time running as root; iptables rules and the fw4 file are
+  removed only by a core running as root. Either entry also removes the rules of another core still running in the
+  namespace. Only the `concord-*` chains Concord creates and its own jumps to them are removed; other chains with that
+  prefix are not touched. Until then the rules stay: with iptables, TCP and hijacked DNS that they redirect fail until
+  the core runs again.
 - **System DNS under systemd-resolved:** on Linux, while systemd-resolved forwards its stub to the TUN, `system://`
   asks the servers systemd-resolved lists in `/run/systemd/resolve/resolv.conf`, without the TUN's own, where mihomo
   asks the stub and gets the core's own answers back, fake-ip addresses included. Those lookups do not follow

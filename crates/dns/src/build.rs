@@ -10,9 +10,7 @@ use concord_config::dns::{
 };
 use concord_config::hosts::HostsConfig;
 
-use crate::client::{
-    ClientRef, DisableTypes, EcsClient, NodeClient, Params, RcodeClient, host_port,
-};
+use crate::client::{ClientRef, DisableTypes, EcsClient, NodeClient, Params, RcodeClient};
 use crate::dialer::{BoundListener, Connector, Shared, Via};
 use crate::doh::{DohClient, DohTarget};
 use crate::doh3::{Doh3Client, PreferH3Client};
@@ -39,11 +37,8 @@ fn wrapper_only(key: &str) -> bool {
     ) || key.starts_with("disable-qtype-")
 }
 
-/// A client that could not be built, named by the transport the entry was read as: the entry
-/// itself may carry an access token in its path.
-fn unbuilt(scheme: &str, up: &Upstream, err: std::io::Error) -> DnsError {
-    let at = host_port(&up.host, up.port);
-    DnsError::config(format!("{scheme}://{at}: {err}"))
+fn unbuilt(up: &Upstream, err: std::io::Error) -> DnsError {
+    DnsError::config(format!("{}: {err}", up.text))
 }
 
 struct Builder<'a> {
@@ -125,7 +120,7 @@ impl<'a> Builder<'a> {
             )),
             UpstreamScheme::Tls => Arc::new(
                 DotClient::new(up.host.clone(), up.port, connector, &params)
-                    .map_err(|err| unbuilt("tls", up, err))?,
+                    .map_err(|err| unbuilt(up, err))?,
             ),
             UpstreamScheme::Https | UpstreamScheme::Http => {
                 let secure = up.scheme == UpstreamScheme::Https;
@@ -135,8 +130,7 @@ impl<'a> Builder<'a> {
                     port: up.port,
                     path: up.path.clone(),
                 };
-                let scheme = target.scheme();
-                let failed = |err| unbuilt(scheme, up, err);
+                let failed = |err| unbuilt(up, err);
                 let h3_only = secure && params.is_true("h3");
                 let h3_target = || DohTarget {
                     secure,
@@ -164,7 +158,7 @@ impl<'a> Builder<'a> {
             }
             UpstreamScheme::Quic => Arc::new(
                 DoqClient::new(up.host.clone(), up.port, connector, &params)
-                    .map_err(|err| unbuilt("quic", up, err))?,
+                    .map_err(|err| unbuilt(up, err))?,
             ),
         };
         self.raw.insert(key, Arc::clone(&client));

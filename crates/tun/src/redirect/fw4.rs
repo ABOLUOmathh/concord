@@ -80,7 +80,7 @@ pub(crate) async fn install(netfilter: &Netfilter, device: &str) -> io::Result<O
     Ok(Some(installed))
 }
 
-/// Removes the include file, which only the holder of the namespace's lease may do.
+/// Removes the include file a run that was killed left.
 #[cfg(linux_host)]
 pub(crate) async fn sweep() -> io::Result<()> {
     match std::fs::remove_file(RULES) {

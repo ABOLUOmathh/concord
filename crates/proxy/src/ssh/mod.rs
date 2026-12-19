@@ -330,8 +330,9 @@ fn load_key(opts: &SshOpts, ctx: &BuildCtx) -> Result<Key, BuildError> {
         opts.private_key.clone()
     } else {
         let bytes = ctx.read_file("ssh private-key", &opts.private_key)?;
-        String::from_utf8(bytes)
-            .map_err(|err| BuildError::invalid(format!("ssh private-key: {err}")))?
+        String::from_utf8(bytes).map_err(|err| {
+            BuildError::invalid(format!("ssh private-key {}: {err}", opts.private_key))
+        })?
     };
     let passphrase =
         (!opts.private_key_passphrase.is_empty()).then_some(opts.private_key_passphrase.as_str());

@@ -781,22 +781,15 @@ Concord already takes these from the references; keep them unless the reference 
   `wake_all_releases_waiters_lock_before_invoking_wakers`, and
   `ordinary_udp_future_drop_does_not_cancel_shared_tcp_accept_token` hold it.
 
-- [language-neutral] **Character classes in rules and filters** follow regexp2 v1.12.0 when a pattern fails
-  both Rust compilers. mihomo at `3c0d10a5` uses `MatchString` for DOMAIN-REGEX (`rules/common/domain_regex.go:19-22,34`).
-  In `syntax/parser.go:1476-1620` a set escape cannot start a range, so the hyphen in `[\w-.]` is literal.
-  `filter::respell::for_search` reads classes, groups, scoped i/m/s and counts (`syntax/parser.go:548-553,657-659,1635-1651`).
-  A final non-multiline `$` allows one trailing LF (`runner.go:568-585`). Consuming it is equivalent only
-  for a boolean search with no following atom. Name replacements use the original compiler because they need
-  match spans (`adapter/provider/override.go:77-80`). The retry expands ASCII case pairs using Go's lowercase
-  mapping (`runner.go:1158-1160`). It uses regexp2's word categories (`syntax/charclass.go:341-345`)
-  and the same Unicode data as the initial regex engine for all properties. The locked regex-syntax 0.8.11
-  uses Unicode 16. The default mihomo release workflow selects Go 1.26 (`.github/workflows/build.yml:162-167`),
-  whose standard library uses Unicode 15. `retries_use_the_same_unicode_tables_as_the_first_compile` checks
-  characters that differ across versions. The 10 MiB budget for property expansion in the retry text is
-  independent of the compiled regex limit of the same size (regex 1.13.1 `src/builders.rs:53`).
-  Unsupported forms, including subtraction, lookaround, mixed negative categories and non-ASCII literals under
-  case folding, retain the first error. Inline failures stop the config (`config/config.go:1116-1118`). Classical rule sets
-  skip the entry and warn (`rules/provider/classical_strategy.go:41-48`). `class_literals_read_as_regexp2_reads_them`,
-  `filter_anchors_and_case_follow_their_scope`, `a_pattern_that_compiles_as_written_keeps_its_reading`,
-  `a_class_it_cannot_respell_keeps_the_original_error`, `name_rewrites_require_exact_match_spans` and
-  `a_hyphen_after_a_class_escape_is_a_literal_inline_and_in_a_rule_set` hold these boundaries.
+- [language-neutral] **Character classes in rules and filters** follow regexp2 v1.12.0 where Rust's compilers
+  refuse them. mihomo at `3c0d10a5` compiles `DOMAIN-REGEX` with regexp2 (`rules/common/domain_regex.go:34`), where
+  a `-` after a class escape such as `\w`, and a `[` that opens no subtraction, are literals
+  (`syntax/parser.go:1476-1620`). A pattern that compiles neither as written nor through `fancy-regex` is compiled
+  once more with those characters, and `&` and `~`, escaped inside brackets (`filter::escape_class_literals`), when
+  that changes its text; one that compiles as written, such as `^[a[b]]$` or `[a&&b]`, keeps Rust's reading. Anchors,
+  a non-multiline `$` before a final newline, case folding and the `\w` table follow Rust's `regex` for every
+  pattern, as `docs/compatibility.md` says. Inline failures stop the config
+  (`config/config.go:1116-1118`); classical rule sets skip the entry and warn
+  (`rules/provider/classical_strategy.go:41-48`). `class_literals_read_as_regexp2_reads_them`,
+  `a_pattern_that_compiles_as_written_keeps_its_reading`, `a_pattern_neither_reading_compiles_is_refused_naming_it`
+  and `a_hyphen_after_a_class_escape_is_a_literal_inline_and_in_a_rule_set` hold these boundaries.

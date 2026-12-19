@@ -89,10 +89,9 @@ impl BuildCtx {
         self
     }
 
-    /// The error names `field`: the value may be a key written where a path was meant.
     pub(crate) fn read_file(&self, field: &str, path: &str) -> Result<Vec<u8>, BuildError> {
         read_profile_file(self.home.as_deref(), path)
-            .map_err(|err| BuildError::invalid(format!("{field}: {err}")))
+            .map_err(|err| BuildError::invalid(format!("{field} {path}: {err}")))
     }
 }
 
@@ -102,7 +101,7 @@ fn read_profile_file(home: Option<&HomeDir>, path: &str) -> io::Result<Vec<u8>> 
             let resolved = home.confine_profile_file(path).map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "path is not subpath of home directory",
+                    format!("path is not subpath of home directory: {path}"),
                 )
             })?;
             home.read_bounded(&resolved, DEFAULT_RESOURCE_LIMIT)

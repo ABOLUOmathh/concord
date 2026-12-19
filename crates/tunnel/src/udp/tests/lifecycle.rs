@@ -4081,6 +4081,8 @@ struct Associations {
     options: &'static str,
     network_changes: bool,
     awaits_a_test: bool,
+    /// Routes to `backup`, whose chain has no smart group.
+    plain: bool,
 }
 
 async fn choices_as_associations_fail(error: fn() -> io::Error) -> Vec<String> {
@@ -4113,8 +4115,9 @@ async fn choices_as(error: fn() -> io::Error, run: Associations) -> Vec<String> 
             "proxy-groups:
   - {{name: backup, type: select, proxies: [DIRECT]}}
   - {{name: s, type: smart, proxies: [DIRECT, backup], url: 'http://probe.test/'{}}}
-rules: ['MATCH,s']",
-            run.options
+rules: ['MATCH,{}']",
+            run.options,
+            if run.plain { "backup" } else { "s" }
         )),
     );
     tunnel.set_live(Default::default());
@@ -4124,8 +4127,9 @@ rules: ['MATCH,s']",
     let mut decision = crate::tcp::route_traced(&runtime, &mut state, &live)
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         runtime.outbounds.has_smart(&decision.chain),
+        !run.plain,
         "{:?}",
         decision.chain
     );
@@ -4202,6 +4206,24 @@ async fn a_udp_association_refused_after_the_network_changed_is_not_booked() {
             choices_as(|| io::ErrorKind::ConnectionRefused.into(), once).await,
             [expected],
             "{network_changes}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_a_udp_association_through_a_smart_group_reads_the_network_first() {
+    for (plain, reads) in [(true, 0), (false, 1)] {
+        crate::smart::BEFORE_READS.with(|count| count.set(0));
+        let once = Associations {
+            count: 1,
+            plain,
+            ..Default::default()
+        };
+        choices_as(|| io::ErrorKind::ConnectionRefused.into(), once).await;
+        assert_eq!(
+            crate::smart::BEFORE_READS.with(std::cell::Cell::get),
+            reads,
+            "{plain}"
         );
     }
 }

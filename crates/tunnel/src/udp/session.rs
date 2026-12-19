@@ -93,7 +93,11 @@ pub(super) async fn session_for(
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?;
     };
-    let (started, before) = (Instant::now(), Before::now(inner, &runtime.outbounds));
+    let started = Instant::now();
+    let before = spec
+        .decision
+        .smart
+        .then(|| Before::now(inner, &runtime.outbounds));
     let (associated, target) = match associate(inner, runtime, spec).await {
         Ok(session) => session,
         Err(AssociateError::PreDial(err)) => return Err(err),
@@ -258,16 +262,18 @@ fn report_dial_failed(
     spec: &SessionSpec<'_>,
     err: &io::Error,
     started: Instant,
-    before: Before,
+    before: Option<Before>,
 ) {
     let (state, decision) = (spec.state, spec.decision);
-    before.report_to_smart(
-        inner,
-        &runtime.outbounds,
-        &decision.chain,
-        err,
-        started.elapsed(),
-    );
+    if let Some(before) = before {
+        before.report_to_smart(
+            inner,
+            &runtime.outbounds,
+            &decision.chain,
+            err,
+            started.elapsed(),
+        );
+    }
     runtime.outbounds.note_dial_failed(
         &decision.chain,
         decision.leaf.info().kind,

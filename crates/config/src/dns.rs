@@ -317,8 +317,7 @@ pub fn parse_upstreams(
             notes.push(Ignored {
                 kind: Kind::Warn(Cause::DnsUpstreamSkipped),
                 key: format!("{what}[{index}]"),
-                // Not the entry: it may carry credentials.
-                why: why.to_string(),
+                why: format!("{server}: {why}"),
             });
             continue;
         }

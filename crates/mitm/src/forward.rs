@@ -570,7 +570,7 @@ fn rewritten_head(text: &str, pattern: &Pattern, with: &str) -> Option<(String, 
         .filter(|replaced| replaced != text)?;
     let parsed = parse_head(&replaced);
     if parsed.is_none() {
-        tracing::debug!("[MITM] a head rewrite gave what is not a head; it is kept");
+        tracing::debug!("[MITM] a head rewrite gave {replaced:?}, which is not a head; it is kept");
     }
     parsed
 }

@@ -557,7 +557,10 @@ fn console_line(bytes: &[u8]) -> String {
 }
 
 fn emit_notification(setup: &Setup, title: String, subtitle: String, body: String, url: String) {
-    tracing::info!("[MITM] {} posted a notification", setup.name);
+    tracing::info!(
+        "[MITM] {} notifies {title:?} {subtitle:?} {body:?}",
+        setup.name
+    );
     if let Some(console) = &setup.console {
         let parts: Vec<&str> = [title.as_str(), subtitle.as_str(), body.as_str()]
             .into_iter()

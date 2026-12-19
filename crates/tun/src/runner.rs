@@ -287,9 +287,6 @@ struct Generation {
     session: Option<RouteSession<BoxedBackend>>,
     exclusion: Option<Arc<dyn SelfExclusion>>,
     keeper: Keeper,
-    /// Another `auto-redirect` sweeps by name and by range, so it waits for rules and routes both.
-    #[cfg(linux_host)]
-    lease: Option<redirect::Lease>,
 }
 
 impl Generation {
@@ -316,8 +313,6 @@ impl Generation {
                 tracing::error!(%failure, "route teardown failed");
             }
         }
-        #[cfg(linux_host)]
-        drop(self.lease.take());
         drop(std::mem::take(&mut self.keeper));
         // A route that could not be deleted leads to the device until it closes.
         if let Some(exclusion) = self.exclusion.take() {
@@ -368,7 +363,6 @@ async fn bring_up<D: Device>(
     platform: Platform,
     deps: TunDeps,
     dns: Option<Arc<DnsConfig>>,
-    #[cfg(linux_host)] lease: Option<redirect::Lease>,
 ) -> Result<Live, StartError> {
     let TunDeps {
         sink,
@@ -401,8 +395,6 @@ async fn bring_up<D: Device>(
         session: None,
         exclusion: None,
         keeper,
-        #[cfg(linux_host)]
-        lease,
     };
     #[cfg(linux_host)]
     let redirected = Arc::clone(&sink);
@@ -447,7 +439,7 @@ async fn bring_up<D: Device>(
     };
 
     #[cfg(linux_host)]
-    if let (Some(redirect_options), Some(_)) = (&options.auto_redirect, &generation.lease) {
+    if let Some(redirect_options) = &options.auto_redirect {
         let start = redirect::Start {
             options: &options,
             redirect: redirect_options,
@@ -518,27 +510,11 @@ async fn begin(
     let os = routes_on(&source);
     options.auto_redirect = redirect_of(&options, os);
     #[cfg(linux_host)]
-    let lease = {
-        if os == Os::Linux && options.auto_route {
-            redirect::claim(options.auto_redirect.is_some())
-                .await
-                .map_err(|err| failed(StartStep::Redirect, &err))?
-        } else {
-            None
-        }
-    };
+    if os == Os::Linux && options.auto_route {
+        redirect::take_over().await;
+    }
     let (device, keeper, platform) = open(&options, source, &deps.tasks).await?;
-    bring_up(
-        options,
-        device,
-        keeper,
-        platform,
-        deps,
-        dns,
-        #[cfg(linux_host)]
-        lease,
-    )
-    .await
+    bring_up(options, device, keeper, platform, deps, dns).await
 }
 
 impl TunRunner {
@@ -565,16 +541,7 @@ impl TunRunner {
         launch(&tasks, move |handoff| {
             run(
                 handoff,
-                bring_up(
-                    options,
-                    device,
-                    keeper,
-                    platform,
-                    deps,
-                    dns,
-                    #[cfg(linux_host)]
-                    None,
-                ),
+                bring_up(options, device, keeper, platform, deps, dns),
             )
         })
     }
@@ -1158,72 +1125,6 @@ mod tests {
         assert_eq!(*lock(&probe.device_closed), None);
         runner.stop().await;
         assert_eq!(undone(&recorder), WHOLE_PLAN_UNDONE);
-    }
-
-    #[cfg(linux_host)]
-    #[tokio::test]
-    async fn a_redirect_that_takes_over_keeps_its_policy_rules() {
-        let gate = Gate::new(Op::Delete, 1);
-        let recorder = Recorder {
-            gate: Some(Arc::clone(&gate)),
-            ..Recorder::default()
-        };
-        let options = options();
-        let platform = platform(Os::Linux, &options, recorder.clone());
-        let lease = redirect::Lease::take().unwrap();
-        assert!(lease.is_some());
-        let (device, _net) = fake_device(8, 2048);
-        let deps = deps(None);
-        let starting = launch(&deps.tasks.clone(), move |handoff| {
-            let keeper = Keeper::default();
-            run(
-                handoff,
-                bring_up(options, device, keeper, platform, deps, None, lease),
-            )
-        });
-        let runner = starting.wait().await.unwrap();
-        let host = Arc::clone(&recorder.rules);
-        let second = tokio::spawn(async move {
-            loop {
-                if let Some(lease) = redirect::Lease::take().unwrap() {
-                    let rule = route::fake::FakeRule {
-                        priority: 9001,
-                        refuse: false,
-                    };
-                    lock(&host).push(rule);
-                    return lease;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        });
-        let first = tokio::spawn(runner.stop());
-        gate.reached.notified().await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        gate.release.notify_one();
-        first.await.unwrap();
-        let _held = second.await.unwrap();
-        assert_eq!(lock(&recorder.rules).len(), 1);
-    }
-
-    #[cfg(linux_host)]
-    #[tokio::test]
-    #[ignore = "needs root in a network namespace of its own, and nft"]
-    async fn a_generation_without_the_lease_installs_no_firewall_rules() {
-        let netns = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/net")).unwrap();
-        assert_ne!(netns("self"), netns("1"), "run under `unshare -n`");
-        let options = TunOptions {
-            auto_redirect: Some(Redirect::Nftables(crate::redirect::RedirectOptions::Device)),
-            ..options()
-        };
-        let starting = start(&options, Recorder::default());
-        let runner = starting.wait().await.unwrap();
-        let nft = std::process::Command::new("nft")
-            .args(["list", "tables"])
-            .output()
-            .unwrap();
-        assert!(nft.status.success());
-        assert_eq!(String::from_utf8_lossy(&nft.stdout), "");
-        runner.stop().await;
     }
 
     struct Held(Arc<AtomicUsize>);
