@@ -2,15 +2,16 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use concord_common::{Address, DialCx, Initiator, Outbound};
+use concord_common::{Address, DialCx, Initiator, Outbound, PacketBuf, recv_packet, send_packet};
 use concord_config::{Capabilities, ProxyParse, parse_proxy};
 use serde_json::{Value, json};
 use shadowsocks::crypto::v1::Cipher;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-use super::frame::bootstrap;
+use super::frame::{bootstrap, pack, unpack};
 use super::material::{Material, Net};
+use super::uot_version;
 
 const PASSWORD: &str = "hunter2:03aabbcc";
 const FAKE_TCP: &str = "474554";
@@ -293,6 +294,150 @@ async fn server_eof_after_data_is_a_clean_eof() {
         stream.read_to_end(&mut all).await.unwrap();
         assert_eq!(all, b"bye");
         server.await.unwrap();
+    })
+    .await;
+}
+
+#[test]
+fn uot_version_zero_is_current_not_legacy() {
+    assert_eq!(uot_version(0), 2);
+    assert_eq!(uot_version(1), 1);
+    assert_eq!(uot_version(2), 2);
+    assert_eq!(uot_version(3), 2);
+}
+
+/// Accepts one UoT connection and returns what the destination and the first packet carried.
+async fn uot_server(listener: TcpListener, host: &'static str, rest: usize) -> Vec<u8> {
+    let (mut sock, _) = listener.accept().await.unwrap();
+    let (_, mut dec) = read_head(&mut sock, &server_material(PASSWORD)).await;
+    let dest = read_plain(&mut sock, &mut dec, 4 + host.len()).await;
+    assert_eq!(dest[0], 3);
+    assert_eq!(&dest[2..2 + host.len()], host.as_bytes());
+    read_plain(&mut sock, &mut dec, rest).await
+}
+
+async fn uot_flow(extra: Value, host: &'static str, rest: usize) -> Vec<u8> {
+    let (listener, port) = listen().await;
+    let server = tokio::spawn(uot_server(listener, host, rest));
+    let outbound = outbound(port, extra).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let hint = Address::new("1.1.1.1", 53);
+        let session = outbound.associate(&cx, &hint).await.unwrap();
+        let mut pkt = PacketBuf::with_headroom(session.headroom());
+        pkt.extend_from_slice(b"ping");
+        send_packet(&*session, &mut pkt, &hint).await.unwrap();
+        server.await.unwrap()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn uot_version_zero_sends_the_current_request() {
+    let extra = json!({"udp-over-tcp": true, "udp-over-tcp-version": 0});
+    let got = uot_flow(extra, "sp.v2.udp-over-tcp.arpa", 21).await;
+    assert_eq!(
+        hex::encode(got),
+        concat!("00", "01010101010035", "00010101010035", "0004", "70696e67")
+    );
+}
+
+#[tokio::test]
+async fn uot_version_one_is_legacy() {
+    let extra = json!({"udp-over-tcp": true, "udp-over-tcp-version": 1});
+    let got = uot_flow(extra, "sp.udp-over-tcp.arpa", 13).await;
+    assert_eq!(hex::encode(got), "00010101010035000470696e67");
+}
+
+#[allow(clippy::disallowed_methods, reason = "a loopback socket")]
+async fn udp_server() -> (UdpSocket, u16) {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, port)
+}
+
+async fn send_to(session: &dyn concord_common::PacketSession, payload: &[u8], dst: &Address) {
+    let mut pkt = PacketBuf::with_headroom(session.headroom());
+    pkt.extend_from_slice(payload);
+    send_packet(session, &mut pkt, dst).await.unwrap();
+}
+
+fn good_reply(payload: &[u8]) -> Vec<u8> {
+    pack(&server_material("hunter2:021122"), payload, &mut fill).unwrap()
+}
+
+#[tokio::test]
+async fn native_udp_round_trips() {
+    let (server, port) = udp_server().await;
+    let outbound = outbound(port, json!({})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let hint = Address::new("1.1.1.1", 53);
+        let session = outbound.associate(&cx, &hint).await.unwrap();
+        send_to(&*session, b"ping", &hint).await;
+        let m = server_material(PASSWORD);
+        let mut buf = vec![0; 2048];
+        let (n, peer) = server.recv_from(&mut buf).await.unwrap();
+        assert_eq!(unpack(&m, &buf[..n]).unwrap(), b"ping");
+        server.send_to(&good_reply(b"pong"), peer).await.unwrap();
+        let (got, from) = recv_packet(&*session).await.unwrap();
+        assert_eq!(got.as_slice(), b"pong");
+        assert_eq!(from, hint);
+        // The reply taught the client the server's session blob.
+        send_to(&*session, b"again", &hint).await;
+        let (n, _) = server.recv_from(&mut buf).await.unwrap();
+        assert_eq!(buf[144..148], [2, 0x11, 0x22, 16]);
+        assert_eq!(unpack(&m, &buf[..n]).unwrap(), b"again");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn native_udp_sends_no_destination() {
+    let (server, port) = udp_server().await;
+    let outbound = outbound(port, json!({})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let hint = Address::new("1.1.1.1", 53);
+        let session = outbound.associate(&cx, &hint).await.unwrap();
+        let m = server_material(PASSWORD);
+        let mut buf = vec![0; 2048];
+        for dst in [
+            Address::new("8.8.8.8", 53),
+            Address::new("example.com", 443),
+        ] {
+            send_to(&*session, b"payload", &dst).await;
+            let (n, _) = server.recv_from(&mut buf).await.unwrap();
+            assert_eq!(unpack(&m, &buf[..n]).unwrap(), b"payload");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bad_native_udp_reply_is_dropped() {
+    let (server, port) = udp_server().await;
+    let outbound = outbound(port, json!({})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let hint = Address::new("1.1.1.1", 53);
+        let session = outbound.associate(&cx, &hint).await.unwrap();
+        send_to(&*session, b"ping", &hint).await;
+        let mut buf = vec![0; 2048];
+        let (_, peer) = server.recv_from(&mut buf).await.unwrap();
+        let wrong = pack(&server_material("other:021122"), b"evil", &mut fill).unwrap();
+        server.send_to(&wrong, peer).await.unwrap();
+        server.send_to(b"short", peer).await.unwrap();
+        server.send_to(&good_reply(b"pong"), peer).await.unwrap();
+        let (got, _) = recv_packet(&*session).await.unwrap();
+        assert_eq!(got.as_slice(), b"pong");
+        // The session still sends.
+        send_to(&*session, b"more", &hint).await;
+        server.recv_from(&mut buf).await.unwrap();
     })
     .await;
 }

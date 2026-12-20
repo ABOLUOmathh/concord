@@ -118,11 +118,9 @@ impl BootstrapReader {
     }
 }
 
-/// One datagram: bootstrap, then the payload under the same keystream.
-#[allow(
-    dead_code,
-    reason = "native UDP and UDP over TCP use this in the UDP change"
-)]
+/// One datagram: bootstrap, then the payload under the same keystream. The client encodes in
+/// place instead; this is how a server (the tests) builds one.
+#[cfg(test)]
 pub(super) fn pack(
     m: &Material,
     payload: &[u8],
@@ -137,10 +135,6 @@ pub(super) fn pack(
     Ok(out)
 }
 
-#[allow(
-    dead_code,
-    reason = "native UDP and UDP over TCP use this in the UDP change"
-)]
 pub(super) fn unpack(m: &Material, packet: &[u8]) -> io::Result<Vec<u8>> {
     if packet.len() < FAKE_PREFIX + IDENTITY_LEN + 2 {
         return Err(err(format!("packet too short: {}", packet.len())));

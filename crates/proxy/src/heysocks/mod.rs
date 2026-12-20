@@ -6,6 +6,7 @@ mod material;
 mod stream;
 #[cfg(test)]
 mod tests;
+mod udp;
 
 use std::io;
 use std::sync::Arc;
@@ -18,18 +19,19 @@ use concord_config::proxy::{HeySocksXhttpOpts, ProxyDef, TlsOpts};
 
 use self::material::Material;
 use self::stream::HeySocksStream;
+use self::udp::{HeySocksUdp, uot_version};
 use crate::ctx::{BuildCtx, BuildError};
+use crate::dgram::UdpRelay;
 use crate::link::simple_link;
 use crate::node::Link;
+use crate::uot;
 
 /// A `xhttp` node: xstream over a plain TCP connection to the server.
 struct HeySocksXhttp {
     info: OutboundInfo,
     link: Link,
     material: Arc<Material>,
-    #[allow(dead_code, reason = "UDP over TCP is wired in the UDP change")]
     uot: bool,
-    #[allow(dead_code, reason = "UDP over TCP is wired in the UDP change")]
     uot_version: u8,
 }
 
@@ -47,12 +49,21 @@ impl Outbound for HeySocksXhttp {
 
     async fn associate(
         &self,
-        _cx: &DialCx<'_>,
-        _hint: &Address,
+        cx: &DialCx<'_>,
+        hint: &Address,
     ) -> io::Result<Arc<dyn PacketSession>> {
-        Err(io::Error::other(
-            "heysocks xhttp: UDP is implemented in a later change",
-        ))
+        if self.uot {
+            let version = uot_version(self.uot_version);
+            let inner = self.link.open(cx).await?;
+            let stream =
+                HeySocksStream::open(inner, self.material.clone(), &uot::destination(version))
+                    .await?;
+            return uot::session(Box::new(stream), version, hint, self.link.tasks());
+        }
+        let server = self.link.server_socket(cx).await?;
+        let codec = HeySocksUdp::new(self.material.clone(), hint.clone());
+        let session = UdpRelay::open(&self.link.egress, cx, server, codec, None).await?;
+        Ok(Arc::new(session))
     }
 }
 
