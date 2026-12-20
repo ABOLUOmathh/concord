@@ -67,19 +67,24 @@ fn finish(m: &Material, acc: &[u8]) -> io::Result<Cipher> {
     let head = FAKE_PREFIX + IDENTITY_LEN;
     let n = usize::from(acc.get(head).copied().unwrap_or(0));
     let blob = acc.get(head..head + 1 + n).unwrap_or_default();
-    m.set_session(blob.to_vec())?;
     let iv = acc.get(head + 1 + n + 1..).unwrap_or_default();
-    m.ctr(iv)
+    let dec = m.ctr(iv)?;
+    m.set_session(blob.to_vec())?;
+    Ok(dec)
 }
 
 /// Incremental parse of a server bootstrap from bytes as they arrive.
 pub(super) struct BootstrapReader {
     acc: Vec<u8>,
+    done: bool,
 }
 
 impl BootstrapReader {
     pub(super) fn new() -> Self {
-        BootstrapReader { acc: Vec::new() }
+        BootstrapReader {
+            acc: Vec::new(),
+            done: false,
+        }
     }
 
     /// Consumes what it needs from the front of `input`; `Ok(None)` means more bytes are
@@ -89,6 +94,9 @@ impl BootstrapReader {
         m: &Material,
         input: &mut BytesMut,
     ) -> io::Result<Option<Cipher>> {
+        if self.done {
+            return Err(err("bootstrap already complete"));
+        }
         loop {
             let (want, last, _) = target(&self.acc);
             let take = want.saturating_sub(self.acc.len()).min(input.len());
@@ -102,7 +110,9 @@ impl BootstrapReader {
                 return Ok(None);
             }
             if last {
-                return finish(m, &self.acc).map(Some);
+                let dec = finish(m, &self.acc)?;
+                self.done = true;
+                return Ok(Some(dec));
             }
         }
     }
@@ -254,5 +264,47 @@ mod tests {
         let reply = hex::decode(UDPREPLY).unwrap();
         let e = unpack(&m, &reply[..reply.len() - 6]).unwrap_err();
         assert_eq!(e.to_string(), "xhttp: truncated IV");
+    }
+
+    fn server_header(m: &Material, iv_size: usize) -> Vec<u8> {
+        let mut h = vec![0u8; FAKE_PREFIX];
+        h.extend_from_slice(&m.identity());
+        h.extend_from_slice(&[2, 0x11, 0x22, iv_size as u8]);
+        h.extend(std::iter::repeat_n(7u8, iv_size));
+        h
+    }
+
+    #[test]
+    fn feed_after_completion_is_an_error() {
+        let m = golden();
+        let reply = hex::decode(UDPREPLY).unwrap();
+        let mut input = BytesMut::from(&reply[..]);
+        let mut reader = BootstrapReader::new();
+        assert!(reader.feed(&m, &mut input).unwrap().is_some());
+        let e = reader.feed(&m, &mut input).err().unwrap();
+        assert_eq!(e.to_string(), "xhttp: bootstrap already complete");
+    }
+
+    #[test]
+    fn a_bad_iv_size_leaves_the_session_unchanged() {
+        let m = golden();
+        let before = m.session();
+        for size in [0usize, 255] {
+            let mut input = BytesMut::from(&server_header(&m, size)[..]);
+            assert!(BootstrapReader::new().feed(&m, &mut input).is_err());
+            assert_eq!(m.session(), before);
+            assert!(unpack(&m, &server_header(&m, size)).is_err());
+            assert_eq!(m.session(), before);
+        }
+    }
+
+    #[test]
+    fn a_failed_parse_leaves_the_session_unchanged() {
+        let m = golden();
+        let before = m.session();
+        let other = Material::new("", "other:00", &Default::default()).unwrap();
+        let mut input = BytesMut::from(&server_header(&other, 16)[..]);
+        assert!(BootstrapReader::new().feed(&m, &mut input).is_err());
+        assert_eq!(m.session(), before);
     }
 }
