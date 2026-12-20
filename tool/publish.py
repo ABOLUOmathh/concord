@@ -4,7 +4,6 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 
@@ -17,20 +16,38 @@ def gh(*args):
     return subprocess.check_output(["gh", *args])
 
 
-repo = os.environ["GITHUB_REPOSITORY"]
-tag = os.environ["GITHUB_REF_NAME"]
+building = sys.argv[1:] == ["--build-version"]
+manual = building and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+build = ""
+if manual:
+    version = os.environ.get("INPUT_VERSION", "")
+else:
+    tag = os.environ["GITHUB_REF_NAME"]
+    require(os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF_TYPE"] == "tag"
+            and tag.startswith("v"), "Expected a version tag push")
+    title, separator, build = tag.partition("+")
+    require(not separator or re.fullmatch("[0-9]+", build), "Expected a numeric build")
+    version = title[1:]
+require(re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version), "Expected X.Y.Z")
+if not manual:
+    sections = re.split(r"^## (.*)$", Path("CHANGELOG.md").read_text(encoding="utf-8"), flags=re.M)
+    require(sections[1::2].count(version) == 1, "Missing or duplicate changelog section")
+    released = sections[1::2]
+    first = 1 if released[0] == "Unreleased" else 0
+    require(released[first:first + 1] == [version], "Tag must match the current release")
+    notes = sections[2::2][first].strip()
+    require(notes, "Empty changelog section")
+asset_version = version + ("." + build if build else "")
 sha = os.environ["GITHUB_SHA"]
-base = f"repos/{repo}"
-title, _, build = tag.partition("+")
-version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
-require(os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF_TYPE"] == "tag"
-        and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:\+[0-9]+)?", tag)
-        and title == "v" + version, "Expected a version tag push")
+if building:
+    require(re.fullmatch("[0-9a-f]+", sha), "Expected a commit hash")
+    print("CONCORD_VERSION=" + version)
+    print("ASSET_VERSION=" + asset_version)
+    print(f"CONCORD_BUILD_ID={sha}-{asset_version}")
+    sys.exit(0)
 
-sections = re.split(r"^## (.*)$", Path("CHANGELOG.md").read_text(), flags=re.M)
-require(sections[1::2].count(version) == 1, "Missing or duplicate changelog section")
-notes = sections[2::2][sections[1::2].index(version)].strip()
-require(notes, "Empty changelog section")
+repo = os.environ["GITHUB_REPOSITORY"]
+base = f"repos/{repo}"
 if build:
     notes += f"\n\nBuild {build}."
 notes += """
@@ -54,7 +71,7 @@ root = Path("release-assets")
 names = set()
 for cpu in ("x86_64", "aarch64"):
     for system in ("unknown-linux-gnu", "unknown-linux-musl", "apple-darwin", "pc-windows-msvc"):
-        stem = f"concord-{tag.replace('+', '.')}-{cpu}-{system}"
+        stem = f"concord-v{asset_version}-{cpu}-{system}"
         suffixes = (".zip", ".exe") if "windows" in system else (".tar.gz", "")
         names.update(stem + suffix for suffix in suffixes)
 require({p.name for p in root.iterdir()} == names | {"SHA256SUMS"}, "Unexpected release files")

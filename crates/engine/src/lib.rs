@@ -1,5 +1,7 @@
 //! Composition root: lifecycle, apply, and the state that outlives a config.
 
+pub const VERSION: &str = env!("CONCORD_VERSION");
+
 mod accepted;
 mod apply;
 pub mod compose;

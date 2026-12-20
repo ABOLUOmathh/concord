@@ -5,6 +5,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      version:
+        description: Product version (X.Y.Z)
+        type: string
+        required: true
       easytier:
         description: Also build the EasyTier library
         type: boolean
@@ -53,6 +57,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Resolve product version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: python3 -I tool/publish.py --build-version >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/go
       - uses: ./.github/actions/ca-bundle
@@ -170,15 +180,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          version=$(jq -er '.version' dist/dist.json | tr -d '\r')
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            rebuild=${GITHUB_REF_NAME#*+}
-            if [[ "$GITHUB_REF_NAME" != "v$version+"* || ! "$rebuild" =~ ^[0-9]+$ ]]; then
-              echo "Expected tag v$version or v$version+N, got $GITHUB_REF_NAME" >&2
-              exit 1
-            fi
-            version+=".$rebuild"
-          fi
+          jq -e --arg version "$CONCORD_VERSION" '.version == $version' dist/dist.json
           core=$(jq -er '.core.file' dist/dist.json | tr -d '\r')
           tsnet=$(jq -er '.tsnet.file' dist/dist.json | tr -d '\r')
           members=("$core" "$tsnet" dist.json LICENSE THIRD_PARTY_NOTICES.md)
@@ -190,7 +192,7 @@ jobs:
           diff <(printf '%s\n' "${members[@]}" | LC_ALL=C sort) <(find dist -mindepth 1 -maxdepth 1 | sed 's|^dist/||' | LC_ALL=C sort)
           mkdir archives
           cd dist
-          asset="../archives/concord-v$version-$TARGET"
+          asset="../archives/concord-v$ASSET_VERSION-$TARGET"
           if [[ "$RUNNER_OS" == Windows ]]; then
             python -m zipfile -c "$asset.zip" "${members[@]}"
             cp "$core" "$asset.exe"

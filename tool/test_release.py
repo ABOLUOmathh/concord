@@ -6,6 +6,7 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import tomllib
 import unittest
 from contextlib import chdir
@@ -42,10 +43,10 @@ class Release(unittest.TestCase):
         git("config", "user.email", "test@example.com")
         Path("tool").mkdir()
         shutil.copy(ROOT / "tool/release.sh", "tool")
-        for name in ("Cargo.toml", "Cargo.lock"):
+        for name in ("Cargo.toml", "Cargo.lock", "fuzz/Cargo.lock", "plugins/easytier/Cargo.lock"):
+            Path(name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, name)
-        workspace = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]
-        for member in workspace["members"]:
+        for member in tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["members"]:
             Path(member).mkdir(parents=True)
             shutil.copy(ROOT / member / "Cargo.toml", member)
         history = "\n\n### Features\n\n- Feature\n\n## 0.1.0\n\nOld  \n\n"
@@ -55,7 +56,7 @@ class Release(unittest.TestCase):
         git("commit", "-qm", "init")
         new = "99.0.0"
         prepare("01.0.0")
-        prepare(workspace["package"]["version"])
+        prepare("0.0.9")
         git("switch", "-qc", "dev")
         prepare(new)
         git("switch", "-q", "main")
@@ -65,23 +66,84 @@ class Release(unittest.TestCase):
         git("restore", "CHANGELOG.md")
         git("tag", "v98.0.0")
         prepare("98.0.0")
-        before = tomllib.loads(Path("Cargo.lock").read_text())
+        git("tag", "v97.0.0+2")
+        prepare("97.0.0")
         self.assertIn("git push --atomic", prepare(new, True))
         self.assertEqual(git("status", "--porcelain"), "")
         self.assertEqual(git("cat-file", "-t", "v" + new), "tag")
         self.assertEqual(git("rev-parse", "v" + new + "^{}"), git("rev-parse", "HEAD"))
         self.assertEqual(log.read_text(), "# Changelog\n\n## Unreleased\n\n## " + new + history)
-        self.assertEqual(tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"], new)
-        members = {tomllib.loads(Path(m, "Cargo.toml").read_text())["package"]["name"]
-                   for m in workspace["members"]}
-        for p in before["package"]:
-            if p["name"] in members:
-                p["version"] = new
-        self.assertEqual(tomllib.loads(Path("Cargo.lock").read_text()), before)
+        self.assertEqual(git("diff", "--name-only", "HEAD^", "HEAD"), "CHANGELOG.md")
+
+    def test_historical_tag(self):
+        self.fixtures()
+        Path("CHANGELOG.md").write_text("## Unreleased\n## 2.0.0\nNew\n## 1.2.3\nOld")
+        for tag in ("v1.2.3", "v1.2.3+2"):
+            with patch.dict(os.environ, GITHUB_REF_NAME=tag):
+                self.assertNotEqual(self.resolve().returncode, 0)
+                with self.assertRaisesRegex(SystemExit, "current release"):
+                    self.publish()
+        self.assertFalse(self.writes)
+
+    def resolve(self, **env):
+        with patch.dict(os.environ, env):
+            return subprocess.run(["python3", "-I", ROOT / "tool/publish.py", "--build-version"],
+                                  capture_output=True, text=True)
+
+    def test_tag_version(self):
+        self.fixtures()
+        self.assertNotEqual(self.resolve(GITHUB_REF_TYPE="branch").returncode, 0)
+        self.assertEqual(self.resolve().returncode, 0)
+        for tag in ("1.2.3", "v1.2.3+", "v1.2.3+2+3", "v1.2.3+３", "v01.2.3", "v1.2.4", "v1.2.3\n"):
+            self.assertNotEqual(self.resolve(GITHUB_REF_NAME=tag).returncode, 0)
+        for body in ("## 1.2.3\n", "## 1.2.3\na\n## 1.2.3\nb"):
+            Path("CHANGELOG.md").write_text(body)
+            self.assertNotEqual(self.resolve().returncode, 0)
+            self.assertRaises(SystemExit, self.publish)
+
+    def test_release_and_rebuild(self):
+        shutil.copy(ROOT / "CHANGELOG.md", ".")
+        for build in ("", "+2"):
+            result = self.resolve(GITHUB_REF_NAME="v0.1.1" + build)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                "CONCORD_VERSION=0.1.1", "ASSET_VERSION=0.1.1" + build.replace("+", "."),
+                "CONCORD_BUILD_ID=abc-0.1.1" + build.replace("+", ".")])
+
+    def test_dispatch(self):
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        self.assertEqual(self.resolve(INPUT_VERSION="2.3.4").stdout,
+                         "CONCORD_VERSION=2.3.4\nASSET_VERSION=2.3.4\nCONCORD_BUILD_ID=abc-2.3.4\n")
+        for value in ("", "2.3", "v2.3.4", "2.3.4+1", "1.02.3", "2.3.4\nX=bad", "$(false)", "２.3.4"):
+            result = self.resolve(INPUT_VERSION=value)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+
+    def test_package_version(self):
+        body = WORKFLOW.split("      - name: Package\n")[1].split("run: |\n")[1].split("\n\n")[0]
+        script = ["bash", "-eo", "pipefail", "-c", textwrap.dedent(body)]
+        target = "x86_64-unknown-linux-gnu"
+        dist = Path("dist")
+        dist.mkdir()
+        for file in ("LICENSE", "THIRD_PARTY_NOTICES.md", "dist/concord", "dist/lib.so"):
+            Path(file).touch()
+        manifest = dist / "dist.json"
+        Path("CHANGELOG.md").write_text("## 2.3.4\nNew")
+        result = self.resolve(GITHUB_REF_NAME="v2.3.4+2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        versions = dict(line.split("=") for line in result.stdout.splitlines())
+        with patch.dict(os.environ, versions, TARGET=target, RUNNER_OS="Linux", EASYTIER="false"):
+            for version in ("0.1.1", "2.3.4"):
+                manifest.write_text(json.dumps(dict(version=version, core=dict(file="concord"),
+                                                    tsnet=dict(file="lib.so"))))
+                result = subprocess.run(script, capture_output=True)
+                self.assertEqual(result.returncode == 0, version == "2.3.4", result.stderr)
+        for suffix in ("", ".tar.gz"):
+            self.assertTrue(Path(f"archives/concord-v{versions['CONCORD_VERSION']}.2-{target}{suffix}").is_file())
 
     def fixtures(self, build=""):
         os.environ["GITHUB_REF_NAME"] += build
-        Path("Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3"')
+        shutil.copy(ROOT / "Cargo.toml", ".")
         Path("CHANGELOG.md").write_text("## Unreleased\nFuture\n## 1.2.3\n$(false)\n## 1.2.30\nOld")
         shutil.copytree(ROOT / "assets", "assets")
         publish = WORKFLOW.split("\n  publish:", 1)[1]
@@ -137,11 +199,18 @@ class Release(unittest.TestCase):
         with patch("subprocess.check_output", self.fake):
             runpy.run_path(str(ROOT / "tool/publish.py"))
 
+    def test_manual_workflow_guard(self):
+        self.assertIn("if: github.event_name == 'push' && github.ref_type == 'tag'\n    needs: checksums", WORKFLOW)
+
+    def test_manual_publish_guard(self):
+        self.fixtures()
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            with self.assertRaisesRegex(SystemExit, "version tag push"):
+                self.publish()
+        self.assertFalse(self.writes)
+
     def test_guards(self):
         self.fixtures()
-        self.assertIn("if: github.event_name == 'push' && github.ref_type == 'tag'\n    needs: checksums", WORKFLOW)
-        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
-            self.assertRaises(SystemExit, self.publish)
         extra = self.downloads / "unexpected"
         extra.touch()
         with self.assertRaisesRegex(SystemExit, "Unexpected release files"):
@@ -224,6 +293,7 @@ class Release(unittest.TestCase):
         self.publish()
         self.assertFalse(release["draft"])
         self.assertEqual(release["name"], "v1.2.3")
+        self.assertEqual(release["tag_name"], "v1.2.3+2")
         self.assertIn("Build 2.", release["body"])
         self.assertEqual(len(release["assets"]), 17)
 

@@ -10,7 +10,8 @@ cargo build --release -p concord-desktop
 ```
 
 The executable is written to `target/release/concord` (`concord.exe` on Windows). A release build uses link-time
-optimisation and takes several minutes.
+optimisation and takes several minutes. Run `concord --version` to print the product version. To set it,
+export `CONCORD_VERSION` as `X.Y.Z` before building. Local builds default to the Cargo package version.
 
 On Windows the build compiles BoringSSL from source and also needs:
 

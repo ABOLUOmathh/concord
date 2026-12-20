@@ -40,7 +40,7 @@ const CACHE_DIR: &str = "cache/compose";
 #[cfg(feature = "script")]
 const BUILD: &str = match option_env!("CONCORD_BUILD_ID") {
     Some(build) => build,
-    None => env!("CARGO_PKG_VERSION"),
+    None => crate::VERSION,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
