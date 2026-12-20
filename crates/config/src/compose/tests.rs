@@ -776,3 +776,92 @@ fn a_reference_at_the_top_of_the_document_resolves_as_one_inside() {
     assert_eq!(root_of(&doc).get("x"), None);
     assert_eq!(report.unresolved, ["/x"]);
 }
+
+#[test]
+fn fill_uses_only_declared_defaults_and_preserves_present_values() {
+    let entries = json!([
+        {"op":"fill","path":"/mixed-port"},
+        {"op":"fill","path":"/dns/fallback-filter/geoip"},
+        {"op":"fill","path":"/dns/nameserver"},
+        {"op":"fill","path":"/dns/fallback"},
+    ]);
+    assert_eq!(
+        serde_json::to_value(patch(entries.clone())).unwrap(),
+        entries
+    );
+    let (made, _) = patched("dns: {nameserver: null, fallback: []}", entries).unwrap();
+    let root = root_of(&made);
+    assert_eq!(
+        root["mixed-port"],
+        crate::keys::general_defaults()["mixed-port"]
+    );
+    assert_eq!(
+        root["dns"],
+        json!({"fallback-filter":{"geoip":false},"nameserver":null,"fallback":[]})
+    );
+    assert!(
+        patched("unknown: 1", json!([{"op":"fill","path":"/unknown"}]))
+            .unwrap_err()
+            .to_string()
+            .contains("no default")
+    );
+    assert!(
+        serde_json::from_value::<PatchEntry>(json!({"op":"fill","path":"/dns","value":null}))
+            .is_err()
+    );
+}
+
+#[test]
+fn fill_then_append_keeps_dns_overrides_and_precedes_module_replacement() {
+    let servers = |dns: Value, replace: bool, module: bool| {
+        let mut entries = vec![];
+        if replace {
+            entries.push(json!({"op":"replace","path":"/dns/nameserver","value":["1.1.1.1"]}));
+        } else {
+            entries.push(json!({"op":"fill","path":"/dns/nameserver"}));
+        }
+        entries.push(json!({"op":"append","path":"/dns/nameserver","value":["system://"]}));
+        let mut source = json!({"dns":dns,"rules":["MATCH,DIRECT"]});
+        if module {
+            source["mitm"] = json!({"enable":true,"modules":[{"name":"dns","text":"[General]\ndns-server = 8.8.8.8\n"}]});
+        }
+        let (doc, _) = patched(&source.to_string(), Value::Array(entries)).unwrap();
+        let raw = RawConfig::from_document(doc).unwrap();
+        let profile = crate::load_raw(raw, &crate::LoadOptions::default()).unwrap();
+        profile
+            .dns
+            .nameserver
+            .into_iter()
+            .map(|server| server.text)
+            .collect::<Vec<_>>()
+    };
+    let enabled = json!({"enable":true});
+    let mut expected = crate::keys::dns_defaults()["nameserver"]
+        .as_array()
+        .unwrap()
+        .clone();
+    expected.push(json!("system://"));
+    assert_eq!(
+        json!(servers(enabled.clone(), false, false)),
+        Value::Array(expected)
+    );
+    for empty in [json!(null), json!([])] {
+        assert_eq!(
+            servers(json!({"enable":true,"nameserver":empty}), false, false),
+            ["system://"]
+        );
+    }
+    assert_eq!(
+        servers(
+            json!({"enable":true,"nameserver":["9.9.9.9"]}),
+            false,
+            false
+        ),
+        ["9.9.9.9", "system://"]
+    );
+    assert_eq!(
+        servers(enabled.clone(), true, false),
+        ["1.1.1.1", "system://"]
+    );
+    assert_eq!(servers(enabled, false, true), ["8.8.8.8"]);
+}

@@ -149,6 +149,7 @@ The steps run in this order, and a step that fails names itself and the place at
    |---|---|
    | `replace` | sets the value, making the mappings on the way |
    | `merge` | takes a mapping and merges it as RFC 7386 does: `null` removes a key, a mapping merges, anything else replaces, an outbound reference included |
+   | `fill` | takes no value and supplies the Core default only for a missing key. An explicit `null` or empty list stays. A path with no default is an error |
    | `delete` | removes the value; a missing one is left alone |
    | `prepend`, `append` | adds the items of `value` before or after those of a list |
 

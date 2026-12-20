@@ -576,6 +576,33 @@ pub fn mesh_tailscale_defaults() -> Map {
     }))
 }
 
+pub(crate) fn default_at<'a>(mut path: impl Iterator<Item = &'a str>) -> Option<Value> {
+    let value = match path.next()? {
+        "dns" => dns_defaults(),
+        "tun" => tun_defaults(),
+        "sniffer" => sniffer_defaults(),
+        "ntp" => ntp_defaults(),
+        "geox-url" => geox_defaults(),
+        "profile" => profile_defaults(),
+        "experimental" => experimental_defaults(),
+        "tls" => tls_defaults(),
+        "mitm" => mitm_defaults(),
+        "mesh" => {
+            if path.next()? != "tailscale" {
+                return None;
+            }
+            mesh_tailscale_defaults()
+        }
+        key if path.next().is_none() => return general_defaults().remove(key),
+        _ => return None,
+    };
+    let mut node = Value::Object(value);
+    for key in path {
+        node = node.as_object_mut()?.remove(key)?;
+    }
+    Some(node)
+}
+
 fn into_map(value: Value) -> Map {
     match value {
         Value::Object(map) => map,

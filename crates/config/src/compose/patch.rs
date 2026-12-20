@@ -89,6 +89,14 @@ fn apply_value(
 ) -> Result<()> {
     let mut at = segments.to_vec();
     match edit {
+        Edit::Fill => {
+            let value = crate::keys::default_at(segments.iter().map(String::as_str))
+                .ok_or_else(|| ConfigError::new("the path has no default"))?;
+            if get(root, segments).is_some() {
+                return Ok(());
+            }
+            return apply_value(root, segments, &Edit::Replace(value), marks);
+        }
         Edit::Replace(value) => {
             *walk(root, segments, true)?.ok_or_else(unreachable)? = value.clone();
             marks.clear(segments);
@@ -327,6 +335,7 @@ fn rules_entry(document: &mut ParsedDocument, edit: &Edit, marks: &mut Marks) ->
             marks.clear(&rules);
             return Ok(());
         }
+        Edit::Fill => return Err(ConfigError::new("the path has no default")),
         Edit::Merge(_) => return Err(ConfigError::new("rules is a list; merge takes a mapping")),
         Edit::Replace(Value::Null) => &[][..],
         Edit::Replace(Value::Array(items)) => &items[..],
