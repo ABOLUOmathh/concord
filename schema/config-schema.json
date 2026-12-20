@@ -279,6 +279,8 @@
       "gso",
       "include-interface",
       "exclude-interface",
+      "include-mac-address",
+      "exclude-mac-address",
       "include-uid",
       "exclude-uid",
       "exclude-src-port",
@@ -307,8 +309,6 @@
       "include-android-user",
       "include-package",
       "exclude-package",
-      "include-mac-address",
-      "exclude-mac-address",
       "endpoint-independent-nat",
       "icmp-timeout",
       "file-descriptor"
