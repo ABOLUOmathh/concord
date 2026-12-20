@@ -11,6 +11,7 @@ mod dgram;
 mod direct;
 mod dns;
 mod gost_relay;
+mod heysocks;
 mod http;
 mod hysteria;
 mod hysteria2;
