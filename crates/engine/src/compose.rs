@@ -242,17 +242,16 @@ pub(crate) fn compose(
         None => read_document(bytes).map_err(ComposeError::at(Stage::Source))?,
     };
     let mut report = ComposeReport::default();
-    restrict_source(&mut document.root, &recipe.source, &mut report);
     if let Some(script) = &recipe.script {
         let source = Sha256::digest(bytes);
         document = scripted(reads, recipe, script, document, &source)
             .map_err(|err| ComposeError::at(Stage::Script)(err.with_path("/script")))?;
-        restrict_source(&mut document.root, &recipe.source, &mut report);
     }
+    let losses = restrict_source(&mut document.root, &recipe.source, &mut report);
     if let Some(dir) = &recipe.providers {
         confine_providers(&mut document.root, dir);
     }
-    apply_patch(&mut document, &recipe.patch, &mut report)
+    apply_patch(&mut document, &recipe.patch, losses, &mut report)
         .map_err(ComposeError::at(Stage::Patch))?;
     if !recipe.host_effects {
         withhold_host_effects(&mut document.root, &mut report);
@@ -271,7 +270,7 @@ fn scripted(
     use concord_config::compose::{script_input, script_output};
     let code = HomeDir::read_scoped(reads.scope, script, PROFILE_FILE_LIMIT)
         .map_err(|err| open(script, err))?;
-    let key = cache_key(recipe, source, &code);
+    let key = cache_key(source, &code);
     let slot = cache_slot(&recipe.source.path);
     let home = reads.keep;
     if let Some(kept) = home.and_then(|home| cached(home, &slot, &key)) {
@@ -306,17 +305,11 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// What a script's output depends on: the source, the script, what the source may set, and the
-/// core that turns the source into the script's input and runs it.
 #[cfg(feature = "script")]
-fn cache_key(recipe: &Recipe, source: &[u8], code: &[u8]) -> String {
+fn cache_key(source: &[u8], code: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(source);
     hasher.update(Sha256::digest(code));
-    hasher.update([
-        u8::from(recipe.source.inbounds),
-        u8::from(recipe.source.system),
-    ]);
     hasher.update(BUILD.as_bytes());
     hex(&hasher.finalize())
 }

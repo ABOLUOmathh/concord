@@ -154,23 +154,23 @@ async fn a_recipe_in_force_outlasts_a_restart_until_a_profile_replaces_it() {
     });
     let applied = rig.apply(recipe).await.unwrap();
     let report = applied.compose.unwrap();
-    assert_eq!(report.inbounds, 2);
+    assert_eq!(report.inbounds, 1);
     assert_eq!(report.unresolved, ["/rules/0"]);
     assert_eq!(applied.digest.as_ref().map(String::len), Some(64));
     let general = rig.general().await;
     assert_eq!(
         (general.mode, general.mixed_port, general.socks_port),
-        (TunnelMode::Global, 0, host)
+        (TunnelMode::Global, own, host)
     );
 
     let changed = json!({"patch": [{"op": "replace", "path": "/mode", "value": "rule"}]});
     let report = rig.compose(changed).await.unwrap().compose.unwrap();
-    assert_eq!((report.inbounds, rig.mode().await), (2, TunnelMode::Rule));
+    assert_eq!((report.inbounds, rig.mode().await), (1, TunnelMode::Rule));
 
     let rig = rig.restarted().await;
     assert_eq!(rig.mode().await, TunnelMode::Rule);
     let report = rig.compose(json!({})).await.unwrap().compose.unwrap();
-    assert_eq!((report.inbounds, rig.mode().await), (2, TunnelMode::Rule));
+    assert_eq!((report.inbounds, rig.mode().await), (1, TunnelMode::Rule));
 
     rig.whole("source.yaml").await.unwrap();
     assert!(no_recipe(&rig.compose(json!({})).await.unwrap_err()));
