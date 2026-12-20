@@ -410,6 +410,30 @@ pub(crate) fn simple_link(
     tls: &TlsOpts,
     ctx: &BuildCtx,
 ) -> Result<Link, BuildError> {
+    simple_link_with(def, server, port, tls, Vec::new(), ctx)
+}
+
+/// `simple_link` whose stream runs over a websocket carrier.
+pub(crate) fn simple_ws_link(
+    def: &ProxyDef,
+    server: &str,
+    port: u16,
+    tls: &TlsOpts,
+    ws: &WsOpts,
+    ctx: &BuildCtx,
+) -> Result<Link, BuildError> {
+    let layers = vec![Layer::Ws(ws_options(ws))];
+    simple_link_with(def, server, port, tls, layers, ctx)
+}
+
+fn simple_link_with(
+    def: &ProxyDef,
+    server: &str,
+    port: u16,
+    tls: &TlsOpts,
+    layers: Vec<Layer>,
+    ctx: &BuildCtx,
+) -> Result<Link, BuildError> {
     let sni = if tls.server_name.is_empty() {
         server.to_string()
     } else {
@@ -429,7 +453,7 @@ pub(crate) fn simple_link(
     } else {
         None
     };
-    let stack = TransportStack::new(Vec::new(), ctx.tasks.clone());
+    let stack = TransportStack::new(layers, ctx.tasks.clone());
     let (secured, stack) = Secure::place(secured, stack);
     Ok(Link {
         tls: secured,

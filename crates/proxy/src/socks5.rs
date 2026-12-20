@@ -8,13 +8,13 @@ use concord_common::{
     Address, BoxStream, CoreError, DialCx, Initiator, IpVersion, Outbound, OutboundInfo,
     OutboundKind, PacketBuf, PacketSession,
 };
-use concord_config::proxy::{ProxyDef, Socks5Opts};
+use concord_config::proxy::{ProxyDef, Socks5Opts, Transport};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::addr_codec::SOCKS;
 use crate::ctx::{BuildCtx, BuildError};
 use crate::dgram::{Encoder, Opener, ReadHeader, UdpRelay, Watch};
-use crate::link::simple_link;
+use crate::link::{simple_link, simple_ws_link};
 use crate::node::Link;
 
 const VERSION: u8 = 5;
@@ -88,6 +88,7 @@ struct Socks5 {
     info: OutboundInfo,
     link: Link,
     auth: Option<(String, String)>,
+    ws: bool,
 }
 
 impl Socks5 {
@@ -113,6 +114,9 @@ impl Outbound for Socks5 {
         cx: &DialCx<'_>,
         _hint: &Address,
     ) -> io::Result<Arc<dyn PacketSession>> {
+        if self.ws {
+            return Err(fail("socks5 over websocket UDP is not supported yet"));
+        }
         let mut control = self.link.open(cx).await?;
         let unspecified = Address::Socket(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0));
         let bound = client_handshake(&mut control, CMD_UDP_ASSOCIATE, &unspecified, self.user())
@@ -218,7 +222,10 @@ pub(crate) fn build(
     if tls.server_name.is_empty() {
         tls.server_name.clone_from(&opts.server);
     }
-    let link = simple_link(def, &opts.server, opts.port, &tls, ctx)?;
+    let link = match &opts.transport {
+        Transport::Ws(ws) => simple_ws_link(def, &opts.server, opts.port, &tls, ws, ctx)?,
+        _ => simple_link(def, &opts.server, opts.port, &tls, ctx)?,
+    };
     let auth = (!opts.username.is_empty()).then(|| (opts.username.clone(), opts.password.clone()));
     Ok(Arc::new(Socks5 {
         info: link.egress.info(
@@ -229,6 +236,7 @@ pub(crate) fn build(
         ),
         link,
         auth,
+        ws: matches!(opts.transport, Transport::Ws(_)),
     }))
 }
 
@@ -759,5 +767,303 @@ mod tests {
         })
         .await
         .expect("socks5 handshake over gun timed out");
+    }
+
+    /// What the fake WS-side SOCKS5 server does with the greeting.
+    #[derive(Clone, Copy)]
+    enum Login {
+        None,
+        Accept,
+        Reject,
+    }
+
+    /// Serves one SOCKS5 CONNECT on `io` and echoes one read; returns the requested target.
+    async fn serve_socks<S: AsyncRead + AsyncWrite + Unpin>(
+        io: &mut S,
+        login: Login,
+    ) -> Option<Address> {
+        let mut head = [0u8; 2];
+        io.read_exact(&mut head).await.unwrap();
+        let mut methods = vec![0u8; usize::from(head[1])];
+        io.read_exact(&mut methods).await.unwrap();
+        if matches!(login, Login::None) {
+            io.write_all(&[5, 0]).await.unwrap();
+        } else {
+            io.write_all(&[5, 2]).await.unwrap();
+            let mut ver_len = [0u8; 2];
+            io.read_exact(&mut ver_len).await.unwrap();
+            let mut name = vec![0u8; usize::from(ver_len[1])];
+            io.read_exact(&mut name).await.unwrap();
+            let mut plen = [0u8; 1];
+            io.read_exact(&mut plen).await.unwrap();
+            let mut pass = vec![0u8; usize::from(plen[0])];
+            io.read_exact(&mut pass).await.unwrap();
+            if matches!(login, Login::Reject) {
+                io.write_all(&[1, 1]).await.unwrap();
+                return None;
+            }
+            assert_eq!((&name[..], &pass[..]), (&b"user"[..], &b"pw"[..]));
+            io.write_all(&[1, 0]).await.unwrap();
+        }
+        let mut req = [0u8; 3];
+        io.read_exact(&mut req).await.unwrap();
+        assert_eq!(req, [5, 1, 0]);
+        let addr = SOCKS.read(io).await.unwrap();
+        io.write_all(&[5, 0, 0, 1, 10, 0, 0, 1, 0x1f, 0x90])
+            .await
+            .unwrap();
+        let mut data = [0u8; 4];
+        io.read_exact(&mut data).await.unwrap();
+        io.write_all(&data).await.unwrap();
+        io.flush().await.unwrap();
+        Some(addr)
+    }
+
+    /// A loopback websocket server at `path`; each connection (inside TLS when `acceptor` is
+    /// given) is served by `serve_socks`. Yields the port and a channel of what each connection
+    /// saw: the target, the TLS server name and the ALPN.
+    #[allow(clippy::disallowed_methods, reason = "a loopback listener")]
+    async fn ws_socks_server(
+        path: &str,
+        login: Login,
+        acceptor: Option<tokio_rustls::TlsAcceptor>,
+    ) -> (
+        u16,
+        tokio::sync::mpsc::UnboundedReceiver<(Option<Address>, Option<String>, Option<Vec<u8>>)>,
+    ) {
+        use concord_transport::server::{HttpCarriers, accept};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen_tx, seen_rx) = tokio::sync::mpsc::unbounded_channel();
+        let carriers = HttpCarriers {
+            ws_path: Some(path.to_string()),
+            ..Default::default()
+        };
+        tokio::spawn(async move {
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let (carriers, seen_tx) = (carriers.clone(), seen_tx.clone());
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let (stream_tx, mut stream_rx) = tokio::sync::mpsc::unbounded_channel();
+                    let on_stream: concord_transport::server::OnStream =
+                        Arc::new(move |stream, _auth| {
+                            let _ = stream_tx.send(stream);
+                        });
+                    let (outer, name, alpn): (BoxStream, _, _) = match acceptor {
+                        Some(acceptor) => {
+                            let tls = acceptor.accept(tcp).await.unwrap();
+                            let conn = tls.get_ref().1;
+                            let name = conn.server_name().map(str::to_string);
+                            let alpn = conn.alpn_protocol().map(<[u8]>::to_vec);
+                            (
+                                Box::new(tokio::io::BufStream::with_capacity(8192, 0, tls)),
+                                name,
+                                alpn,
+                            )
+                        }
+                        None => (Box::new(tcp), None, None),
+                    };
+                    accept(outer, &carriers, &crate::testing::test_tasks(), on_stream)
+                        .await
+                        .unwrap();
+                    let mut stream = stream_rx.recv().await.unwrap();
+                    let target = serve_socks(&mut stream, login).await;
+                    let _ = seen_tx.send((target, name, alpn));
+                });
+            }
+        });
+        (port, seen_rx)
+    }
+
+    async fn dial_and_echo(node: serde_json::Value) -> io::Result<Vec<u8>> {
+        let outbound = outbound(&node);
+        let env = test_env();
+        let cx = DialCx::new(&env, Initiator::Direct, None);
+        let mut stream = outbound
+            .connect(&cx, &Address::new("example.com", 443))
+            .await?;
+        stream.write_all(b"ping").await?;
+        stream.flush().await?;
+        let mut echo = [0u8; 4];
+        stream.read_exact(&mut echo).await?;
+        Ok(echo.to_vec())
+    }
+
+    #[tokio::test]
+    async fn connect_over_ws_carries_socks5_and_data() {
+        let (port, mut seen) = ws_socks_server("/custom-socks-ws", Login::None, None).await;
+        let echo = dial_and_echo(serde_json::json!({
+            "name": "s", "type": "socks5", "server": "127.0.0.1", "port": port,
+            "network": "ws", "ws-opts": {"path": "/custom-socks-ws"},
+        }))
+        .await
+        .unwrap();
+        assert_eq!(echo, b"ping");
+        let (target, ..) = seen.recv().await.unwrap();
+        assert_eq!(target, Some(Address::new("example.com", 443)));
+    }
+
+    #[tokio::test]
+    async fn connect_over_ws_with_password_auth() {
+        let (port, mut seen) = ws_socks_server("/custom-socks-ws", Login::Accept, None).await;
+        let echo = dial_and_echo(serde_json::json!({
+            "name": "s", "type": "socks5", "server": "127.0.0.1", "port": port,
+            "username": "user", "password": "pw",
+            "network": "ws", "ws-opts": {"path": "/custom-socks-ws"},
+        }))
+        .await
+        .unwrap();
+        assert_eq!(echo, b"ping");
+        let (target, ..) = seen.recv().await.unwrap();
+        assert_eq!(target, Some(Address::new("example.com", 443)));
+    }
+
+    #[tokio::test]
+    async fn a_rejected_password_over_ws_is_an_error() {
+        let (port, _seen) = ws_socks_server("/custom-socks-ws", Login::Reject, None).await;
+        let err = dial_and_echo(serde_json::json!({
+            "name": "s", "type": "socks5", "server": "127.0.0.1", "port": port,
+            "username": "user", "password": "pw",
+            "network": "ws", "ws-opts": {"path": "/custom-socks-ws"},
+        }))
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("SOCKS5 authentication failed"),
+            "{err}"
+        );
+    }
+
+    /// Dials a v2ray-http-upgrade node at a hand-rolled acceptor and returns the request head.
+    #[allow(clippy::disallowed_methods, reason = "a loopback listener")]
+    async fn upgrade_head(ws_opts: serde_json::Value) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut io, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                io.read_exact(&mut byte).await.unwrap();
+                head.push(byte[0]);
+            }
+            io.write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            serve_socks(&mut io, Login::None).await;
+            String::from_utf8(head).unwrap()
+        });
+        dial_and_echo(serde_json::json!({
+            "name": "s", "type": "socks5", "server": "127.0.0.1", "port": port,
+            "network": "ws", "ws-opts": ws_opts,
+        }))
+        .await
+        .unwrap();
+        server.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_ws_host_header_comes_from_ws_opts_or_the_server() {
+        let head = upgrade_head(serde_json::json!({
+            "path": "/custom-socks-ws", "v2ray-http-upgrade": true,
+            "headers": {"Host": "custom-websocket-host.test"},
+        }))
+        .await;
+        assert!(
+            head.starts_with("GET /custom-socks-ws HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert!(
+            head.contains("Host: custom-websocket-host.test\r\n"),
+            "{head}"
+        );
+
+        let head = upgrade_head(serde_json::json!({
+            "path": "/custom-socks-ws", "v2ray-http-upgrade": true,
+        }))
+        .await;
+        assert!(
+            head.starts_with("GET /custom-socks-ws HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert!(head.contains("Host: 127.0.0.1\r\n"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn a_tls_ws_node_uses_the_server_as_sni_and_no_alpn() {
+        let (config, _) = concord_test_support::localhost_tls(rustls::DEFAULT_VERSIONS);
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let (port, mut seen) =
+            ws_socks_server("/custom-socks-wss", Login::None, Some(acceptor)).await;
+        let echo = dial_and_echo(serde_json::json!({
+            "name": "s", "type": "socks5", "server": "localhost", "port": port,
+            "tls": true, "skip-cert-verify": true, "network": "ws",
+            "ws-opts": {"path": "/custom-socks-wss", "headers": {"Host": "cdn.example"}},
+        }))
+        .await
+        .unwrap();
+        assert_eq!(echo, b"ping");
+        let (target, name, alpn) = seen.recv().await.unwrap();
+        assert_eq!(target, Some(Address::new("example.com", 443)));
+        assert_eq!(name.as_deref(), Some("localhost"));
+        assert_eq!(alpn, None);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "a loopback listener")]
+    async fn udp_over_a_ws_node_is_refused() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let outbound = outbound(&serde_json::json!({
+            "name": "s", "type": "socks5", "server": "127.0.0.1", "port": port, "udp": true,
+            "network": "ws", "ws-opts": {"path": "/custom-socks-ws"},
+        }));
+        let env = test_env();
+        let cx = DialCx::new(&env, Initiator::Direct, None);
+        let err = outbound
+            .associate(&cx, &Address::new("203.0.113.9", 53))
+            .await
+            .err()
+            .expect("associate must fail");
+        assert_eq!(
+            err.to_string(),
+            "socks5 over websocket UDP is not supported yet"
+        );
+        let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(accepted.is_err(), "the server must see no connection");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "a loopback listener")]
+    async fn a_tcp_node_still_dials_plain_socks5() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut io, _) = listener.accept().await.unwrap();
+            let mut first = [0u8; 3];
+            io.read_exact(&mut first).await.unwrap();
+            assert_eq!(first, [5, 1, 0]);
+            io.write_all(&[5, 0]).await.unwrap();
+            let mut req = [0u8; 3];
+            io.read_exact(&mut req).await.unwrap();
+            SOCKS.read(&mut io).await.unwrap();
+            io.write_all(&[5, 0, 0, 1, 10, 0, 0, 1, 0x1f, 0x90])
+                .await
+                .unwrap();
+            let mut data = [0u8; 4];
+            io.read_exact(&mut data).await.unwrap();
+            io.write_all(&data).await.unwrap();
+        });
+        let echo = dial_and_echo(serde_json::json!({
+            "name": "s", "type": "socks5", "server": "127.0.0.1", "port": port, "network": "tcp",
+        }))
+        .await
+        .unwrap();
+        assert_eq!(echo, b"ping");
+        server.await.unwrap();
     }
 }
