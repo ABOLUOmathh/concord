@@ -83,16 +83,19 @@ class Release(unittest.TestCase):
         os.environ["GITHUB_REF_NAME"] += build
         Path("Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3"')
         Path("CHANGELOG.md").write_text("## Unreleased\nFuture\n## 1.2.3\n$(false)\n## 1.2.30\nOld")
-        Path("assets").mkdir()
+        shutil.copytree(ROOT / "assets", "assets")
+        publish = WORKFLOW.split("\n  publish:", 1)[1]
+        self.downloads = Path(re.search(r"^ +path: (\S+)$", publish, re.M)[1])
+        self.downloads.mkdir(exist_ok=True)
         targets = re.findall(r"^ +target: (.*)$", WORKFLOW, re.M)
         self.assertEqual(len(set(targets)), 8)
         sums = []
         for target in targets:
             for suffix in ((".exe", ".zip") if "windows" in target else ("", ".tar.gz")):
                 name = "concord-v1.2.3" + build.replace("+", ".") + "-" + target + suffix
-                Path("assets", name).write_bytes(name.encode())
+                (self.downloads / name).write_bytes(name.encode())
                 sums.append(hashlib.sha256(name.encode()).hexdigest() + "  " + name)
-        Path("assets/SHA256SUMS").write_text("\n".join(sums) + "\n")
+        (self.downloads / "SHA256SUMS").write_text("\n".join(sums) + "\n")
         self.releases = []
         self.writes = []
         self.partial = False
@@ -139,11 +142,16 @@ class Release(unittest.TestCase):
         self.assertIn("if: github.event_name == 'push' && github.ref_type == 'tag'\n    needs: checksums", WORKFLOW)
         with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
             self.assertRaises(SystemExit, self.publish)
-        file = next(Path("assets").glob("*.zip"))
+        extra = self.downloads / "unexpected"
+        extra.touch()
+        with self.assertRaisesRegex(SystemExit, "Unexpected release files"):
+            self.publish()
+        extra.unlink()
+        file = next(self.downloads.glob("*.zip"))
         file.write_bytes(b"broken")
         self.assertRaises(SystemExit, self.publish)
         file.unlink()
-        sums = Path("assets/SHA256SUMS")
+        sums = self.downloads / "SHA256SUMS"
         sums.write_text("".join(line for line in sums.read_text().splitlines(True) if file.name not in line))
         self.assertRaises(SystemExit, self.publish)
         self.assertFalse(self.writes)

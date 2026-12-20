@@ -50,7 +50,7 @@ chmod +x concord
 ```
 """
 
-root = Path("assets")
+root = Path("release-assets")
 names = set()
 for cpu in ("x86_64", "aarch64"):
     for system in ("unknown-linux-gnu", "unknown-linux-musl", "apple-darwin", "pc-windows-msvc"):
