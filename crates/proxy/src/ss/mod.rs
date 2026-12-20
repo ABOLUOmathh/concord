@@ -19,6 +19,7 @@ use concord_transport::{
 use shadowsocks::context::SharedContext;
 use shadowsocks::crypto::CipherKind;
 
+use self::blackstone::{BlackstoneKey, BlackstoneStream, strip_marker};
 use self::crypto::{ClientStream, SsKey, client_context, parse_method};
 use self::udp::SsUdp;
 use crate::ctx::{BuildCtx, BuildError, Clock};
@@ -36,6 +37,7 @@ struct Shadowsocks {
     context: SharedContext,
     uot: Option<u8>,
     clock: Clock,
+    blackstone: Option<Arc<BlackstoneKey>>,
 }
 
 impl Shadowsocks {
@@ -48,6 +50,21 @@ impl Shadowsocks {
             target,
         ))
     }
+
+    async fn open_blackstone(
+        &self,
+        cx: &DialCx<'_>,
+        key: &Arc<BlackstoneKey>,
+        target: Address,
+    ) -> io::Result<BlackstoneStream<BoxStream>> {
+        let stream = self.link.open(cx).await?;
+        Ok(BlackstoneStream::new(
+            stream,
+            key.clone(),
+            target,
+            self.clock.clone(),
+        ))
+    }
 }
 
 #[async_trait]
@@ -57,6 +74,10 @@ impl Outbound for Shadowsocks {
     }
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
+        if let Some(key) = &self.blackstone {
+            let stream = self.open_blackstone(cx, key, dst.clone()).await?;
+            return Ok(Box::new(Kick::new(stream)));
+        }
         Ok(Box::new(Kick::new(self.open(cx, dst).await?)))
     }
 
@@ -65,6 +86,16 @@ impl Outbound for Shadowsocks {
         cx: &DialCx<'_>,
         hint: &Address,
     ) -> io::Result<Arc<dyn PacketSession>> {
+        if let Some(key) = &self.blackstone {
+            let Some(version) = self.uot else {
+                return Err(io::Error::other(
+                    "ss2022 BLACKSTONE: native UDP is not implemented; enable udp-over-tcp",
+                ));
+            };
+            let target = uot::destination(version);
+            let stream = self.open_blackstone(cx, key, target).await?;
+            return uot::session(Box::new(stream), version, hint, self.link.tasks());
+        }
         if let Some(version) = self.uot {
             let stream = self.open(cx, &uot::destination(version)).await?;
             return uot::session(Box::new(stream), version, hint, self.link.tasks());
@@ -180,11 +211,16 @@ pub(crate) fn build(
     opts: &SsOpts,
     ctx: &BuildCtx,
 ) -> Result<Arc<dyn Outbound>, BuildError> {
-    if matches!(opts.cipher.as_str(), "chacha20" | "xchacha20") {
+    let (password, marked) = match strip_marker(&opts.cipher, &opts.password)? {
+        Some(rest) => (rest, true),
+        None => (opts.password.as_str(), false),
+    };
+    let selected = marked || opts.e;
+    if !selected && matches!(opts.cipher.as_str(), "chacha20" | "xchacha20") {
         return legacy::build(def, opts, ctx);
     }
     let kind = parse_method(&opts.cipher)?;
-    let key = SsKey::new(kind, &opts.password)?;
+    let key = SsKey::new(kind, password)?;
     if !key.identity_keys().is_empty()
         && matches!(
             kind,
@@ -209,6 +245,11 @@ pub(crate) fn build(
     );
     let version = uot_version(opts)?;
     let uot = opts.udp_over_tcp.then_some(version);
+    let blackstone = if selected {
+        Some(Arc::new(BlackstoneKey::new(&opts.cipher, password)?))
+    } else {
+        None
+    };
     Ok(Arc::new(Shadowsocks {
         info,
         link,
@@ -216,6 +257,7 @@ pub(crate) fn build(
         context: client_context(kind),
         uot,
         clock: ctx.clock.clone(),
+        blackstone,
     }))
 }
 
