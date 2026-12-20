@@ -1,3 +1,4 @@
+mod blackstone;
 mod chunk;
 pub(crate) mod crypto;
 mod legacy;
