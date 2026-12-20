@@ -111,13 +111,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for HeySocksStream<S> {
                 return Poll::Ready(Ok(()));
             }
             this.input.reserve(buf.remaining());
-            let n = ready!(tokio_util::io::poll_read_buf(
+            let n = match ready!(tokio_util::io::poll_read_buf(
                 Pin::new(&mut this.inner),
                 cx,
                 &mut this.input
-            ))?;
+            )) {
+                Ok(n) => n,
+                Err(err) => {
+                    return Poll::Ready(Err(io::Error::new(
+                        err.kind(),
+                        format!("xhttp: read server bootstrap: {err}"),
+                    )));
+                }
+            };
             if n == 0 {
-                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "xhttp: read server bootstrap: unexpected end of file",
+                )));
             }
             this.dec = this.reader.feed(&this.material, &mut this.input)?;
         }

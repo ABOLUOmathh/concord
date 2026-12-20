@@ -298,6 +298,32 @@ async fn server_eof_after_data_is_a_clean_eof() {
     .await;
 }
 
+#[tokio::test]
+async fn eof_during_the_server_bootstrap_is_named() {
+    let (listener, port) = listen().await;
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let (_, mut dec) = read_head(&mut sock, &server_material(PASSWORD)).await;
+        // Drain the destination so closing sends a FIN, not a reset.
+        read_plain(&mut sock, &mut dec, 15).await;
+        sock.write_all(&[7; 10]).await.unwrap();
+    });
+    let outbound = outbound(port, json!({})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let mut stream = outbound.connect(&cx, &example()).await.unwrap();
+        let err = stream.read(&mut [0; 16]).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert!(
+            err.to_string().contains("xhttp: read server bootstrap"),
+            "{err}"
+        );
+        server.await.unwrap();
+    })
+    .await;
+}
+
 #[test]
 fn uot_version_zero_is_current_not_legacy() {
     assert_eq!(uot_version(0), 2);
