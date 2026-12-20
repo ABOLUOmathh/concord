@@ -958,3 +958,50 @@ async fn a_working_profile_that_is_a_recipe_is_kept_as_it_was_written() {
     assert_eq!(mode(&control).await, TunnelMode::Rule);
     control.shutdown().await;
 }
+
+#[tokio::test]
+async fn preview_keeps_script_order_with_rules_last() {
+    let rig = Rig::new().await;
+    std::fs::write(
+        rig.home.join("order.js"),
+        r#"function main() {
+            return {mode: "rule", rules: ["MATCH,DIRECT"], proxies: [], dns: {enable: false}};
+        }"#,
+    )
+    .unwrap();
+    let preview = rig
+        .control
+        .profile_preview(ProfilePreviewParams {
+            compose: json!({"source": {"path": "source.yaml"}, "script": "order.js"}),
+            sections: vec![],
+            document: true,
+        })
+        .await
+        .unwrap();
+    let document = preview.document.unwrap();
+    let keys: Vec<_> = document
+        .lines()
+        .filter(|line| !line.starts_with(' '))
+        .filter_map(|line| line.split_once(':').map(|(key, _)| key))
+        .collect();
+    assert_eq!(keys, ["mode", "proxies", "dns", "rules"], "{document}");
+    assert!(document.contains("MATCH,DIRECT"));
+    rig.control.shutdown().await;
+}
+
+#[tokio::test]
+async fn preview_keeps_an_empty_mapping() {
+    let rig = Rig::new().await;
+    std::fs::write(rig.home.join("empty.yaml"), "{}").unwrap();
+    let preview = rig
+        .control
+        .profile_preview(ProfilePreviewParams {
+            compose: json!({"source": {"path": "empty.yaml"}}),
+            sections: vec![],
+            document: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(preview.document.unwrap().trim(), "{}");
+    rig.control.shutdown().await;
+}

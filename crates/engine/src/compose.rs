@@ -176,15 +176,13 @@ impl crate::Engine {
             let made =
                 in_home(&home, |reads| compose(reads, &recipe, None)).map_err(Failure::Compose)?;
             let projection = concord_config::compose::project(&made.document, &sections);
-            let (document, digest) = match concord_config::RawConfig::from_document(made.document) {
-                Ok(raw) => (
-                    whole.then(|| concord_config::raw_to_yaml(&raw)),
-                    Some(crate::apply::profile_digest(&crate::apply::host_text(&raw))),
-                ),
+            let document = whole.then(|| preview_yaml(&made.document));
+            let digest = match concord_config::RawConfig::from_document(made.document) {
+                Ok(raw) => Some(crate::apply::profile_digest(&crate::apply::host_text(&raw))),
                 Err(err) if whole => {
                     return Err(Failure::Compose(ComposeError::at(Stage::Load)(err)));
                 }
-                Err(_) => (None, None),
+                Err(_) => None,
             };
             Ok(Preview {
                 projection,
@@ -199,6 +197,20 @@ impl crate::Engine {
     pub fn set_started_from(&self, from: crate::StartedFrom) {
         *concord_common::sync::lock(&self.started_from) = from;
     }
+}
+
+fn preview_yaml(document: &ParsedDocument) -> String {
+    let mut out = String::new();
+    for (key, value) in &document.root {
+        concord_config::yaml::write_entry(&mut out, key, value);
+    }
+    if let Some(rules) = &document.rules {
+        concord_config::yaml::write_rules(&mut out, "rules", rules);
+    }
+    if out.is_empty() {
+        out.push_str("{}\n");
+    }
+    out
 }
 
 fn open(path: &str, err: std::io::Error) -> ConfigError {
