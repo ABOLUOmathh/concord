@@ -371,7 +371,9 @@ mod tests {
     fn padding_follows_the_payload_size() {
         let empty: Vec<usize> = (0..2000).map(|_| padding_len(0)).collect();
         assert!(empty.iter().all(|n| (1..=MAX_PADDING).contains(n)));
-        assert!(empty.contains(&MAX_PADDING));
+        // Reaching the upper bound is a chance event: with 20_000 uniform draws the miss
+        // probability is (899/900)^20000, about 2e-10.
+        assert!((0..20_000).any(|_| padding_len(0) == MAX_PADDING));
         assert!((0..2000).all(|_| padding_len(899) <= 1));
         assert!((0..2000).all(|_| padding_len(900) == 0));
         assert!((0..2000).all(|_| padding_len(65_526) == 0));
