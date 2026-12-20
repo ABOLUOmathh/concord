@@ -1,0 +1,298 @@
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use concord_common::{Address, DialCx, Initiator, Outbound};
+use concord_config::{Capabilities, ProxyParse, parse_proxy};
+use serde_json::{Value, json};
+use shadowsocks::crypto::v1::Cipher;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use super::frame::bootstrap;
+use super::material::{Material, Net};
+
+const PASSWORD: &str = "hunter2:03aabbcc";
+const FAKE_TCP: &str = "474554";
+
+fn example() -> Address {
+    Address::Domain("example.com".into(), 443)
+}
+
+async fn within<F: Future>(f: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(5), f)
+        .await
+        .expect("timed out")
+}
+
+fn node(port: u16, extra: Value) -> Value {
+    let node = json!({"name": "x", "type": "xhttp", "server": "127.0.0.1", "port": port,
+        "password": PASSWORD, "fake-net": {"tcp": FAKE_TCP}});
+    node.as_object()
+        .unwrap()
+        .clone()
+        .into_iter()
+        .chain(extra.as_object().unwrap().clone())
+        .collect()
+}
+
+fn outbound(port: u16, extra: Value) -> Result<Arc<dyn Outbound>, String> {
+    let node = node(port, extra);
+    let ProxyParse::Ok(def) =
+        parse_proxy(node.as_object().unwrap(), &Capabilities::full()).unwrap()
+    else {
+        panic!("quarantined")
+    };
+    let ctx = crate::ctx::BuildCtx::new(
+        concord_tls::TrustStore::new(b"", Vec::new()),
+        crate::testing::test_tasks(),
+    );
+    crate::build_outbound(&def, &ctx).map_err(|err| err.to_string())
+}
+
+fn env() -> concord_common::DialEnv {
+    crate::testing::test_env_with(Arc::new(crate::testing::LoopbackHop::default()))
+}
+
+async fn listen() -> (TcpListener, u16) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
+fn server_material(password: &str) -> Material {
+    Material::new("", password, &Default::default()).unwrap()
+}
+
+fn fill(buf: &mut [u8]) {
+    for (i, b) in buf.iter_mut().enumerate() {
+        *b = i as u8;
+    }
+}
+
+/// The client's bootstrap as a server reads it off the socket, with its decrypter.
+async fn read_head(sock: &mut TcpStream, m: &Material) -> (Vec<u8>, Cipher) {
+    let mut head = vec![0; 128 + 16 + 1];
+    sock.read_exact(&mut head).await.unwrap();
+    let rest = usize::from(head[144]) + 1 + 16;
+    head.resize(head.len() + rest, 0);
+    sock.read_exact(&mut head[145..]).await.unwrap();
+    let iv = head[head.len() - 16..].to_vec();
+    (head, m.ctr(&iv).unwrap())
+}
+
+async fn read_plain(sock: &mut TcpStream, dec: &mut Cipher, len: usize) -> Vec<u8> {
+    let mut buf = vec![0; len];
+    sock.read_exact(&mut buf).await.unwrap();
+    assert!(dec.decrypt_packet(&mut buf));
+    buf
+}
+
+/// The server's reply bootstrap followed by `data` under its keystream.
+fn reply(m: &Material, data: &[u8]) -> (Vec<u8>, Cipher) {
+    let (mut out, mut enc) = bootstrap(m, Net::Tcp, &mut fill).unwrap();
+    let mut body = data.to_vec();
+    enc.encrypt_packet(&mut body);
+    out.extend_from_slice(&body);
+    (out, enc)
+}
+
+#[tokio::test]
+async fn connect_sends_the_bootstrap_and_destination_at_once() {
+    let (listener, port) = listen().await;
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let m = server_material(PASSWORD);
+        let (head, mut dec) = read_head(&mut sock, &m).await;
+        let dest = read_plain(&mut sock, &mut dec, 15).await;
+        (head, dest, m.identity())
+    });
+    let outbound = outbound(port, json!({})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let _stream = outbound.connect(&cx, &example()).await.unwrap();
+        let (head, dest, identity) = server.await.unwrap();
+        assert_eq!(head.len(), 165);
+        assert_eq!(head[..3], [0x47, 0x45, 0x54]);
+        assert_eq!(head[128..144], identity);
+        assert_eq!(head[144..149], [3, 0xaa, 0xbb, 0xcc, 16]);
+        assert_eq!(dest, b"\x03\x0bexample.com\x01\xbb");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn data_round_trips_both_ways() {
+    let (listener, port) = listen().await;
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let m = server_material(PASSWORD);
+        let (_, mut dec) = read_head(&mut sock, &m).await;
+        read_plain(&mut sock, &mut dec, 15).await;
+        let sm = server_material("hunter2:021122");
+        let (mut out, mut enc) = bootstrap(&sm, Net::Tcp, &mut fill).unwrap();
+        sock.write_all(&out).await.unwrap();
+        out.clear();
+        let mut total = 0;
+        while total < 4 + 100 * 1024 {
+            let mut buf = vec![0; 8192];
+            let n = sock.read(&mut buf).await.unwrap();
+            assert!(n > 0);
+            buf.truncate(n);
+            assert!(dec.decrypt_packet(&mut buf));
+            enc.encrypt_packet(&mut buf);
+            sock.write_all(&buf).await.unwrap();
+            total += n;
+        }
+    });
+    let outbound = outbound(port, json!({})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let stream = outbound.connect(&cx, &example()).await.unwrap();
+        let (mut rd, mut wr) = tokio::io::split(stream);
+        let payload: Vec<u8> = (0..4 + 100 * 1024).map(|i| (i % 251) as u8).collect();
+        let sent = payload.clone();
+        let writer = async move {
+            wr.write_all(b"ping").await.unwrap();
+            wr.write_all(&sent[4..]).await.unwrap();
+            wr.flush().await.unwrap();
+            wr
+        };
+        let reader = async move {
+            let mut got = vec![0; 4];
+            rd.read_exact(&mut got).await.unwrap();
+            assert_eq!(got, b"ping");
+            got.resize(payload.len(), 0);
+            rd.read_exact(&mut got[4..]).await.unwrap();
+            assert_eq!(got[4..], payload[4..]);
+        };
+        let _ = tokio::join!(writer, reader);
+        server.await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_server_bootstrap_split_into_single_bytes_parses() {
+    let (listener, port) = listen().await;
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let m = server_material(PASSWORD);
+        read_head(&mut sock, &m).await;
+        let sm = server_material("hunter2:021122");
+        let (out, _) = reply(&sm, b"slow");
+        for byte in out {
+            sock.write_all(&[byte]).await.unwrap();
+            sock.flush().await.unwrap();
+        }
+        sock
+    });
+    let outbound = outbound(port, json!({})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let mut stream = outbound.connect(&cx, &example()).await.unwrap();
+        let mut got = [0; 4];
+        stream.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"slow");
+        drop(server.await.unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_wrong_server_identity_is_an_error() {
+    let (listener, port) = listen().await;
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        read_head(&mut sock, &server_material(PASSWORD)).await;
+        let other = server_material("other:021122");
+        let (out, _) = reply(&other, b"nope");
+        sock.write_all(&out).await.unwrap();
+        sock
+    });
+    let outbound = outbound(port, json!({})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let mut stream = outbound.connect(&cx, &example()).await.unwrap();
+        let mut got = [0; 4];
+        let err = stream.read_exact(&mut got).await.unwrap_err();
+        assert_eq!(err.to_string(), "xhttp: identity mismatch");
+        drop(server.await.unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_next_connection_sends_the_learned_session_blob() {
+    let (listener, port) = listen().await;
+    let server = tokio::spawn(async move {
+        let m = server_material(PASSWORD);
+        let (mut first, _) = listener.accept().await.unwrap();
+        read_head(&mut first, &m).await;
+        let (out, _) = reply(&server_material("hunter2:021122"), b"x");
+        first.write_all(&out).await.unwrap();
+        let (mut second, _) = listener.accept().await.unwrap();
+        let (head, _) = read_head(&mut second, &m).await;
+        (head, first)
+    });
+    let outbound = outbound(port, json!({})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let mut first = outbound.connect(&cx, &example()).await.unwrap();
+        let mut got = [0; 1];
+        first.read_exact(&mut got).await.unwrap();
+        let _second = outbound.connect(&cx, &example()).await.unwrap();
+        let (head, _first) = server.await.unwrap();
+        assert_eq!(head.len(), 128 + 16 + 3 + 1 + 16);
+        assert_eq!(head[144..148], [2, 0x11, 0x22, 16]);
+    })
+    .await;
+}
+
+#[test]
+fn h_is_refused() {
+    let err = outbound(1, json!({"h": "x"})).err().unwrap();
+    assert_eq!(err, "heysocks xhttp: option h is not supported");
+}
+
+#[test]
+fn a_bad_password_is_refused() {
+    let err = outbound(7, json!({"password": "nocolon"})).err().unwrap();
+    assert_eq!(
+        err,
+        "heysocks xhttp 127.0.0.1:7 initialize cipher: xhttp: password must contain key:session"
+    );
+}
+
+#[test]
+fn e_true_is_accepted() {
+    assert!(outbound(1, json!({"e": true})).is_ok());
+}
+
+#[tokio::test]
+async fn server_eof_after_data_is_a_clean_eof() {
+    let (listener, port) = listen().await;
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let (_, mut dec) = read_head(&mut sock, &server_material(PASSWORD)).await;
+        read_plain(&mut sock, &mut dec, 15).await;
+        let (out, _) = reply(&server_material("hunter2:021122"), b"bye");
+        sock.write_all(&out).await.unwrap();
+    });
+    let outbound = outbound(port, json!({})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let mut stream = outbound.connect(&cx, &example()).await.unwrap();
+        let mut all = Vec::new();
+        stream.read_to_end(&mut all).await.unwrap();
+        assert_eq!(all, b"bye");
+        server.await.unwrap();
+    })
+    .await;
+}

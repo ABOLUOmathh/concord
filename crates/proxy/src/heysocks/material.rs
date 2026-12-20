@@ -16,6 +16,7 @@ const MAX_FAKE: usize = 128;
 #[derive(Clone, Copy)]
 pub(super) enum Net {
     Tcp,
+    #[allow(dead_code, reason = "native UDP uses this in the UDP change")]
     Udp,
 }
 
