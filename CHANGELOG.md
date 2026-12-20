@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1
+
 ### Compatibility changes
 
 - Hosts must replace the top-level `profile` and `overlay` in `config.apply` with a `source`. Use `source.whole.path`
