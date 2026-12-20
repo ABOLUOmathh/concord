@@ -39,7 +39,7 @@ pub(super) fn smux_opts(f: &mut Fields<'_>, caps: &Capabilities) -> R<Option<Smu
     Ok(Some(out))
 }
 
-fn ws_opts(f: &mut Fields<'_>, upgrade: bool) -> R<WsOpts> {
+pub(super) fn ws_opts(f: &mut Fields<'_>, upgrade: bool) -> R<WsOpts> {
     let mut out = WsOpts::default();
     if let Some(mut o) = f.sub("ws-opts")? {
         out.path = o.string("path")?;

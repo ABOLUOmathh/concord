@@ -450,6 +450,8 @@ pub struct Socks5Opts {
     pub username: String,
     pub password: String,
     pub tls: TlsOpts,
+    /// `Tcp`, or `Ws` for a GOST-style SOCKS5-over-WebSocket server (`network: ws`).
+    pub transport: Transport,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

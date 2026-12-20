@@ -476,6 +476,13 @@ fn parse_anytls(f: &mut Fields<'_>, caps: &Capabilities) -> R<AnyTlsOpts> {
 
 fn parse_socks5(f: &mut Fields<'_>) -> R<Socks5Opts> {
     let (server, port) = server_port(f)?;
+    f.has("ws-opts");
+    let network = f.string("network")?;
+    let transport = match network.as_str() {
+        "" | "tcp" => Transport::Tcp,
+        "ws" => Transport::Ws(transport::ws_opts(f, false)?),
+        _ => return quarantine(format!("unsupported socks5 network: {network}")),
+    };
     let tls = TlsOpts {
         server_name: String::new(),
         ..plain_tls(f)?
@@ -486,6 +493,7 @@ fn parse_socks5(f: &mut Fields<'_>) -> R<Socks5Opts> {
         username: f.string("username")?,
         password: f.string("password")?,
         tls,
+        transport,
     })
 }
 
@@ -1360,6 +1368,85 @@ mod tests {
     #[test]
     fn ss_without_e_keeps_default() {
         assert!(!ss_opts(json!({})).e);
+    }
+
+    fn socks5_node(extra: Value) -> Value {
+        let mut node = json!({"name": "s", "type": "socks5", "server": "x", "port": 1});
+        node.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        node
+    }
+
+    fn socks5_opts(extra: Value) -> Socks5Opts {
+        match def(socks5_node(extra)).kind {
+            ProxyKind::Socks5(opts) => opts,
+            other => panic!("expected socks5, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn socks5_ws_network_parses() {
+        let opts = socks5_opts(json!({"network": "ws", "ws-opts": {
+            "path": "/custom-socks-ws", "headers": {"Host": "h.test"},
+            "max-early-data": 2048, "early-data-header-name": "Sec-WebSocket-Protocol",
+            "v2ray-http-upgrade": true, "v2ray-http-upgrade-fast-open": true}}));
+        let Transport::Ws(ws) = opts.transport else {
+            panic!("expected ws")
+        };
+        assert_eq!(ws.path, "/custom-socks-ws");
+        assert_eq!(ws.headers.get("Host").map(String::as_str), Some("h.test"));
+        assert_eq!(ws.max_early_data, 2048);
+        assert_eq!(ws.early_data_header_name, "Sec-WebSocket-Protocol");
+        assert!(ws.v2ray_http_upgrade && ws.v2ray_http_upgrade_fast_open);
+        assert!(
+            texts(&def(socks5_node(
+                json!({"network": "ws", "ws-opts": {"path": "/p"}})
+            )))
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn socks5_tcp_network_or_none_is_tcp() {
+        assert_eq!(socks5_opts(json!({})).transport, Transport::Tcp);
+        assert_eq!(
+            socks5_opts(json!({"network": "tcp"})).transport,
+            Transport::Tcp
+        );
+        assert_eq!(
+            socks5_opts(json!({"network": ""})).transport,
+            Transport::Tcp
+        );
+    }
+
+    #[test]
+    fn socks5_ws_opts_without_ws_network_is_quiet() {
+        let parsed = def(socks5_node(
+            json!({"network": "tcp", "ws-opts": {"path": "/p"}}),
+        ));
+        assert!(texts(&parsed).is_empty());
+        let ProxyKind::Socks5(opts) = parsed.kind else {
+            panic!()
+        };
+        assert_eq!(opts.transport, Transport::Tcp);
+    }
+
+    #[test]
+    fn socks5_unknown_network_is_refused() {
+        for net in ["grpc", "httpupgrade", "h2", "xhttp"] {
+            let err = quarantined(socks5_node(json!({"network": net})));
+            assert!(
+                err.contains(&format!("unsupported socks5 network: {net}")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn socks5_network_is_case_sensitive() {
+        let err = quarantined(socks5_node(json!({"network": "WS"})));
+        assert!(err.contains("unsupported socks5 network: WS"), "{err}");
     }
 }
 
