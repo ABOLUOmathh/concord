@@ -871,9 +871,13 @@ requests on a new connection before the tunnels) and its tunnel rotation are not
 the network changes, the node drops its HTTP/2 connections without a GOAWAY frame, where Chromium sends one first;
 HTTP/3 connections are closed with a CONNECTION_CLOSE.
 
-## Self-Compiled `linux-musl` Builds
+## `linux-musl` Builds
 
-Concord does not publish official `linux-musl` release binaries, and default builds keep the platform libc allocator.
+Official releases for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` enable jemalloc.
+They link musl dynamically so the core can load the Tailscale library from the release archive.
+Install the musl versions of `libstdc++.so.6` and `libgcc_s.so.1` (on Alpine, `apk add libstdc++ libgcc`).
+
+Direct Cargo builds keep the platform libc allocator by default.
 On `linux-musl`, `musl`'s `mallocng` provides no `malloc_trim` equivalent, so after config reloads and rule or geo
 updates Concord cannot ask the allocator to return freed pages to the OS unless an alternative allocator is selected.
 
