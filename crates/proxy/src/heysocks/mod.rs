@@ -65,6 +65,11 @@ impl Outbound for HeySocksXhttp {
         let session = UdpRelay::open(&self.link.egress, cx, server, codec, None).await?;
         Ok(Arc::new(session))
     }
+
+    /// Native datagrams carry no destination, so a session serves one; UoT packets carry one.
+    fn multi_destination_udp(&self) -> bool {
+        self.uot
+    }
 }
 
 pub(crate) fn build(

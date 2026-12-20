@@ -394,8 +394,27 @@ async fn native_udp_round_trips() {
     .await;
 }
 
+#[test]
+fn native_udp_is_one_destination_per_session() {
+    // Native datagrams carry no address, so the tunnel must keep one session per destination.
+    assert!(
+        !outbound(1, json!({"udp-over-tcp": false}))
+            .unwrap()
+            .multi_destination_udp()
+    );
+    // UoT packets carry an address each, so one session serves every destination.
+    assert!(
+        outbound(1, json!({"udp-over-tcp": true}))
+            .unwrap()
+            .multi_destination_udp()
+    );
+}
+
+/// Native datagrams carry no address: whatever the caller names, the server sees only the
+/// payload. The tunnel keeps one session per destination (see the test above); this reuses a
+/// session only to check the wire form.
 #[tokio::test]
-async fn native_udp_sends_no_destination() {
+async fn native_udp_datagrams_carry_no_address() {
     let (server, port) = udp_server().await;
     let outbound = outbound(port, json!({})).unwrap();
     let env = env();
