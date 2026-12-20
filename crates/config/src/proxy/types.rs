@@ -307,6 +307,8 @@ pub struct SsOpts {
     pub udp_over_tcp: bool,
     pub udp_over_tcp_version: u8,
     pub client_fingerprint: String,
+    /// Selects the BLACKSTONE variant of SS2022, as a `#BLACKSTONE` password suffix also does.
+    pub e: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

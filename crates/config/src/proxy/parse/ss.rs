@@ -69,6 +69,7 @@ pub(super) fn parse_ss(f: &mut Fields<'_>, caps: &Capabilities) -> R<SsOpts> {
         udp_over_tcp: f.boolean("udp-over-tcp")?,
         udp_over_tcp_version: u8::try_from(f.u32("udp-over-tcp-version")?).unwrap_or(0),
         client_fingerprint: f.string("client-fingerprint")?,
+        e: f.boolean("e")?,
     })
 }
 

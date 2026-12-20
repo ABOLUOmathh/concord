@@ -1328,6 +1328,39 @@ mod tests {
             "reality-opts": {"public-key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"}}));
         assert!(!opts.tls.reality.unwrap().support_x25519_mlkem768);
     }
+
+    fn ss_node(extra: Value) -> Value {
+        let mut node = json!({"name": "n", "type": "ss", "server": "127.0.0.1", "port": 443,
+            "cipher": "2022-blake3-aes-128-gcm",
+            "password": "EREREREREREREREREREREQ==:IiIiIiIiIiIiIiIiIiIiIg=="});
+        node.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        node
+    }
+
+    fn ss_opts(extra: Value) -> SsOpts {
+        match def(ss_node(extra)).kind {
+            ProxyKind::Ss(opts) => opts,
+            other => panic!("expected ss, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ss_e_option_parses() {
+        assert!(ss_opts(json!({"e": true})).e);
+        assert!(ss_opts(json!({"e": "true"})).e);
+    }
+
+    #[test]
+    fn ss_e_option_is_not_reported_as_ignored() {
+        assert!(texts(&def(ss_node(json!({"e": true})))).is_empty());
+    }
+
+    #[test]
+    fn ss_without_e_keeps_default() {
+        assert!(!ss_opts(json!({})).e);
+    }
 }
 
 #[cfg(test)]
