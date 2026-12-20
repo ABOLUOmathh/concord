@@ -839,3 +839,67 @@ fn vless_numeric_e_encodes_as_one() {
     node.insert("e".into(), json!(1));
     assert!(encode_link(&node).contains("e=1"));
 }
+
+const BLACKSTONE_LINK: &str = "ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206RVJFUkVSRVJFUkVSRVJFUkVSRVJFUT09OklpSWlJaUlpSWlJaUlpSWlJaUlpSWc9PSNCTEFDS1NUT05FQGV4YW1wbGUuY29tOjQ0Mw?uot=1#blackstone-uot";
+
+#[test]
+fn ss_full_base64_blackstone_keeps_marker_and_uot() {
+    let node = &decode_link(BLACKSTONE_LINK)[0];
+    assert_eq!(node["name"], "blackstone-uot");
+    assert_eq!(node["type"], "ss");
+    assert_eq!(node["server"], "example.com");
+    assert_eq!(node["port"], "443");
+    assert_eq!(node["cipher"], "2022-blake3-aes-128-gcm");
+    assert_eq!(
+        node["password"],
+        "EREREREREREREREREREREQ==:IiIiIiIiIiIiIiIiIiIiIg==#BLACKSTONE"
+    );
+    assert_eq!(node["udp"], true);
+    assert_eq!(node["udp-over-tcp"], true);
+}
+
+#[test]
+fn ss_full_base64_plain_still_parses() {
+    let node =
+        &decode_link("ss://YWVzLTEyOC1nY206cGFzc3dvcmQxMjNAZXhhbXBsZS5jb206ODM4OA#standard-ss")[0];
+    assert_eq!(node["name"], "standard-ss");
+    assert_eq!(node["server"], "example.com");
+    assert_eq!(node["port"], "8388");
+    assert_eq!(node["cipher"], "aes-128-gcm");
+    assert_eq!(node["password"], "password123");
+    assert!(node.get("udp-over-tcp").is_none());
+}
+
+#[test]
+fn ss_full_base64_password_may_hold_slashes() {
+    let nodes = decode_link(
+        "ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206Ly8vLy8vLy8vLy8vLy8vLy8vLy8vdz09OisvdjcrL3Y3Ky92NysvdjcrL3Y3K3c9PSNCTEFDS1NUT05FQGV4YW1wbGUuY29tOjQ0Mw#s",
+    );
+    let node = nodes.first().expect("the link reads");
+    assert_eq!(
+        node["password"],
+        "/////////////////////w==:+/v7+/v7+/v7+/v7+/v7+w==#BLACKSTONE"
+    );
+    assert_eq!(node["server"], "example.com");
+    assert_eq!(node["port"], "443");
+}
+
+#[test]
+fn ss_full_base64_ipv6_server() {
+    let nodes = decode_link("ss://YWVzLTEyOC1nY206cHdAWzo6MV06ODM4OA#v6");
+    let node = nodes.first().expect("the link reads");
+    assert_eq!(node["server"], "::1");
+    assert_eq!(node["port"], "8388");
+    assert_eq!(node["password"], "pw");
+}
+
+#[test]
+fn ss_blackstone_password_round_trips_through_encode() {
+    let node = decode_link(BLACKSTONE_LINK).remove(0);
+    let again = &decode_link(&encode_link(&node))[0];
+    assert_eq!(
+        again["password"],
+        "EREREREREREREREREREREQ==:IiIiIiIiIiIiIiIiIiIiIg==#BLACKSTONE"
+    );
+    assert_eq!(again["udp-over-tcp"], true);
+}

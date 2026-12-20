@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 
 use super::decode::{insert_text, into_map, text};
 use super::urlx::{
-    Link, decode_base64_std, decode_base64_url, query_pairs, try_decode_base64, unique_name,
+    Link, decode_base64_std, decode_base64_url, query_pairs, split_host_port, try_decode_base64,
+    unique_name,
 };
 use crate::Map;
 
@@ -51,10 +52,22 @@ pub(super) fn decode_ss(
         else {
             return;
         };
-        let Some(reparsed) = Link::parse(&format!("ss://{decoded}")) else {
+        let Some((userinfo, hostport)) = decoded.rsplit_once('@') else {
             return;
         };
-        link = reparsed;
+        let Some((cipher, password)) = userinfo.split_once(':') else {
+            return;
+        };
+        let Some((host, port)) = split_host_port(hostport) else {
+            return;
+        };
+        if host.is_empty() || port.is_empty() {
+            return;
+        }
+        link.user = Some(cipher.to_string());
+        link.password = Some(password.to_string());
+        link.host = host;
+        link.port = port;
     }
     let cipher_raw = link.username().to_string();
     let (mut cipher, mut password) = (cipher_raw.clone(), String::new());

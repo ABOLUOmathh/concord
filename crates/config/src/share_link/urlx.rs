@@ -216,7 +216,7 @@ impl Link {
     }
 }
 
-fn split_host_port(hostport: &str) -> Option<(String, String)> {
+pub(crate) fn split_host_port(hostport: &str) -> Option<(String, String)> {
     if let Some(rest) = hostport.strip_prefix('[') {
         let (host, after) = rest.split_once(']')?;
         return match after.strip_prefix(':') {
