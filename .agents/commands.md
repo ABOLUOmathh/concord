@@ -256,3 +256,19 @@ Run nothing else on the machine while a bench measures, and a full run only on a
 - Errors that name a symbol the source plainly has (stale metadata after parallel edits in one target): confirm the
   tree is clean, `find crates -name '*.rs' -exec touch {} +`, and rebuild. `cargo clean -p` on one crate is not enough.
   Any test or bench result taken in that state is rerun.
+
+### Preparing A Release
+
+Use Python 3.11 or newer and a clean checkout of the public `main` branch. Rehearse in a separate clone
+with its own tags and the candidate checked out as `main`. Keep development history on `dev` separate.
+Review the handwritten `## Unreleased` section, then run `tool/release.sh 0.1.1` with the next version.
+It updates workspace versions in the manifest and lockfile, archives the notes, commits the three files
+and creates an annotated local tag. Inspect the commit and tag before using the printed atomic push command.
+If a Git operation fails, inspect the worktree and refs before retrying. The script never resets changes.
+Carry the version and changelog changes back to development separately.
+
+A tag push publishes after all builds and checksums pass. For a rebuild use an annotated tag such as
+`v0.1.1+2` on a commit with the same workspace version and release notes. Manual dispatch only builds.
+Rerun a failed publish job to resume its draft. A public release is left alone. Run
+`python3 tool/test_release.py` for offline simulations and `actionlint .github/workflows/release.yaml`
+to check the workflow.
