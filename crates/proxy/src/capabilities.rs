@@ -30,6 +30,7 @@ fn minimal(kind: &str) -> Value {
             "cipher": "aes-128-cfb", "password": "p", "obfs": "plain", "protocol": "origin"
         }),
         "snell" => json!({"psk": "p"}),
+        "xhttp" => json!({"password": "k:00"}),
         "ssh" => json!({"username": "u", "password": "p"}),
         "mieru" => json!({"transport": "TCP", "username": "u", "password": "p"}),
         _ => json!({}),

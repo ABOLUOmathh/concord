@@ -48,6 +48,7 @@ fn build_kind(def: &ProxyDef, ctx: &BuildCtx) -> Result<Arc<dyn Outbound>, Build
         ProxyKind::AnyTls(opts) => crate::anytls::build(def, opts, ctx),
         ProxyKind::WireGuard(opts) => crate::wireguard::build(def, opts, ctx),
         ProxyKind::Masque(opts) => crate::masque::build(def, opts, ctx),
+        ProxyKind::HeySocksXhttp(_) => Err(BuildError::invalid("xhttp nodes cannot be dialed yet")),
         ProxyKind::Naive(opts) => crate::naive::build(def, opts, ctx),
         ProxyKind::OpenVpn(opts) => crate::openvpn::build(def, opts, ctx),
         ProxyKind::Ssr(opts) => crate::ssr::build(def, opts, ctx),

@@ -1,5 +1,7 @@
 mod gost_relay;
+mod heysocks;
 use self::gost_relay::gost_relay_opts;
+use self::heysocks::heysocks_xhttp_opts;
 mod ss;
 use self::ss::parse_ss;
 mod tls;
@@ -51,6 +53,7 @@ pub const T1_PROXY_TYPES: &[&str] = &[
     "rematch",
     "gost-relay",
     "naive",
+    "xhttp",
 ];
 pub const T2_PROXY_TYPES: &[&str] = &["tailscale", "easytier", "zerotier", "sudoku", "trusttunnel"];
 
@@ -206,6 +209,7 @@ fn parse_typed(
         "anytls" => ProxyKind::AnyTls(Box::new(parse_anytls(f, caps)?)),
         "socks5" => ProxyKind::Socks5(parse_socks5(f)?),
         "gost-relay" => ProxyKind::GostRelay(Box::new(gost_relay_opts(f)?)),
+        "xhttp" => ProxyKind::HeySocksXhttp(Box::new(heysocks_xhttp_opts(f)?)),
         "http" => ProxyKind::Http(parse_http(f)?),
         "wireguard" => ProxyKind::WireGuard(Box::new(parse_wireguard(f)?)),
         "masque" => ProxyKind::Masque(Box::new(masque::parse(f)?)),
@@ -1335,6 +1339,85 @@ mod tests {
         let opts = vless_opts(json!({"tls": true,
             "reality-opts": {"public-key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"}}));
         assert!(!opts.tls.reality.unwrap().support_x25519_mlkem768);
+    }
+
+    fn hs_node(extra: Value) -> Value {
+        let mut node =
+            json!({"name": "h", "type": "xhttp", "server": "x", "port": 1, "password": "k:00"});
+        node.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        node
+    }
+
+    fn hs_opts(extra: Value) -> HeySocksXhttpOpts {
+        match def(hs_node(extra)).kind {
+            ProxyKind::HeySocksXhttp(opts) => *opts,
+            other => panic!("expected xhttp, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn xhttp_type_parses_every_option() {
+        let node = hs_node(
+            json!({"cipher": "AES-128-CTR", "udp": true, "udp-over-tcp": true,
+            "udp-over-tcp-version": 2, "padding-len": "100-200",
+            "fake-net": {"tcp": "474554", "udp": ""}, "e": true, "h": ""}),
+        );
+        let parsed = def(node);
+        assert!(parsed.common.udp);
+        assert!(texts(&parsed).is_empty(), "{:?}", texts(&parsed));
+        let ProxyKind::HeySocksXhttp(o) = parsed.kind else {
+            panic!("expected xhttp");
+        };
+        assert_eq!((o.server.as_str(), o.port), ("x", 1));
+        assert_eq!(o.password, "k:00");
+        assert_eq!(o.cipher, "AES-128-CTR");
+        assert!(o.udp_over_tcp);
+        assert_eq!(o.udp_over_tcp_version, 2);
+        assert_eq!(o.padding_len, "100-200");
+        let net: Vec<_> = o.fake_net.iter().collect();
+        assert_eq!(
+            net,
+            vec![
+                (&"tcp".to_string(), &"474554".to_string()),
+                (&"udp".to_string(), &String::new())
+            ]
+        );
+        assert!(o.e);
+        assert_eq!(o.h, "");
+    }
+
+    #[test]
+    fn xhttp_defaults() {
+        let o = hs_opts(json!({}));
+        assert_eq!(o.cipher, "");
+        assert_eq!(o.udp_over_tcp_version, 0);
+        assert!(!o.udp_over_tcp);
+        assert!(o.fake_net.is_empty());
+        assert!(!o.e);
+        assert_eq!(o.h, "");
+    }
+
+    #[test]
+    fn xhttp_needs_a_password() {
+        let mut node = hs_node(json!({}));
+        node.as_object_mut().unwrap().remove("password");
+        let text = match parse(node) {
+            Ok(ProxyParse::Quarantined { reason, .. }) => reason,
+            Err(e) => e.to_string(),
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert!(text.contains("password"), "{text}");
+    }
+
+    #[test]
+    fn vless_with_network_xhttp_is_still_vless() {
+        let node = json!({"name": "v", "type": "vless", "server": "x", "port": 1,
+            "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811", "network": "xhttp"});
+        let ProxyKind::Vless(_) = def(node).kind else {
+            panic!("expected vless");
+        };
     }
 
     fn ss_node(extra: Value) -> Value {
