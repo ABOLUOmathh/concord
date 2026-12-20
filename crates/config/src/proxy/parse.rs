@@ -1420,6 +1420,49 @@ mod tests {
         };
     }
 
+    const XHTTP_UNUSED: &str =
+        "xhttp nodes carry xstream over plain TCP; their TLS/XHTTP form is not supported yet";
+
+    #[test]
+    fn xhttp_tls_form_keys_are_reported_ignored() {
+        let keys = [
+            "network",
+            "tls",
+            "alpn",
+            "client-fingerprint",
+            "servername",
+            "xhttp-opts",
+            "uuid",
+            "certificate",
+            "private-key",
+            "clover",
+            "encryption",
+            "skip-cert-verify",
+        ];
+        let parsed = def(hs_node(
+            json!({"network": "xhttp", "tls": true, "alpn": ["h2"],
+            "client-fingerprint": "chrome", "servername": "s.example",
+            "xhttp-opts": {"host": "h.example", "path": "/p"},
+            "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811",
+            "certificate": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+            "private-key": "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----",
+            "clover": 0, "encryption": "", "skip-cert-verify": false}),
+        ));
+        assert_eq!(
+            texts(&parsed),
+            keys.map(|k| format!("{k} is ignored: {XHTTP_UNUSED}"))
+        );
+        assert!(matches!(parsed.kind, ProxyKind::HeySocksXhttp(_)));
+    }
+
+    #[test]
+    fn xhttp_subscription_node_has_no_notes() {
+        let parsed = def(hs_node(json!({"cipher": "aes-128-ctr", "udp": true,
+            "udp-over-tcp": true, "udp-over-tcp-version": 0, "padding-len": "8-64",
+            "fake-net": {"tcp": "474554", "udp": "deadbeef"}, "e": true})));
+        assert!(texts(&parsed).is_empty(), "{:?}", texts(&parsed));
+    }
+
     fn ss_node(extra: Value) -> Value {
         let mut node = json!({"name": "n", "type": "ss", "server": "127.0.0.1", "port": 443,
             "cipher": "2022-blake3-aes-128-gcm",

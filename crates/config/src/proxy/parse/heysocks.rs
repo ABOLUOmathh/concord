@@ -1,6 +1,30 @@
 use super::*;
 
+/// Keys a server-injected node may carry for its TLS/XHTTP form; this core carries xstream over plain TCP.
+const UNUSED_KEYS: &[&str] = &[
+    "network",
+    "tls",
+    "alpn",
+    "client-fingerprint",
+    "servername",
+    "xhttp-opts",
+    "uuid",
+    "certificate",
+    "private-key",
+    "clover",
+    "encryption",
+    "skip-cert-verify",
+];
+
 pub(super) fn heysocks_xhttp_opts(f: &mut Fields<'_>) -> R<HeySocksXhttpOpts> {
+    for key in UNUSED_KEYS {
+        if f.has(key) {
+            f.note_skipped(
+                key,
+                "xhttp nodes carry xstream over plain TCP; their TLS/XHTTP form is not supported yet",
+            );
+        }
+    }
     let (server, port) = server_port(f)?;
     Ok(HeySocksXhttpOpts {
         server,
