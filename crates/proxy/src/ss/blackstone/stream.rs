@@ -10,13 +10,13 @@ use rand::RngExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::frame::{
-    MAX_PAYLOAD, Reader, Session, first_flight, first_take, padding_len, seal_chunk,
+    MAX_PAYLOAD, Reader, Session, TAG_LEN, first_flight, first_take, padding_len, seal_chunk,
 };
 use super::key::BlackstoneKey;
 use crate::addr_codec::SOCKS;
 use crate::ctx::Clock;
 
-const READ_CHUNK: usize = 16 * 1024;
+const READ_CHUNK: usize = MAX_PAYLOAD + TAG_LEN;
 
 /// A BLACKSTONE SS2022 client stream: the request header rides the first write.
 pub(crate) struct BlackstoneStream<S> {

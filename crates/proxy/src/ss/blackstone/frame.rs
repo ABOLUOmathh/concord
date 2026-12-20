@@ -240,7 +240,7 @@ impl Reader {
     fn header(&self, header: &[u8]) -> io::Result<Step> {
         let kind = header.first().copied().unwrap_or_default();
         if kind != SERVER_STREAM {
-            return Err(invalid_data(format_args!(
+            return Err(invalid_data(format!(
                 "response header type {kind}, want {SERVER_STREAM}"
             )));
         }

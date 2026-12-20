@@ -20,14 +20,12 @@ pub(crate) fn strip_marker<'a>(
         return Ok(None);
     };
     if cipher != METHOD {
-        return Err(invalid(format_args!(
+        return Err(invalid(format!(
             "{MARKER} marker is only supported with {METHOD}"
         )));
     }
     if rest.is_empty() {
-        return Err(invalid(format_args!(
-            "empty password before {MARKER} marker"
-        )));
+        return Err(invalid(format!("empty password before {MARKER} marker")));
     }
     Ok(Some(rest))
 }
@@ -45,7 +43,7 @@ pub(crate) struct BlackstoneKey {
 impl BlackstoneKey {
     pub(crate) fn new(cipher: &str, password: &str) -> Result<Self, BuildError> {
         if cipher != METHOD {
-            return Err(invalid(format_args!("unsupported cipher {cipher:?}")));
+            return Err(invalid(format!("unsupported cipher {cipher:?}")));
         }
         if password.split(':').count() < 2 {
             return Err(invalid(
@@ -56,11 +54,11 @@ impl BlackstoneKey {
             .split(':')
             .enumerate()
             .map(|(i, part)| {
-                let bytes = STANDARD.decode(part).map_err(|_| {
-                    invalid(format_args!("password component {i} is not strict Base64"))
-                })?;
+                let bytes = STANDARD
+                    .decode(part)
+                    .map_err(|_| invalid(format!("password component {i} is not strict Base64")))?;
                 <[u8; 16]>::try_from(bytes.as_slice()).map_err(|_| {
-                    invalid(format_args!(
+                    invalid(format!(
                         "password component {i} decoded to {} bytes, want 16",
                         bytes.len()
                     ))
