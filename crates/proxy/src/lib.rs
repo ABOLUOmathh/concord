@@ -21,6 +21,7 @@ mod masque;
 mod mieru;
 mod naive;
 mod node;
+mod onesocks;
 mod openvpn;
 mod quic;
 mod reject;

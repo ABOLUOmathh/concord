@@ -2,7 +2,7 @@
 //! `transport/heysocks/xhttp`.
 
 mod frame;
-mod material;
+pub(crate) mod material;
 mod stream;
 #[cfg(test)]
 mod tests;

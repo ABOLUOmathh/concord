@@ -32,7 +32,7 @@ fn invalid(message: impl std::fmt::Display) -> BuildError {
 }
 
 /// OpenSSL `EVP_BytesToKey` with MD5, one round, no salt.
-pub(super) fn kdf(password: &str, len: usize) -> Vec<u8> {
+pub(crate) fn kdf(password: &str, len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len + 16);
     let mut prev: Vec<u8> = Vec::new();
     while out.len() < len {
