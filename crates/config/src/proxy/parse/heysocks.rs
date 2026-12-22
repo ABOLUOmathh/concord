@@ -39,3 +39,18 @@ pub(super) fn heysocks_xhttp_opts(f: &mut Fields<'_>) -> R<HeySocksXhttpOpts> {
         h: f.string("h")?,
     })
 }
+
+pub(super) fn onesocks_opts(f: &mut Fields<'_>) -> R<OneSocksOpts> {
+    f.ignore("h", "onesocks nodes never read option h");
+    let (server, port) = server_port(f)?;
+    Ok(OneSocksOpts {
+        server,
+        port,
+        password: f.req_string("password")?,
+        cipher: f.string("cipher")?,
+        udp_over_tcp: f.boolean("udp-over-tcp")?,
+        udp_over_tcp_version: f.u32("udp-over-tcp-version")?,
+        padding_len: f.string("padding-len")?,
+        e: f.boolean("e")?,
+    })
+}

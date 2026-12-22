@@ -1,3 +1,4 @@
+use super::heysocks::{HeySocksXhttpOpts, OneSocksOpts};
 use indexmap::IndexMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -246,21 +247,6 @@ pub struct GostRelayOpts {
     pub username: String,
     pub password: String,
     pub tls: TlsOpts,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HeySocksXhttpOpts {
-    pub server: String,
-    pub port: u16,
-    pub password: String,
-    /// `""` when absent; the proxy crate defaults it.
-    pub cipher: String,
-    pub udp_over_tcp: bool,
-    pub udp_over_tcp_version: u8,
-    pub padding_len: String,
-    pub fake_net: IndexMap<String, String>,
-    pub e: bool,
-    pub h: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -690,6 +676,7 @@ pub enum ProxyKind {
     Socks5(Socks5Opts),
     GostRelay(Box<GostRelayOpts>),
     HeySocksXhttp(Box<HeySocksXhttpOpts>),
+    OneSocks(Box<OneSocksOpts>),
     Http(HttpProxyOpts),
     WireGuard(Box<WireGuardOpts>),
     Masque(Box<MasqueOpts>),
@@ -720,6 +707,7 @@ impl ProxyKind {
             ProxyKind::Socks5(_) => "socks5",
             ProxyKind::GostRelay(_) => "gost-relay",
             ProxyKind::HeySocksXhttp(_) => "xhttp",
+            ProxyKind::OneSocks(_) => "onesocks",
             ProxyKind::Http(_) => "http",
             ProxyKind::WireGuard(_) => "wireguard",
             ProxyKind::Masque(_) => "masque",
@@ -754,6 +742,7 @@ impl ProxyKind {
             ProxyKind::Socks5(o) => Some((&o.server, o.port)),
             ProxyKind::GostRelay(o) => Some((&o.server, o.port)),
             ProxyKind::HeySocksXhttp(o) => Some((&o.server, o.port)),
+            ProxyKind::OneSocks(o) => Some((&o.server, o.port)),
             ProxyKind::Http(o) => Some((&o.server, o.port)),
             ProxyKind::Hysteria(o) => Some((&o.server, o.port)),
             ProxyKind::Ssr(o) => Some((&o.server, o.port)),

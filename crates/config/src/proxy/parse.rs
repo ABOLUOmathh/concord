@@ -1,7 +1,7 @@
 mod gost_relay;
 mod heysocks;
 use self::gost_relay::gost_relay_opts;
-use self::heysocks::heysocks_xhttp_opts;
+use self::heysocks::{heysocks_xhttp_opts, onesocks_opts};
 mod ss;
 use self::ss::parse_ss;
 mod tls;
@@ -21,6 +21,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use indexmap::IndexMap;
 use serde_json::Value;
 
+use super::heysocks::{HeySocksXhttpOpts, OneSocksOpts};
 use super::types::*;
 use crate::Map;
 use crate::error::{ConfigError, Result};
@@ -54,6 +55,7 @@ pub const T1_PROXY_TYPES: &[&str] = &[
     "gost-relay",
     "naive",
     "xhttp",
+    "onesocks",
 ];
 pub const T2_PROXY_TYPES: &[&str] = &["tailscale", "easytier", "zerotier", "sudoku", "trusttunnel"];
 
@@ -210,6 +212,7 @@ fn parse_typed(
         "socks5" => ProxyKind::Socks5(parse_socks5(f)?),
         "gost-relay" => ProxyKind::GostRelay(Box::new(gost_relay_opts(f)?)),
         "xhttp" => ProxyKind::HeySocksXhttp(Box::new(heysocks_xhttp_opts(f)?)),
+        "onesocks" => ProxyKind::OneSocks(Box::new(onesocks_opts(f)?)),
         "http" => ProxyKind::Http(parse_http(f)?),
         "wireguard" => ProxyKind::WireGuard(Box::new(parse_wireguard(f)?)),
         "masque" => ProxyKind::Masque(Box::new(masque::parse(f)?)),
@@ -1409,6 +1412,81 @@ mod tests {
             other => panic!("expected a refusal, got {other:?}"),
         };
         assert!(text.contains("password"), "{text}");
+    }
+
+    fn os_node(extra: Value) -> Value {
+        let mut node =
+            json!({"name": "o", "type": "onesocks", "server": "x", "port": 1, "password": "p"});
+        node.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        node
+    }
+
+    fn os_opts(extra: Value) -> OneSocksOpts {
+        match def(os_node(extra)).kind {
+            ProxyKind::OneSocks(opts) => *opts,
+            other => panic!("expected onesocks, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn onesocks_type_parses_every_option() {
+        let parsed = def(os_node(
+            json!({"cipher": "AES-256-CTR", "udp": true, "udp-over-tcp": true,
+            "udp-over-tcp-version": 2, "padding-len": "8-64", "e": true}),
+        ));
+        assert!(parsed.common.udp);
+        assert!(texts(&parsed).is_empty(), "{:?}", texts(&parsed));
+        let ProxyKind::OneSocks(o) = parsed.kind else {
+            panic!("expected onesocks");
+        };
+        assert_eq!((o.server.as_str(), o.port), ("x", 1));
+        assert_eq!(o.password, "p");
+        assert_eq!(o.cipher, "AES-256-CTR");
+        assert!(o.udp_over_tcp);
+        assert_eq!(o.udp_over_tcp_version, 2);
+        assert_eq!(o.padding_len, "8-64");
+        assert!(o.e);
+    }
+
+    #[test]
+    fn onesocks_defaults() {
+        let o = os_opts(json!({}));
+        assert_eq!(o.cipher, "");
+        assert_eq!(o.udp_over_tcp_version, 0);
+        assert!(!o.udp_over_tcp);
+        assert_eq!(o.padding_len, "");
+        assert!(!o.e);
+    }
+
+    #[test]
+    fn onesocks_needs_a_password() {
+        let mut node = os_node(json!({}));
+        node.as_object_mut().unwrap().remove("password");
+        let text = match parse(node) {
+            Ok(ProxyParse::Quarantined { reason, .. }) => reason,
+            Err(e) => e.to_string(),
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert!(text.contains("password"), "{text}");
+    }
+
+    #[test]
+    fn onesocks_keeps_a_large_uot_version() {
+        let o = os_opts(json!({"udp-over-tcp-version": 256}));
+        assert_eq!(o.udp_over_tcp_version, 256);
+    }
+
+    #[test]
+    fn onesocks_h_is_reported_only_when_set() {
+        let set = def(os_node(json!({"h": "x"})));
+        assert_eq!(
+            texts(&set),
+            vec!["h is ignored: onesocks nodes never read option h".to_string()]
+        );
+        let empty = def(os_node(json!({"h": ""})));
+        assert!(texts(&empty).is_empty(), "{:?}", texts(&empty));
     }
 
     #[test]

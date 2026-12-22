@@ -31,6 +31,7 @@ fn minimal(kind: &str) -> Value {
         }),
         "snell" => json!({"psk": "p"}),
         "xhttp" => json!({"password": "k:00"}),
+        "onesocks" => json!({"password": "p"}),
         "ssh" => json!({"username": "u", "password": "p"}),
         "mieru" => json!({"transport": "TCP", "username": "u", "password": "p"}),
         _ => json!({}),

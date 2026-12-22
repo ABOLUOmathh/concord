@@ -536,7 +536,8 @@
       "rematch",
       "gost-relay",
       "naive",
-      "xhttp"
+      "xhttp",
+      "onesocks"
     ],
     "t2": [
       "tailscale",
