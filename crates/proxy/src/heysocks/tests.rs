@@ -20,7 +20,7 @@ fn example() -> Address {
     Address::Domain("example.com".into(), 443)
 }
 
-async fn within<F: Future>(f: F) -> F::Output {
+pub(crate) async fn within<F: Future>(f: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(5), f)
         .await
         .expect("timed out")
@@ -51,11 +51,11 @@ fn outbound(port: u16, extra: Value) -> Result<Arc<dyn Outbound>, String> {
     crate::build_outbound(&def, &ctx).map_err(|err| err.to_string())
 }
 
-fn env() -> concord_common::DialEnv {
+pub(crate) fn env() -> concord_common::DialEnv {
     crate::testing::test_env_with(Arc::new(crate::testing::LoopbackHop::default()))
 }
 
-async fn listen() -> (TcpListener, u16) {
+pub(crate) async fn listen() -> (TcpListener, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     (listener, port)

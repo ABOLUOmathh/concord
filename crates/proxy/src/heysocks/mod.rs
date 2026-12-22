@@ -3,9 +3,9 @@
 
 mod frame;
 pub(crate) mod material;
-mod stream;
+pub(crate) mod stream;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod udp;
 
 use std::io;

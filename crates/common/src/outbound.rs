@@ -48,6 +48,7 @@ pub enum OutboundKind {
     ShadowQuic,
     Naive,
     HeySocksXhttp,
+    OneSocks,
 }
 
 impl OutboundKind {
@@ -83,6 +84,7 @@ impl OutboundKind {
             OutboundKind::ShadowQuic => "ShadowQuic",
             OutboundKind::Naive => "Naive",
             OutboundKind::HeySocksXhttp => "HeySocksXHTTP",
+            OutboundKind::OneSocks => "OneSocks",
         }
     }
 
@@ -123,7 +125,8 @@ impl OutboundKind {
             | OutboundKind::AnyTls
             | OutboundKind::ShadowQuic
             | OutboundKind::Naive
-            | OutboundKind::HeySocksXhttp => false,
+            | OutboundKind::HeySocksXhttp
+            | OutboundKind::OneSocks => false,
         }
     }
 }
