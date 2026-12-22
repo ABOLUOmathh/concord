@@ -707,7 +707,7 @@ impl ProxyKind {
             ProxyKind::Socks5(_) => "socks5",
             ProxyKind::GostRelay(_) => "gost-relay",
             ProxyKind::HeySocksXhttp(_) => "xhttp",
-            ProxyKind::OneSocks(_) => "onesocks",
+            ProxyKind::OneSocks(_) => "os",
             ProxyKind::Http(_) => "http",
             ProxyKind::WireGuard(_) => "wireguard",
             ProxyKind::Masque(_) => "masque",

@@ -537,6 +537,7 @@
       "gost-relay",
       "naive",
       "xhttp",
+      "os",
       "onesocks"
     ],
     "t2": [

@@ -31,7 +31,7 @@ fn minimal(kind: &str) -> Value {
         }),
         "snell" => json!({"psk": "p"}),
         "xhttp" => json!({"password": "k:00"}),
-        "onesocks" => json!({"password": "p"}),
+        "os" | "onesocks" => json!({"password": "p"}),
         "ssh" => json!({"username": "u", "password": "p"}),
         "mieru" => json!({"transport": "TCP", "username": "u", "password": "p"}),
         _ => json!({}),
@@ -58,7 +58,9 @@ fn every_advertised_type_gets_past_unsupported() {
         let Ok(ProxyParse::Ok(def)) = parse_proxy(map, &caps) else {
             panic!("{kind}: the minimal config does not parse");
         };
-        assert_eq!(def.kind.type_name(), kind);
+        // "onesocks" is sing-box's name for the canonical "os".
+        let canonical = if kind == "onesocks" { "os" } else { kind };
+        assert_eq!(def.kind.type_name(), canonical);
         if let Err(err) = build_outbound(&def, &ctx) {
             assert!(!err.is_unsupported(), "{kind}: {err}");
         }

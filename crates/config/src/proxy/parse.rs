@@ -55,6 +55,7 @@ pub const T1_PROXY_TYPES: &[&str] = &[
     "gost-relay",
     "naive",
     "xhttp",
+    "os",
     "onesocks",
 ];
 pub const T2_PROXY_TYPES: &[&str] = &["tailscale", "easytier", "zerotier", "sudoku", "trusttunnel"];
@@ -212,7 +213,7 @@ fn parse_typed(
         "socks5" => ProxyKind::Socks5(parse_socks5(f)?),
         "gost-relay" => ProxyKind::GostRelay(Box::new(gost_relay_opts(f)?)),
         "xhttp" => ProxyKind::HeySocksXhttp(Box::new(heysocks_xhttp_opts(f)?)),
-        "onesocks" => ProxyKind::OneSocks(Box::new(onesocks_opts(f)?)),
+        "os" | "onesocks" => ProxyKind::OneSocks(Box::new(onesocks_opts(f)?)),
         "http" => ProxyKind::Http(parse_http(f)?),
         "wireguard" => ProxyKind::WireGuard(Box::new(parse_wireguard(f)?)),
         "masque" => ProxyKind::Masque(Box::new(masque::parse(f)?)),
@@ -1416,7 +1417,7 @@ mod tests {
 
     fn os_node(extra: Value) -> Value {
         let mut node =
-            json!({"name": "o", "type": "onesocks", "server": "x", "port": 1, "password": "p"});
+            json!({"name": "o", "type": "os", "server": "x", "port": 1, "password": "p"});
         node.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
@@ -1448,6 +1449,33 @@ mod tests {
         assert_eq!(o.udp_over_tcp_version, 2);
         assert_eq!(o.padding_len, "8-64");
         assert!(o.e);
+    }
+
+    #[test]
+    fn os_type_parses_the_mihomo_node() {
+        let mut node = json!({"name": "n", "type": "os", "server": "s.example", "port": 5601,
+            "cipher": "aes-128-ctr", "password": "0123456789abcdef0123456789abcdef",
+            "udp": true, "udp-over-tcp": true, "padding-len": "8-64", "e": true});
+        let parsed = def(node.take());
+        assert_eq!(parsed.kind.type_name(), "os");
+        assert!(parsed.common.udp);
+        assert!(texts(&parsed).is_empty(), "{:?}", texts(&parsed));
+        let ProxyKind::OneSocks(o) = parsed.kind else {
+            panic!("expected onesocks");
+        };
+        assert_eq!((o.server.as_str(), o.port), ("s.example", 5601));
+        assert_eq!(o.password, "0123456789abcdef0123456789abcdef");
+        assert_eq!(o.cipher, "aes-128-ctr");
+        assert!(o.udp_over_tcp);
+        assert_eq!(o.padding_len, "8-64");
+        assert!(o.e);
+    }
+
+    #[test]
+    fn onesocks_alias_parses_too() {
+        let mut node = os_node(json!({}));
+        node["type"] = json!("onesocks");
+        assert!(matches!(def(node).kind, ProxyKind::OneSocks(_)));
     }
 
     #[test]
