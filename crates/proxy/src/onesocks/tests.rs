@@ -468,13 +468,19 @@ fn open_names_the_source_failures() {
 
 #[test]
 fn encode_prepends_into_a_default_headroom_buffer() {
-    let udp = OneSocksUdp::new(Arc::new(key()), Padding::parse("250-251").unwrap());
-    let dst = Address::new("2001:db8::1", 443);
+    let udp = OneSocksUdp::new(Arc::new(key()), Padding::parse("255-256").unwrap());
+    let dst = Address::Domain("d".repeat(255).into(), 443);
     let mut pkt = PacketBuf::take();
     pkt.extend_from_slice(b"payload");
     udp.encode(&mut pkt, &dst).unwrap();
+    // The framing must outgrow the default headroom, or prepend never relocates.
+    assert!(
+        pkt.as_slice().len() - 7 > PacketBuf::DEFAULT_HEADROOM,
+        "framing {}",
+        pkt.as_slice().len() - 7
+    );
     assert_eq!(read_datagram(pkt.as_slice()), (dst, b"payload".to_vec()));
-    assert_eq!(pkt.as_slice()[1], 250);
+    assert_eq!(pkt.as_slice()[1], 255);
     // The codec's own opener reads what its encoder wrote.
     let mut back = PacketBuf::take();
     back.extend_from_slice(b"x");
