@@ -18,7 +18,6 @@ use concord_common::{
 use concord_config::proxy::{HeySocksXhttpOpts, ProxyDef, TlsOpts};
 
 use self::material::Material;
-use self::stream::HeySocksStream;
 use self::udp::{HeySocksUdp, uot_version};
 use crate::ctx::{BuildCtx, BuildError};
 use crate::dgram::UdpRelay;
@@ -43,7 +42,7 @@ impl Outbound for HeySocksXhttp {
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let inner = self.link.open(cx).await?;
-        let stream = HeySocksStream::open(inner, self.material.clone(), dst).await?;
+        let stream = stream::open(inner, self.material.clone(), dst).await?;
         Ok(Box::new(stream))
     }
 
@@ -56,8 +55,7 @@ impl Outbound for HeySocksXhttp {
             let version = uot_version(self.uot_version);
             let inner = self.link.open(cx).await?;
             let stream =
-                HeySocksStream::open(inner, self.material.clone(), &uot::destination(version))
-                    .await?;
+                stream::open(inner, self.material.clone(), &uot::destination(version)).await?;
             return uot::session(Box::new(stream), version, hint, self.link.tasks());
         }
         let server = self.link.server_socket(cx).await?;
