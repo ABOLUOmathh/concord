@@ -237,10 +237,22 @@ fn build_refuses_bad_options() {
             json!({"udp-over-tcp": true, "udp-over-tcp-version": 3}),
             "onesocks 127.0.0.1:1 unsupported udp-over-tcp-version 3",
         ),
+        (
+            json!({"cipher": "rc4", "udp-over-tcp": true, "udp-over-tcp-version": 3}),
+            "onesocks 127.0.0.1:1 unsupported udp-over-tcp-version 3",
+        ),
+        (
+            json!({"cipher": "rc4", "padding-len": "5"}),
+            "onesocks 127.0.0.1:1 parse padding-len: onesocks: padding-len must be like xx-xx",
+        ),
     ];
     for (extra, want) in cases {
         let err = outbound(1, extra.clone()).err().unwrap_or_default();
         assert_eq!(err, want, "{extra}");
     }
     assert!(outbound(1, json!({"udp-over-tcp-version": 3})).is_ok());
+    for version in 0..=2 {
+        let extra = json!({"udp-over-tcp": true, "udp-over-tcp-version": version});
+        assert!(outbound(1, extra).is_ok(), "version {version}");
+    }
 }

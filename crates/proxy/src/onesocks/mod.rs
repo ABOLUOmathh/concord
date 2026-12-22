@@ -86,16 +86,16 @@ pub(crate) fn build(
     ctx: &BuildCtx,
 ) -> Result<Arc<dyn Outbound>, BuildError> {
     let at = format!("onesocks {}:{}", opts.server, opts.port);
-    let key = Key::new(&opts.cipher, &opts.password)
-        .map_err(|err| BuildError::invalid(format!("{at} initialize cipher: {err}")))?;
-    let padding = Padding::parse(&opts.padding_len)
-        .map_err(|err| BuildError::invalid(format!("{at} parse padding-len: {err}")))?;
     if opts.udp_over_tcp && opts.udp_over_tcp_version > 2 {
         return Err(BuildError::invalid(format!(
             "{at} unsupported udp-over-tcp-version {}",
             opts.udp_over_tcp_version
         )));
     }
+    let padding = Padding::parse(&opts.padding_len)
+        .map_err(|err| BuildError::invalid(format!("{at} parse padding-len: {err}")))?;
+    let key = Key::new(&opts.cipher, &opts.password)
+        .map_err(|err| BuildError::invalid(format!("{at} initialize cipher: {err}")))?;
     let link = simple_link(def, &opts.server, opts.port, &TlsOpts::default(), ctx)?;
     let info = link.egress.info(
         OutboundKind::OneSocks,
