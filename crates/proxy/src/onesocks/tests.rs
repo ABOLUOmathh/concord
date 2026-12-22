@@ -363,6 +363,29 @@ async fn native_udp_round_trip_matches_the_wire() {
 }
 
 #[tokio::test]
+async fn native_udp_padding_varies_per_datagram() {
+    let (server, port) = udp_server().await;
+    let outbound = outbound(port, json!({"padding-len": "8-64"})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let dst = Address::new("1.2.3.4", 53);
+        let session = outbound.associate(&cx, &dst).await.unwrap();
+        let mut seen = HashSet::new();
+        for _ in 0..20 {
+            send_to(&*session, b"ping", &dst).await;
+            let mut buf = vec![0; 2048];
+            let (n, _) = server.recv_from(&mut buf).await.unwrap();
+            assert!(n > 2, "short datagram");
+            assert!((8..=63).contains(&buf[1]), "padding {}", buf[1]);
+            seen.insert(buf[1]);
+        }
+        assert!(seen.len() > 1, "padding was picked once: {seen:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn native_udp_two_destinations_share_a_session() {
     let (server, port) = udp_server().await;
     let outbound = outbound(port, json!({})).unwrap();
