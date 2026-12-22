@@ -563,6 +563,10 @@ async fn failures_name_what_went_wrong() {
             "for (let i = 0; i < 65; i++) setTimeout(() => {}, 1000);",
             "more than 64 timers",
         ),
+        (
+            "queueMicrotask(() => { throw new RangeError('queued') })",
+            "RangeError: queued",
+        ),
     ];
     for (source, want) in cases {
         let err = run(&rig, source, request_invocation())
@@ -585,6 +589,15 @@ async fn failures_name_what_went_wrong() {
         run(
             &rig,
             "$done({}); throw new Error('after')",
+            request_invocation()
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        run(
+            &rig,
+            "queueMicrotask(() => $done({})); queueMicrotask(() => { throw new Error('after') })",
             request_invocation()
         )
         .await
