@@ -3,10 +3,7 @@
 
 #[cfg(test)]
 mod tests;
-#[allow(
-    dead_code,
-    reason = "the stream and datagram paths use this in later tasks"
-)]
+mod udp;
 mod wire;
 
 use std::io;
@@ -21,12 +18,16 @@ use concord_config::proxy::{OneSocksOpts, ProxyDef, TlsOpts};
 use rand::Rng;
 use shadowsocks::crypto::v1::Cipher;
 
+use self::udp::OneSocksUdp;
 use self::wire::{HeadReader, Key, Padding, head};
 use crate::addr_codec::SOCKS;
 use crate::ctx::{BuildCtx, BuildError};
+use crate::dgram::UdpRelay;
 use crate::heysocks::stream::{CtrStream, ServerHead};
+use crate::heysocks::udp::uot_version;
 use crate::link::simple_link;
 use crate::node::Link;
+use crate::uot;
 
 impl ServerHead for HeadReader {
     const STEP: &'static str = "onesocks: read server header";
@@ -42,6 +43,23 @@ struct OneSocks {
     link: Link,
     key: Arc<Key>,
     padding: Padding,
+    uot: bool,
+    uot_version: u8,
+}
+
+impl OneSocks {
+    /// A fresh header ‖ CTR(destination), with the encrypter that continues after it.
+    fn start(&self, dst: &Address) -> io::Result<(Vec<u8>, Cipher)> {
+        let mut rng = rand::rng();
+        let pad = self.padding.pick(&mut rng);
+        let (mut head, mut enc) = head(&self.key, pad, &mut |buf| rng.fill_bytes(buf))?;
+        let start = head.len();
+        SOCKS.write(dst, &mut head)?;
+        if let Some(addr) = head.get_mut(start..) {
+            enc.encrypt_packet(addr);
+        }
+        Ok((head, enc))
+    }
 }
 
 #[async_trait]
@@ -52,31 +70,28 @@ impl Outbound for OneSocks {
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let inner = self.link.open(cx).await?;
-        let (head, enc) = {
-            let mut rng = rand::rng();
-            let pad = self.padding.pick(&mut rng);
-            let (mut head, mut enc) = head(&self.key, pad, &mut |buf| rng.fill_bytes(buf))?;
-            let start = head.len();
-            SOCKS.write(dst, &mut head)?;
-            if let Some(addr) = head.get_mut(start..) {
-                enc.encrypt_packet(addr);
-            }
-            (head, enc)
-        };
-        let server = HeadReader::new(self.key.clone());
-        let stream = CtrStream::open(inner, head, enc, server).await?;
+        let (head, enc) = self.start(dst)?;
+        let stream = CtrStream::open(inner, head, enc, HeadReader::new(self.key.clone())).await?;
         Ok(Box::new(stream))
     }
 
     async fn associate(
         &self,
-        _cx: &DialCx<'_>,
-        _hint: &Address,
+        cx: &DialCx<'_>,
+        hint: &Address,
     ) -> io::Result<Arc<dyn PacketSession>> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "onesocks: udp not built yet",
-        ))
+        if self.uot {
+            let version = uot_version(self.uot_version);
+            let inner = self.link.open(cx).await?;
+            let (head, enc) = self.start(&uot::destination(version))?;
+            let stream =
+                CtrStream::open(inner, head, enc, HeadReader::new(self.key.clone())).await?;
+            return uot::session(Box::new(stream), version, hint, self.link.tasks());
+        }
+        let server = self.link.server_socket(cx).await?;
+        let codec = OneSocksUdp::new(self.key.clone(), self.padding.clone());
+        let session = UdpRelay::open(&self.link.egress, cx, server, codec, None).await?;
+        Ok(Arc::new(session))
     }
 }
 
@@ -108,5 +123,7 @@ pub(crate) fn build(
         link,
         key: Arc::new(key),
         padding,
+        uot: opts.udp_over_tcp,
+        uot_version: u8::try_from(opts.udp_over_tcp_version).unwrap_or(u8::MAX),
     }))
 }

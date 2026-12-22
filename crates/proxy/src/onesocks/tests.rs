@@ -1,14 +1,19 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use concord_common::{Address, DialCx, Initiator, Outbound};
+use concord_common::{
+    Address, DialCx, Initiator, Outbound, PacketBuf, PacketSession, recv_packet, send_packet,
+};
 use concord_config::{Capabilities, ProxyParse, parse_proxy};
 use serde_json::{Value, json};
 use shadowsocks::crypto::v1::Cipher;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-use super::wire::{Key, head};
+use super::udp::OneSocksUdp;
+use super::wire::{Key, Padding, head, open_datagram};
+use crate::addr_codec::SOCKS;
+use crate::dgram::{Encoder, Opener};
 use crate::heysocks::tests::{env, listen, within};
 
 const PASSWORD: &str = "hunter2";
@@ -255,4 +260,203 @@ fn build_refuses_bad_options() {
         let extra = json!({"udp-over-tcp": true, "udp-over-tcp-version": version});
         assert!(outbound(1, extra).is_ok(), "version {version}");
     }
+}
+
+/// Accepts one UoT connection and returns the first packet after the destination magic.
+async fn uot_server(listener: TcpListener, host: &'static str, rest: usize) -> Vec<u8> {
+    let (mut sock, _) = listener.accept().await.unwrap();
+    let (_, mut dec) = read_head(&mut sock, &key()).await;
+    let dest = read_plain(&mut sock, &mut dec, 4 + host.len()).await;
+    assert_eq!(dest[0], 3);
+    assert_eq!(&dest[2..2 + host.len()], host.as_bytes());
+    read_plain(&mut sock, &mut dec, rest).await
+}
+
+async fn uot_flow(extra: Value, host: &'static str, rest: usize) -> Vec<u8> {
+    let (listener, port) = listen().await;
+    let server = tokio::spawn(uot_server(listener, host, rest));
+    let outbound = outbound(port, extra).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let hint = Address::new("1.1.1.1", 53);
+        let session = outbound.associate(&cx, &hint).await.unwrap();
+        send_to(&*session, b"ping", &hint).await;
+        server.await.unwrap()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn uot_version_0_and_2_use_current_uot_and_1_uses_legacy() {
+    for version in [0, 2] {
+        let extra = json!({"udp-over-tcp": true, "udp-over-tcp-version": version});
+        let got = uot_flow(extra, "sp.v2.udp-over-tcp.arpa", 21).await;
+        assert_eq!(
+            hex::encode(got),
+            concat!("00", "01010101010035", "00010101010035", "0004", "70696e67"),
+            "version {version}"
+        );
+    }
+    let extra = json!({"udp-over-tcp": true, "udp-over-tcp-version": 1});
+    let got = uot_flow(extra, "sp.udp-over-tcp.arpa", 13).await;
+    assert_eq!(hex::encode(got), "00010101010035000470696e67");
+}
+
+#[allow(clippy::disallowed_methods, reason = "a loopback socket")]
+async fn udp_server() -> (UdpSocket, u16) {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, port)
+}
+
+async fn send_to(session: &dyn PacketSession, payload: &[u8], dst: &Address) {
+    let mut pkt = PacketBuf::with_headroom(session.headroom());
+    pkt.extend_from_slice(payload);
+    send_packet(session, &mut pkt, dst).await.unwrap();
+}
+
+/// A server datagram: header, then `plain` under its keystream.
+fn datagram(key: &Key, pad: u8, plain: &[u8]) -> Vec<u8> {
+    reply(key, pad, plain)
+}
+
+fn from_source(src: &Address, payload: &[u8]) -> Vec<u8> {
+    let mut plain = Vec::new();
+    SOCKS.write(src, &mut plain).unwrap();
+    plain.extend_from_slice(payload);
+    datagram(&key(), 2, &plain)
+}
+
+/// What a server reads of a client datagram: the destination and the payload.
+fn read_datagram(buf: &[u8]) -> (Address, Vec<u8>) {
+    let mut pkt = buf.to_vec();
+    let at = open_datagram(&key(), &mut pkt).unwrap();
+    let (dst, used) = SOCKS.parse(&pkt[at..]).unwrap().unwrap();
+    (dst, pkt[at + used..].to_vec())
+}
+
+#[tokio::test]
+async fn native_udp_round_trip_matches_the_wire() {
+    let (server, port) = udp_server().await;
+    let outbound = outbound(port, json!({"padding-len": "4-9"})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let dst = Address::new("1.2.3.4", 53);
+        let session = outbound.associate(&cx, &dst).await.unwrap();
+        send_to(&*session, b"ping", &dst).await;
+        let mut buf = vec![0; 2048];
+        let (n, peer) = server.recv_from(&mut buf).await.unwrap();
+        assert!((4..9).contains(&buf[1]), "padding {}", buf[1]);
+        assert_eq!(read_datagram(&buf[..n]), (dst, b"ping".to_vec()));
+        let source = Address::new("8.8.8.8", 53);
+        server
+            .send_to(&from_source(&source, b"pong"), peer)
+            .await
+            .unwrap();
+        let (got, from) = recv_packet(&*session).await.unwrap();
+        assert_eq!(got.as_slice(), b"pong");
+        assert_eq!(from, source);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn native_udp_two_destinations_share_a_session() {
+    let (server, port) = udp_server().await;
+    let outbound = outbound(port, json!({})).unwrap();
+    assert!(outbound.multi_destination_udp());
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let a = Address::new("1.1.1.1", 53);
+        let b = Address::new("2001:db8::1", 443);
+        let session = outbound.associate(&cx, &a).await.unwrap();
+        let mut buf = vec![0; 2048];
+        for (dst, payload) in [(&a, &b"one"[..]), (&b, &b"two"[..])] {
+            send_to(&*session, payload, dst).await;
+            let (n, peer) = server.recv_from(&mut buf).await.unwrap();
+            assert_eq!(read_datagram(&buf[..n]), (dst.clone(), payload.to_vec()));
+            server
+                .send_to(&from_source(dst, payload), peer)
+                .await
+                .unwrap();
+            let (got, from) = recv_packet(&*session).await.unwrap();
+            assert_eq!(got.as_slice(), payload);
+            assert_eq!(&from, dst);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn native_udp_bad_replies_are_dropped() {
+    let (server, port) = udp_server().await;
+    let outbound = outbound(port, json!({})).unwrap();
+    let env = env();
+    let cx = DialCx::new(&env, Initiator::App, None);
+    within(async {
+        let hint = Address::new("1.1.1.1", 53);
+        let session = outbound.associate(&cx, &hint).await.unwrap();
+        send_to(&*session, b"ping", &hint).await;
+        let mut buf = vec![0; 2048];
+        let (_, peer) = server.recv_from(&mut buf).await.unwrap();
+        let other = Key::new("", "not-the-password").unwrap();
+        let mut plain = Vec::new();
+        SOCKS.write(&hint, &mut plain).unwrap();
+        plain.extend_from_slice(b"evil");
+        let domain = {
+            let mut plain = Vec::new();
+            SOCKS.write(&example(), &mut plain).unwrap();
+            plain.extend_from_slice(b"evil");
+            datagram(&key(), 0, &plain)
+        };
+        for bad in [datagram(&other, 0, &plain), domain, vec![1]] {
+            server.send_to(&bad, peer).await.unwrap();
+            server
+                .send_to(&from_source(&hint, b"pong"), peer)
+                .await
+                .unwrap();
+            let (got, from) = recv_packet(&*session).await.unwrap();
+            assert_eq!(got.as_slice(), b"pong");
+            assert_eq!(from, hint);
+        }
+    })
+    .await;
+}
+
+#[test]
+fn open_names_the_source_failures() {
+    let udp = OneSocksUdp::new(Arc::new(key()), Padding::parse("").unwrap());
+    let open = |plain: &[u8]| {
+        let mut pkt = PacketBuf::from_slice(&datagram(&key(), 0, plain));
+        udp.open(&mut pkt).map_err(|err| err.to_string())
+    };
+    assert_eq!(
+        open(b"\x03\x0bexample.com\x01\xbbx"),
+        Err("onesocks: unsupported native UDP source address type 0x3".into())
+    );
+    assert_eq!(
+        open(b"\x01\x01"),
+        Err("onesocks: failed to parse native UDP source address".into())
+    );
+}
+
+#[test]
+fn encode_prepends_into_a_default_headroom_buffer() {
+    let udp = OneSocksUdp::new(Arc::new(key()), Padding::parse("250-251").unwrap());
+    let dst = Address::new("2001:db8::1", 443);
+    let mut pkt = PacketBuf::take();
+    pkt.extend_from_slice(b"payload");
+    udp.encode(&mut pkt, &dst).unwrap();
+    assert_eq!(read_datagram(pkt.as_slice()), (dst, b"payload".to_vec()));
+    assert_eq!(pkt.as_slice()[1], 250);
+    // The codec's own opener reads what its encoder wrote.
+    let mut back = PacketBuf::take();
+    back.extend_from_slice(b"x");
+    let dst = Address::new("1.2.3.4", 5);
+    udp.encode(&mut back, &dst).unwrap();
+    assert_eq!(udp.open(&mut back).unwrap(), dst);
+    assert_eq!(back.as_slice(), b"x");
 }

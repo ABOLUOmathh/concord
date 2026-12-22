@@ -64,6 +64,7 @@ impl Key {
 }
 
 /// The `padding-len` option: a length drawn from `[min, max)` on each pick.
+#[derive(Clone)]
 pub(super) struct Padding {
     range: Option<(u8, u16)>,
 }

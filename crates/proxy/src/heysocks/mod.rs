@@ -6,7 +6,7 @@ pub(crate) mod material;
 pub(crate) mod stream;
 #[cfg(test)]
 pub(crate) mod tests;
-mod udp;
+pub(crate) mod udp;
 
 use std::io;
 use std::sync::Arc;

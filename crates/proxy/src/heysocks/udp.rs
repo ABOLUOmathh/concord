@@ -15,7 +15,7 @@ use crate::dgram::{Encoder, Opener};
 pub(super) const HEADROOM: usize = FAKE_PREFIX + IDENTITY_LEN + 256 + 1 + IV_LEN;
 
 /// Anything but 1 is current UoT, as in sing's `RequestDestination`.
-pub(super) fn uot_version(raw: u8) -> u8 {
+pub(crate) fn uot_version(raw: u8) -> u8 {
     if raw == 1 { 1 } else { 2 }
 }
 
