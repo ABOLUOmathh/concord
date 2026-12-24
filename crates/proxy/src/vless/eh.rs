@@ -39,11 +39,6 @@ impl Eh {
             *lock(slot) = h;
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn current_h(&self) -> Option<Vec<u8>> {
-        self.h.as_ref().map(|h| lock(h).clone())
-    }
 }
 
 #[cfg(test)]
@@ -54,6 +49,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    impl Eh {
+        pub(crate) fn current_h(&self) -> Option<Vec<u8>> {
+            self.h.as_ref().map(|h| lock(h).clone())
+        }
+    }
     use crate::vless::{CMD_MUX, CMD_TCP};
 
     // Vectors from ABOLUOmathh/mihomo v1.19.35-custom.1, transport/vless Conn.sendRequest.

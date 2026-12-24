@@ -118,23 +118,6 @@ impl BootstrapReader {
     }
 }
 
-/// One datagram: bootstrap, then the payload under the same keystream. The client encodes in
-/// place instead; this is how a server (the tests) builds one.
-#[cfg(test)]
-pub(super) fn pack(
-    m: &Material,
-    payload: &[u8],
-    fill: &mut dyn FnMut(&mut [u8]),
-) -> io::Result<Vec<u8>> {
-    let (mut out, mut enc) = bootstrap(m, Net::Udp, fill)?;
-    let start = out.len();
-    out.extend_from_slice(payload);
-    if let Some(body) = out.get_mut(start..) {
-        enc.encrypt_packet(body);
-    }
-    Ok(out)
-}
-
 pub(super) fn unpack(m: &Material, packet: &[u8]) -> io::Result<Vec<u8>> {
     if packet.len() < FAKE_PREFIX + IDENTITY_LEN + 2 {
         return Err(err(format!("packet too short: {}", packet.len())));
@@ -152,9 +135,25 @@ pub(super) fn unpack(m: &Material, packet: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::heysocks::material::{Material, tests::golden};
+
+    /// One datagram: bootstrap, then the payload under the same keystream. The client encodes in
+    /// place instead; this is how a server (the tests) builds one.
+    pub(in crate::heysocks) fn pack(
+        m: &Material,
+        payload: &[u8],
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) -> io::Result<Vec<u8>> {
+        let (mut out, mut enc) = bootstrap(m, Net::Udp, fill)?;
+        let start = out.len();
+        out.extend_from_slice(payload);
+        if let Some(body) = out.get_mut(start..) {
+            enc.encrypt_packet(body);
+        }
+        Ok(out)
+    }
 
     const TCP: &str = "474554000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c999a09724026b815281c9e3cca32fddd03aabbcc107d7e7f808182838485868788898a8b8c10f0999d3df80ca3a049bf833b095fbba7f34839c82b1b8823887ea68a";
     const UDP: &str = "deadbeef0708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182999a09724026b815281c9e3cca32fddd03aabbcc10838485868788898a8b8c8d8e8f9091924e7c4ff71dbf00a05b4c25";

@@ -71,11 +71,6 @@ impl ResponseHead {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn response_skip<S>(inner: S) -> HeadRead<S, ResponseHead> {
-    response_skip_eh(inner, None)
-}
-
 /// Past the addons, a node configured with `h` reads `[length][h]`, the server's next `h`.
 pub(crate) fn response_skip_eh<S>(inner: S, eh: Option<Arc<Eh>>) -> HeadRead<S, ResponseHead> {
     HeadRead::new(
@@ -749,6 +744,10 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    fn response_skip<S>(inner: S) -> HeadRead<S, ResponseHead> {
+        response_skip_eh(inner, None)
+    }
 
     #[derive(Default)]
     struct Sent {

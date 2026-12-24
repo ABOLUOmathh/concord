@@ -9,7 +9,7 @@ use shadowsocks::crypto::v1::Cipher;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-use super::frame::{bootstrap, pack, unpack};
+use super::frame::{bootstrap, tests::pack, unpack};
 use super::material::{Material, Net};
 use super::uot_version;
 
