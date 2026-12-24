@@ -61,15 +61,16 @@ functions above, those of its `listen` feature (In Another Process Of The App) a
 
 | Function | Purpose |
 |---|---|
-| `concord_start(options)` | Build the core, once per process. `ConcordIosOptions` sets the runtime's worker threads (2 by default) and the memory watchdog's limit and safety margin (44 MiB and 6 MiB by default, under the 50 MiB at which iOS kills the extension); a zero field or a null pointer keeps the default |
+| `concord_start(options)` | Build the core, once per process. `ConcordIosOptions` sets the runtime's worker threads (2 by default) and the memory watchdog's limit and safety margin (44 MiB and 6 MiB by default, under the 50 MiB at which iOS kills the extension), and with a nonzero `mitm` lets a profile's `mitm` section run; a zero field or a null pointer keeps the default |
 | `concord_memory_pressure(level)` | Pass on the extension's memory pressure source, as `core.setPressure` takes it: 0 none, 2 warning, 3 critical |
 
 There is no `protect` callback: an extension's own sockets never enter its tunnel. The system resolver is the tunnel's
 while it is up, so the host sends the network's DNS servers with `network.update`. Lines that cannot reach a session's
 `log.watch` go to unified logging.
 
-The library is built without the script engine (`concord-engine`'s `script` feature), so the scripts of a profile do
-not run, and the iOS host profile applies a profile's `mitm` section as off. Build it on its own, `cargo build --release --target aarch64-apple-ios -p concord-ios`: Cargo
+The library is built without the script engine unless its own `script` feature is on (`--features script`, which
+turns on `concord-engine`'s), so the scripts of a profile do not run, and the iOS host profile applies a profile's `mitm`
+section as off unless `ConcordIosOptions.mitm` is set. Build it on its own, `cargo build --release --target aarch64-apple-ios -p concord-ios`: Cargo
 unifies the features of one build, and another binary in the same build turns the engine back on.
 
 ## In Another Process Of The App (VPN Extension)

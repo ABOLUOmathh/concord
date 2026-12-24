@@ -17,11 +17,14 @@ pub struct ConcordIosOptions {
     pub memory_limit: u64,
     /// Bytes below `memory_limit` at which the watchdog triggers.
     pub memory_safety_margin: u64,
+    /// Nonzero lets a profile's `mitm` section run, which the iOS host profile otherwise applies as off.
+    pub mitm: u32,
 }
 
 impl ConcordIosOptions {
     fn resolve(self) -> (HostProfile, NonZeroUsize) {
         let mut host = HostProfile::ios();
+        host.mitm = self.mitm != 0;
         if let Some(memory) = &mut host.resources.memory {
             if let Some(limit) = NonZeroU64::new(self.memory_limit) {
                 memory.limit = limit;
@@ -99,6 +102,7 @@ mod tests {
             worker_threads: 3,
             memory_limit: 30 << 20,
             memory_safety_margin: 0,
+            mitm: 0,
         }
         .resolve();
         assert_eq!(workers.get(), 3);
@@ -114,5 +118,21 @@ mod tests {
         .resolve();
         assert_eq!(workers, DEFAULT_WORKERS);
         assert_eq!(host.resources.memory, budget(own.limit.get(), 4 << 20));
+    }
+
+    #[test]
+    fn mitm_stays_off_unless_the_host_asks() {
+        let (host, _) = ConcordIosOptions::default().resolve();
+        assert!(!host.mitm);
+    }
+
+    #[test]
+    fn a_host_that_sets_mitm_lets_the_profile_section_run() {
+        let options = ConcordIosOptions {
+            mitm: 1,
+            ..Default::default()
+        };
+        let (host, _) = options.resolve();
+        assert!(host.mitm);
     }
 }

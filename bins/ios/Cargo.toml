@@ -12,6 +12,10 @@ repository.workspace = true
 crate-type = ["staticlib"]
 doctest = false
 
+[features]
+# The QuickJS engine that MITM modules' scripts run in.
+script = ["concord-engine/script"]
+
 [dependencies]
 concord-common = { workspace = true, features = ["io"] }
 concord-embed = { workspace = true }
