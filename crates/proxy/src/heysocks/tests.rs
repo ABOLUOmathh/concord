@@ -258,7 +258,7 @@ async fn the_next_connection_sends_the_learned_session_blob() {
 #[test]
 fn h_is_refused() {
     let err = outbound(1, json!({"h": "x"})).err().unwrap();
-    assert_eq!(err, "heysocks xhttp: option h is not supported");
+    assert_eq!(err, "xhttp: option h is not supported");
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn a_bad_password_is_refused() {
     let err = outbound(7, json!({"password": "nocolon"})).err().unwrap();
     assert_eq!(
         err,
-        "heysocks xhttp 127.0.0.1:7 initialize cipher: xhttp: password must contain key:session"
+        "xhttp 127.0.0.1:7 initialize cipher: xhttp: password must contain key:session"
     );
 }
 

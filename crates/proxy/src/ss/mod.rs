@@ -93,7 +93,7 @@ impl Outbound for Shadowsocks {
         if let Some(key) = &self.blackstone {
             let Some(version) = self.uot else {
                 return Err(io::Error::other(
-                    "ss2022 BLACKSTONE: native UDP is not implemented; enable udp-over-tcp",
+                    "ss2022 compat: native UDP is not implemented; enable udp-over-tcp",
                 ));
             };
             let target = uot::destination(version);

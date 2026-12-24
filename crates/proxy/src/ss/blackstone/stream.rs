@@ -116,9 +116,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for BlackstoneStream<S> {
                 return Poll::Ready(Ok(()));
             }
             let Some(reader) = this.reader.as_mut() else {
-                return Poll::Ready(Err(io::Error::other(
-                    "ss2022 BLACKSTONE: no request was sent",
-                )));
+                return Poll::Ready(Err(io::Error::other("ss2022 compat: no request was sent")));
             };
             reader.open(&mut this.input, &mut this.plain)?;
             if !this.plain.is_empty() {

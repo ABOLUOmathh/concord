@@ -8,7 +8,7 @@ pub(crate) const MARKER: &str = "#BLACKSTONE";
 pub(crate) const METHOD: &str = "2022-blake3-aes-128-gcm";
 
 fn invalid(message: impl std::fmt::Display) -> BuildError {
-    BuildError::invalid(format!("ss2022 BLACKSTONE: {message}"))
+    BuildError::invalid(format!("ss2022 compat: {message}"))
 }
 
 /// The password without [`MARKER`] when the marker selects BLACKSTONE.

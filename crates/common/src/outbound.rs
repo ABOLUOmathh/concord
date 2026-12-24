@@ -84,7 +84,7 @@ impl OutboundKind {
             OutboundKind::AnyTls => "AnyTLS",
             OutboundKind::ShadowQuic => "ShadowQuic",
             OutboundKind::Naive => "Naive",
-            OutboundKind::HeySocksXhttp => "HeySocksXHTTP",
+            OutboundKind::HeySocksXhttp => "XHTTP",
             OutboundKind::OneSocks => "OneSocks",
             OutboundKind::EasyTier => "EasyTier",
         }

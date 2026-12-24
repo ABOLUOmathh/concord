@@ -24,15 +24,12 @@ const RESPONSE_HEADER_LEN: usize = 1 + 8 + SALT_LEN + 2;
 fn invalid_data(message: impl Display) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        format!("ss2022 BLACKSTONE: {message}"),
+        format!("ss2022 compat: {message}"),
     )
 }
 
 fn too_long() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "ss2022 BLACKSTONE: frame too long",
-    )
+    io::Error::new(io::ErrorKind::InvalidInput, "ss2022 compat: frame too long")
 }
 
 pub(super) fn subkey(psk: &[u8; 16], salt: &[u8; 16], context: &str) -> [u8; 16] {
@@ -54,7 +51,7 @@ pub(super) struct Session {
 impl Session {
     pub(super) fn new(psk: &[u8; 16], salt: &[u8; 16]) -> io::Result<Session> {
         let key = UnboundKey::new(&AES_128_GCM, &subkey(psk, salt, SESSION_CONTEXT))
-            .map_err(|_| io::Error::other("ss2022 BLACKSTONE: session key"))?;
+            .map_err(|_| io::Error::other("ss2022 compat: session key"))?;
         Ok(Session {
             key: LessSafeKey::new(key),
             nonce: [0; 12],

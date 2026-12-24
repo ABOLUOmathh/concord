@@ -76,13 +76,11 @@ pub(crate) fn build(
     ctx: &BuildCtx,
 ) -> Result<Arc<dyn Outbound>, BuildError> {
     if !opts.h.is_empty() {
-        return Err(BuildError::invalid(
-            "heysocks xhttp: option h is not supported",
-        ));
+        return Err(BuildError::invalid("xhttp: option h is not supported"));
     }
     let material = Material::new(&opts.cipher, &opts.password, &opts.fake_net).map_err(|err| {
         BuildError::invalid(format!(
-            "heysocks xhttp {}:{} initialize cipher: {err}",
+            "xhttp {}:{} initialize cipher: {err}",
             opts.server, opts.port
         ))
     })?;
