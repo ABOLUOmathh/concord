@@ -19,7 +19,7 @@ use crate::script::{
 };
 use crate::testing::{Reply, start_server};
 
-pub(super) struct Loopback(pub(super) Option<SocketAddr>);
+pub(crate) struct Loopback(pub(crate) Option<SocketAddr>);
 
 #[async_trait]
 impl ScriptDial for Loopback {
@@ -285,8 +285,10 @@ async fn a_notification_carries_the_url_each_app_names_it_by() {
     .await
     .unwrap();
     let said = said.text();
-    assert!(said.contains("notes posted a notification"), "{said}");
-    assert!(!said.contains("k7mark"), "{said}");
+    assert!(
+        said.contains(r#"notes notifies "k7mark" "k7mark" "k7mark""#),
+        "{said}"
+    );
     let posted = lock(&posted);
     let urls: Vec<&str> = posted.iter().map(|notice| notice.url.as_str()).collect();
     assert_eq!(
@@ -990,7 +992,7 @@ async fn clearing_a_timer_converts_its_id_once() {
 }
 
 #[tokio::test]
-async fn http_client_errors_do_not_repeat_the_url() {
+async fn http_client_errors_include_the_url() {
     let server = start_server(
         false,
         &[],
@@ -1030,10 +1032,10 @@ async fn http_client_errors_do_not_repeat_the_url() {
     assert_eq!(
         errors,
         [
-            "invalid URL: invalid IPv6 address",
-            "not an http or https URL",
-            "not an http or https URL",
-            "invalid redirect location: invalid IPv6 address",
+            "\"http://user:secret@[broken\": invalid IPv6 address",
+            "\"ftp://user:secret@remote.test/\" is not an http or https URL",
+            "\"ftp://user:secret@remote.test/\" is not an http or https URL",
+            "\"http://user:secret@[broken\": invalid IPv6 address",
         ]
     );
 }
@@ -1873,7 +1875,7 @@ async fn quickjs_cancel_holds_script_permit_until_runtime_thread_exits() {
     let permit = pool.enter(Duration::from_secs(1)).await.unwrap();
     let mut inv = request_invocation();
     inv.memory_limit = permit.memory_limit();
-    inv.permit = Some(permit);
+    inv.permit = Some(Arc::new(permit));
     inv.console = Some(Arc::new({
         let entered = entered.clone();
         let release_rx = release_rx.clone();

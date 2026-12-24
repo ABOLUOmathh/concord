@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 use std::net::IpAddr;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,16 @@ use crate::{DomainMatch, IpMatch, msg};
 
 pub(crate) use concord_common::dns_relay::DNS_TIMEOUT;
 const DEFAULT_CACHE_SIZE: usize = 4096;
+
+/// How many answers a group caches: the profile's `cache-max-size` where it sets one, else the
+/// host's, else the resolver's own.
+pub(crate) fn cache_capacity(configured: i32, host: Option<NonZeroUsize>) -> usize {
+    usize::try_from(configured)
+        .ok()
+        .and_then(NonZeroUsize::new)
+        .or(host)
+        .map_or(DEFAULT_CACHE_SIZE, NonZeroUsize::get)
+}
 const DEFAULT_IPV6_WAIT: Duration = Duration::from_millis(100);
 
 pub(crate) struct Batch {
@@ -203,11 +214,7 @@ impl Cache {
         }
     }
 
-    fn new(algorithm: CacheAlgorithm, size: i32) -> Self {
-        let size = usize::try_from(size)
-            .ok()
-            .filter(|size| *size > 0)
-            .unwrap_or(DEFAULT_CACHE_SIZE);
+    fn new(algorithm: CacheAlgorithm, size: usize) -> Self {
         if algorithm == CacheAlgorithm::Arc {
             Cache::Arc(ArcCache::new(size))
         } else {
@@ -219,6 +226,14 @@ impl Cache {
         match self {
             Cache::Lru(cache) => cache.get(key),
             Cache::Arc(cache) => cache.get(key),
+        }
+        .cloned()
+    }
+
+    fn peek(&self, key: &str) -> Option<Entry> {
+        match self {
+            Cache::Lru(cache) => cache.peek(key),
+            Cache::Arc(cache) => cache.peek(key),
         }
         .cloned()
     }
@@ -257,7 +272,7 @@ pub(crate) struct GroupParts {
     pub fallback_lazy: bool,
     pub policy: Arc<Vec<PolicyItem>>,
     pub cache_algorithm: CacheAlgorithm,
-    pub cache_size: i32,
+    pub cache_size: usize,
     pub ipv6_timeout: Duration,
     pub tasks: Tasks,
 }
@@ -657,6 +672,30 @@ impl Group {
         ))
     }
 
+    /// Unexpired entries only: answering from a stale one starts a refresh.
+    pub(crate) fn cached_ips(
+        &self,
+        host: &str,
+        v4: bool,
+        v6: bool,
+    ) -> Option<io::Result<LookupIps>> {
+        let read = |wanted: bool, record_type: RecordType| {
+            if !wanted {
+                return Some(Vec::new());
+            }
+            let query = question(host, record_type).ok()?;
+            let asked = Asked::of(&query).ok()?;
+            let held = msg::with_cache_key(asked.query(), |key| lock(&self.state).cache.peek(key))?;
+            (held.expire >= Instant::now()).then(|| addresses(&held.msg, record_type))
+        };
+        let (a, aaaa) = (read(v4, RecordType::A)?, read(v6, RecordType::AAAA)?);
+        Some(if v4 {
+            either_family(found(host, a), aaaa)
+        } else {
+            found(host, aaaa).map(|v6| LookupIps { v4: Vec::new(), v6 })
+        })
+    }
+
     pub(crate) async fn lookup_ips(
         self: &Arc<Self>,
         host: &str,
@@ -792,5 +831,112 @@ mod memory_tests {
             assert!(owner.join().is_err());
             assert_eq!(sample, expected);
         });
+    }
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use hickory_proto::rr::RData;
+    use hickory_proto::rr::rdata::A;
+
+    use super::*;
+    use crate::tests::support::Sink;
+
+    fn kept_after_a_read_only_walk(algorithm: CacheAlgorithm, walk: bool) -> [bool; 3] {
+        let group = Group::new(
+            GroupParts {
+                main: Vec::new(),
+                fallback: Vec::new(),
+                fallback_domain: Vec::new(),
+                fallback_ip: Vec::new(),
+                fallback_lazy: false,
+                policy: Arc::new(Vec::new()),
+                cache_algorithm: algorithm,
+                cache_size: 2,
+                ipv6_timeout: Duration::ZERO,
+                tasks: concord_common::Tasks::current(Default::default(), Default::default()),
+            },
+            Arc::new(Sink::default()),
+        );
+        let hosts = ["a.test", "b.test", "c.test"];
+        let queries = hosts.map(|host| question(host, RecordType::A).unwrap());
+        let keys = queries.map(|query| msg::cache_key(msg::first_query(&query).unwrap()));
+        let put = |key: &String| {
+            let mut answer = question("x.test", RecordType::A).unwrap();
+            answer.add_answer(hickory_proto::rr::Record::from_rdata(
+                Name::from_ascii("x.test.").unwrap(),
+                60,
+                RData::A(A::new(10, 0, 0, 1)),
+            ));
+            let entry = Entry {
+                msg: Arc::new(answer),
+                expire: Instant::now() + Duration::from_secs(60),
+                upstream: Arc::from(""),
+            };
+            lock(&group.state).cache.put(key.clone(), entry);
+        };
+        put(&keys[0]);
+        put(&keys[1]);
+        if walk {
+            assert!(group.cached_ips(hosts[0], true, false).unwrap().is_ok());
+            assert!(group.cached_ips(hosts[0], true, true).is_none());
+        }
+        put(&keys[2]);
+        let state = lock(&group.state);
+        keys.map(|key| state.cache.peek(&key).is_some())
+    }
+
+    #[tokio::test]
+    async fn a_read_only_walk_leaves_the_lru_eviction_order() {
+        let untouched = kept_after_a_read_only_walk(CacheAlgorithm::Lru, false);
+        assert_eq!(untouched, [false, true, true]);
+        assert_eq!(
+            kept_after_a_read_only_walk(CacheAlgorithm::Lru, true),
+            untouched
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_only_walk_leaves_the_arc_eviction_order() {
+        let untouched = kept_after_a_read_only_walk(CacheAlgorithm::Arc, false);
+        assert_eq!(untouched, [false, true, true]);
+        assert_eq!(
+            kept_after_a_read_only_walk(CacheAlgorithm::Arc, true),
+            untouched
+        );
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    use crate::tests::support::{Sink, deps};
+
+    #[tokio::test]
+    async fn a_resolver_caches_as_many_answers_as_the_profile_or_else_the_host_says() {
+        for (configured, host, expected) in [
+            (0, None, 4096),
+            (-1, None, 4096),
+            (0, NonZeroUsize::new(1024), 1024),
+            (-1, NonZeroUsize::new(1024), 1024),
+            (0, NonZeroUsize::new(1), 1),
+            (77, NonZeroUsize::new(1024), 77),
+            (77, None, 77),
+        ] {
+            let config = concord_config::dns::DnsConfig {
+                cache_max_size: configured,
+                ..Default::default()
+            };
+            let deps = crate::ResolverDeps {
+                cache_entries: host,
+                ..deps(&Arc::new(Sink::default()))
+            };
+            let resolver = crate::Resolver::new(&config, &Default::default(), deps).unwrap();
+            assert_eq!(
+                resolver.memory_usage().main_cache.1,
+                expected,
+                "{configured} {host:?}"
+            );
+        }
     }
 }

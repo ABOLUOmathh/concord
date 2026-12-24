@@ -5,7 +5,7 @@ use arc_swap::ArcSwapOption;
 use async_trait::async_trait;
 use concord_common::{FlowKey, Network, ProcessInfo, RawSocket};
 use concord_platform::owner::procnet;
-use concord_platform::{FdPressure, InterfaceInfo, Platform};
+use concord_platform::{FdPressure, InterfaceInfo, Platform, Protection};
 
 const PROCFS_FROM_SDK: i32 = 29;
 const IPPROTO_TCP: i32 = 6;
@@ -69,11 +69,16 @@ impl<C: PlatformHost> AndroidPlatform<C> {
 
 #[async_trait]
 impl<C: PlatformHost> Platform for AndroidPlatform<C> {
-    fn protect(&self, socket: RawSocket) -> bool {
-        let Some(host) = self.host.load_full() else {
-            return false;
-        };
-        i32::try_from(socket.0).is_ok_and(|fd| host.protect(fd))
+    fn protect(&self, socket: RawSocket) -> Protection {
+        let protected = self
+            .host
+            .load_full()
+            .is_some_and(|host| i32::try_from(socket.0).is_ok_and(|fd| host.protect(fd)));
+        if protected {
+            Protection::Protected
+        } else {
+            Protection::Deferred
+        }
     }
 
     async fn find_owner(&self, flow: &FlowKey) -> Option<ProcessInfo> {
@@ -94,8 +99,8 @@ impl<C: PlatformHost> Platform for AndroidPlatform<C> {
         None
     }
 
-    fn system_dns(&self) -> Vec<SocketAddr> {
-        Vec::new()
+    fn system_dns(&self) -> Option<Vec<SocketAddr>> {
+        Some(Vec::new())
     }
 
     fn fd_pressure(&self) -> bool {
@@ -191,16 +196,16 @@ mod tests {
     #[test]
     fn protect_reaches_the_host_only_while_it_is_set_and_reports_its_answer() {
         let (platform, recorder) = platform(Recorder::default(), 34);
-        assert!(platform.protect(RawSocket(7)));
+        assert_eq!(platform.protect(RawSocket(7)), Protection::Protected);
         recorder
             .refuse
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(!platform.protect(RawSocket(9)));
+        assert_eq!(platform.protect(RawSocket(9)), Protection::Deferred);
         recorder
             .refuse
             .store(false, std::sync::atomic::Ordering::Relaxed);
         platform.set_host(None);
-        assert!(!platform.protect(RawSocket(8)));
+        assert_eq!(platform.protect(RawSocket(8)), Protection::Deferred);
         assert_eq!(*lock(&recorder.protected), vec![7]);
         assert!(!platform.has_host());
     }
@@ -273,7 +278,7 @@ mod tests {
     fn the_platform_has_no_default_interface_no_system_dns_and_no_pressure() {
         let platform = AndroidPlatform::<Recorder>::new();
         assert!(platform.default_interface().is_none());
-        assert!(platform.system_dns().is_empty());
+        assert_eq!(platform.system_dns(), Some(Vec::new()));
         assert!(!platform.fd_pressure());
     }
 }

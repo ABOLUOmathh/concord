@@ -12,7 +12,7 @@ use concord_dns::Resolver;
 use concord_rules::Observed;
 use tokio::time::Instant;
 
-use crate::intercept::InterceptFlow;
+use crate::intercept::{FlowName, InterceptFlow};
 use crate::route::Decision;
 use crate::sniff::SniffTarget;
 
@@ -24,6 +24,19 @@ pub enum MeshUse {
     /// takes nor carries it, no name on its way is asked of the network, and the network's
     /// policy cannot be what it is dialed through.
     Barred,
+}
+
+impl MeshUse {
+    /// `cx` as `node` may be asked for something in it.
+    pub(crate) fn admit<'a>(self, cx: DialCx<'a>, node: &str) -> io::Result<DialCx<'a>> {
+        match self {
+            MeshUse::Allowed => Ok(cx),
+            MeshUse::Barred => {
+                let cx = cx.barring(TAILSCALE);
+                cx.admits(node).map(|()| cx)
+            }
+        }
+    }
 }
 
 /// mihomo's `Metadata`: what a flow has learned about where it is going.
@@ -50,6 +63,8 @@ pub(crate) struct FlowState {
     pub mesh_use: MeshUse,
     pub timing: ConnTiming,
     pub dns_queries: Vec<u64>,
+    /// The walk may ask nobody: what it would have to ask for fails it.
+    pub cached_only: bool,
 }
 
 /// `netip.ParseAddr`: an IPv6 literal may carry a `%zone`, which the address drops.
@@ -65,10 +80,13 @@ impl FlowState {
     /// A flow the MITM engine dials on behalf of its client.
     pub fn of_intercept(flow: &InterceptFlow) -> Self {
         let mut state = FlowState::new(flow.meta.clone());
-        if flow.sniffed {
-            state.sniff_host = flow.host.clone();
-        } else if flow.host.is_some() {
-            state.host = flow.host.clone();
+        match &flow.name {
+            FlowName::Unnamed => {}
+            FlowName::Given(host) => state.host = Some(host.clone()),
+            FlowName::Sniffed { name, dialed } => {
+                state.sniff_host = Some(name.clone());
+                state.host = dialed.clone();
+            }
         }
         state.dst_ip = flow.dst_ip;
         state.port = flow.port;
@@ -81,8 +99,7 @@ impl FlowState {
     pub fn intercept(&self) -> InterceptFlow {
         InterceptFlow {
             meta: self.meta.clone(),
-            host: self.rule_host().cloned(),
-            sniffed: self.sniff_host.is_some(),
+            name: FlowName::new(self.host.clone(), self.sniff_host.clone()),
             dst_ip: self.dst_ip,
             port: self.port,
             timing: self.timing.clone(),
@@ -130,6 +147,7 @@ impl FlowState {
             mesh_use: MeshUse::Allowed,
             timing: ConnTiming::start(),
             dns_queries: Vec::new(),
+            cached_only: false,
         }
     }
 
@@ -152,13 +170,8 @@ impl FlowState {
         let mut cx = DialCx::new(env, Initiator::Other, Some(deadline))
             .with_mesh_name(decision.claimed_name());
         cx.inbound = Some((self.meta.src, self.meta.arrived_at()));
-        match self.mesh_use {
-            MeshUse::Allowed => Ok(cx),
-            MeshUse::Barred => {
-                let cx = cx.barring(TAILSCALE);
-                cx.admits(&decision.leaf.info().name).map(|()| cx)
-            }
-        }
+        cx.carrier = Some(&decision.carried);
+        self.mesh_use.admit(cx, &decision.leaf.info().name)
     }
 
     pub fn is_inner(&self) -> bool {
@@ -419,6 +432,35 @@ mod tests {
         assert_eq!(flow.route_state().host.as_deref(), Some("b.example"));
         assert_eq!(flow.remote_address().domain(), Some("a.example"));
         assert_eq!(flow.remote_text(), "a.example:443");
+    }
+
+    #[test]
+    fn an_intercepted_flow_keeps_the_name_a_sniffer_left_it_to_be_dialed_by() {
+        let mut flow = state(Address::new("198.18.0.5", 443));
+        flow.host = Some(Host::const_new("a.example"));
+        flow.dst_ip = None;
+        flow.sniff_host = Some(Host::const_new("b.example"));
+        let upstream = FlowState::of_intercept(&flow.intercept());
+        assert_eq!(upstream.route_state().host.as_deref(), Some("b.example"));
+        assert_eq!(upstream.remote_address().domain(), Some("a.example"));
+    }
+
+    #[test]
+    fn an_intercepted_flow_comes_back_with_the_names_it_left_with() {
+        let dialed = [None, Some(Host::const_new("a.example"))];
+        let sniffed = [None, Some(Host::const_new("b.example"))];
+        for host in &dialed {
+            for sniff_host in &sniffed {
+                let mut flow = state(Address::new("198.18.0.5", 443));
+                flow.host = host.clone();
+                flow.sniff_host = sniff_host.clone();
+                let back = FlowState::of_intercept(&flow.intercept());
+                assert_eq!(
+                    (back.host, back.sniff_host),
+                    (host.clone(), sniff_host.clone())
+                );
+            }
+        }
     }
 
     #[test]

@@ -10,7 +10,8 @@ cargo build --release -p concord-desktop
 ```
 
 The executable is written to `target/release/concord` (`concord.exe` on Windows). A release build uses link-time
-optimisation and takes several minutes.
+optimisation and takes several minutes. Run `concord --version` to print the product version. To set it,
+export `CONCORD_VERSION` as `X.Y.Z` before building. Local builds default to the Cargo package version.
 
 On Windows the build compiles BoringSSL from source and also needs:
 
@@ -22,6 +23,11 @@ The Tailscale node is a Go library the build makes with the executable: cargo le
 and `cargo xtask dist` puts it beside the core. It needs the Go release named by the `toolchain`
 line of `crates/tsnet/go/go.mod` and a C compiler for cgo (clang on macOS, MinGW on Windows). Without them the build
 warns and Concord runs without Tailscale.
+
+The EasyTier node is a Rust library with a workspace of its own in `plugins/easytier/`, which needs `protoc` to build.
+`cargo xtask dist --easytier` builds it and puts it beside the core, and without that flag the core runs without
+EasyTier; a debug build of Concord loads the file named by `CONCORD_EASYTIER_LIB`. Releases are built without it; the
+release workflow builds it only when run by hand with its `easytier` input.
 
 Android's `libconcord.so` is built by the embedding application with the Android NDK.
 
@@ -36,6 +42,10 @@ Concord loads the profile, opens the listeners it declares (`mixed-port`, `port`
 `log-level`. Ctrl-C or SIGTERM stops it. `-f` is accepted for `-c`, as mihomo spells it.
 
 TUN needs the privileges the platform requires to create a device and change routes.
+
+On Windows the TUN adapter's GUID is derived from its name, as in mihomo and sing-box, so Windows keeps one network
+profile for it across restarts. Profiles that older Concord builds left behind with a random GUID each time
+(`Network 2`, `Network 3`, and so on) are not removed.
 
 ### Running As A Server
 
@@ -99,6 +109,156 @@ files a line names are checked when the section is applied.
 On macOS and Linux, SIGHUP reads the profile again. A profile that fails validation leaves the running configuration
 in place, and the error is logged.
 
+## Making A Profile From A Recipe
+
+A recipe says how a profile is made from one you do not edit, such as a subscription: which file is the source, what
+the source may set, a script that rewrites it and a patch laid over the result. A file whose only top-level key is
+`compose` is a recipe, and `concord run -c` runs the profile it makes:
+
+```yaml
+compose:
+  source:
+    path: subscription.yaml   # relative paths are read from the recipe file's directory
+    inbounds: false           # disable extra inbound services after the script
+    system: false             # block firewall and clock changes and extra trusted certificates
+  script: rename.js
+  providers: providers/subscription
+  patch:
+    - { op: replace, path: /mode, value: rule }
+    - { op: merge, path: /dns, value: { ipv6: false, nameserver: [223.5.5.5] } }
+    - { op: prepend, path: /rules, value: ["DOMAIN-SUFFIX,example.com,DIRECT"] }
+```
+
+The steps run in this order, and a step that fails names itself and the place at fault:
+
+1. The core reads the source. An empty source fails.
+2. If there is a script, its `main(config)` sees the source before restrictions, as JSON with rules as a list and
+   missing sections as empty ones. It returns a profile or nothing to keep the original. It has `console` and no
+   access to files or the network. The core then applies the source permissions once to the resulting profile.
+
+   - `inbounds: false` turns off `listeners`, `tunnels`, `ss-config`, `vmess-config`, `tuic-server` and the tailnet
+     inbound. It leaves `port`, `socks-port`, `mixed-port`, `redir-port`, `tproxy-port` and `dns.listen` in place.
+   - `system: false` turns off `iptables` and `ntp.write-to-system` and drops `tls.custom-certificates`.
+   - Both permissions default to `true`. The patch can set its own values. The inbound count covers suppressed
+     listeners and tunnels by entry, each nonempty server URL, an enabled TUIC server and an active tailnet
+     inbound. Replacing or deleting a setting or its parent in the patch removes its count. Appending new entries
+     leaves the count of suppressed entries intact. Safe mode reports its changes separately.
+3. `providers` gives each proxy and rule provider read from a URL or a file a file of its own in that directory, so the
+   source cannot choose where the core writes.
+4. The patch is applied, entry by entry, each at a JSON Pointer (RFC 6901: `/dns/nameserver-policy/+.lan`, with
+   `~1` for a `/` and `~0` for a `~` in a key, and `/proxies/0` for the first item of a list). The empty pointer is the whole profile,
+   which only `replace` and `merge` take. An index is a number without leading zeros that names an item already
+   there; `-`, which RFC 6902 reads as the end of a list, is not taken, as `append` says that:
+
+   | `op` | does |
+   |---|---|
+   | `replace` | sets the value, making the mappings on the way |
+   | `merge` | takes a mapping and merges it as RFC 7386 does: `null` removes a key, a mapping merges, anything else replaces, an outbound reference included |
+   | `fill` | takes no value and supplies the Core default only for a missing key. An explicit `null` or empty list stays. A path with no default is an error |
+   | `delete` | removes the value; a missing one is left alone |
+   | `prepend`, `append` | adds the items of `value` before or after those of a list |
+
+5. With `host-effects: false` the profile leaves the device's network as it was: TUN, the external controller,
+   `listeners`, `tunnels`, `ss-config`, `vmess-config`, `tuic-server`, the tailnet inbound, `iptables`,
+   `ntp.write-to-system` and `dns.listen` are turned off whoever set them. The plain proxy ports stay, as they take
+   only the connections an app is pointed at, and so do the certificates `tls` trusts, which only the core's own TLS
+   connections use; `system: false` drops a source's. This is the safe mode for a profile that broke the device's
+   network.
+
+An entry may carry a condition, which reads the profile as the entries before it left it. A path that leads nowhere
+reads as `null`, and an outbound reference an entry wrote reads as it was written.
+This one gives a source that has no DNS a default one and leaves a source that has its own alone:
+
+```yaml
+    - op: replace
+      path: /dns
+      value: { enable: true, enhanced-mode: fake-ip, nameserver: [223.5.5.5, "system://"] }
+      if: { path: /dns/enable, is-not: true }
+```
+
+`if` takes `is` or `is-not`, and nothing more: no and, no or.
+
+A patch that sends traffic to an outbound the source may not have names candidates instead, and the first the
+profile defines is taken:
+
+```yaml
+    - op: prepend
+      path: /rules
+      value:
+        - { rule: "DOMAIN-SUFFIX,video.example", outbound: [Streaming, Proxy], otherwise: match }
+    - op: replace
+      path: /mesh/tailscale/dialer-proxy
+      value: { outbound: [Relay] }
+```
+
+References are resolved once the whole patch has run, against the proxies and groups the profile then has and the
+built-in outbounds; `TAILSCALE` counts while the profile turns the tailnet on. `otherwise` names the outbound to take
+when no candidate exists; `match` takes the one the source's last `MATCH` rule sends to, as the source was before the
+patch, or `DIRECT` without one. With no `otherwise` the rule or the key is dropped. A reference stands as the value of
+a key or as an item of `/rules`, never inside another list. References are Concord's own: only a value a patch entry
+writes is read as one, and it moves or goes with the value that holds it; a mapping in the source or a script's output
+that looks like one is an ordinary value. An entry may merge into a reference or edit a path below it, such as
+`/rules/0/outbound/0`, like any other value. After each entry, the place it edited is a reference when it is whole: a
+`/rules` item with `rule` and a non-empty `outbound`, or a key's value with a non-empty `outbound`. A place left with
+`otherwise` but no `outbound`, or a `/rules` item with `outbound` but no `rule`, fails the patch at that entry.
+
+`concord run --compose tweaks.yaml` sets a recipe file's fields over the one `-c` names; when `-c` names a profile, it
+is the source. `concord -t` checks what a recipe file makes. A recipe that makes nothing, or a profile that does not
+load, is reported with the step at fault; on a reload the running configuration stays, and at start the core runs
+the built-in default, which the controller can replace. A recipe sent over the control connection reads relative
+paths from the home directory. A host sets a recipe with `config.apply` and changes part of it with `config.compose`,
+and a field it gives replaces the one in force, the patch as a whole list; a recipe set that way stays in force over
+the file and `--compose` when SIGHUP reads them again. What a recipe turned off and the references it dropped come back with the apply;
+`profile.preview` shows what a recipe makes without applying it.
+
+## Smart Groups
+
+Use a `smart` group to pick a member for new connections from both URL tests and recent traffic. For example,
+this group prefers `East` by dividing its delay by 1.5. Replace the member names and test URL with your own.
+
+```yaml
+proxy-groups:
+  - name: Auto
+    type: smart
+    proxies: [East, West]
+    url: https://example.org/
+    interval: 300
+    tolerance: 20
+    policy-priority: '^East$:1.5'
+```
+
+The dashboard's `now` shows the first choice for a new site. Lower scores win. The group starts with the median
+successful probe delay, applies the priority factor and adds a penalty for failures. Failed dials, failed UDP
+associations and proxy errors before the first response count as failures. It keeps the previous choice
+while it is within `tolerance` milliseconds of the best. Selecting a member manually pins it until you clear the
+selection or the member is ejected. The dashboard shows the pin as `fixed`.
+
+- **Slow connections across sites.** Two consecutive slow TCP dials through the same member to different sites
+  raise its delay to at least the shorter of the two times, before applying the priority factor. Each dial must
+  succeed, take more than three times the probe delay and exceed it by more than `tolerance`. A normal dial clears
+  the correction. It also expires after one `interval` without fresh confirmation (300 seconds without a schedule).
+  This affects both new TCP sites and UDP.
+- **Intermittently slow members.** A member can be slow too often to trust while usual dials keep clearing the
+  correction above. A TCP dial or TLS first response is slow for the member when it exceeds both thresholds against
+  the probe delay and against the site's best time on that member. Slow dials to two sites among the member's last
+  ten dials, or slow first responses from three sites among its last ten, raise its delay to at least the shortest
+  of them for one `interval`. URL tests count too: when at least three of the last ten are slow against the
+  member's usual test, the third slowest replaces the median, unless the member's last ten dials were all usual.
+- **One slow site.** TCP remembers a member for an hour after each use, by registrable domain or destination IP.
+  Faster probes elsewhere alone leave it there. If two dials in a row or two TLS first responses in a row exceed
+  both thresholds above against the site's best time on that member, the next connection can try the default or
+  runner-up. The group takes the shorter of the two slow times and divides it by the current member's priority
+  factor. The alternative's score must beat that value by more than `tolerance`. If the new member is also slow,
+  the site stops trying alternatives for slowness until that same measure recovers. UDP keeps no per-site history.
+
+A dial or first response counts only while the site keeps the same binding to that member from the start of
+the dial. A retry or a manual pin can use a member outside that binding. When the user-space TUN stack takes
+over a connection, its byte totals confirm a response without giving the group a first-response time.
+Existing connections keep running. Learning stays in memory and resets on a network or membership change.
+If two providers use the same member name, the group skips latency learning for that name. Give members unique
+names to let the group learn from each one. Transfer speed after the first byte has no effect.
+See [compatibility](compatibility.md) for unsupported model and data collection options.
+
 ## The Home Directory
 
 The home directory (`-d`, default `~/.config/concord`) holds:
@@ -117,7 +277,22 @@ which defaults to the `MetaCubeX/meta-rules-dat` releases. Files placed there be
 ## Dashboards
 
 The profile's `external-controller` and `secret` serve the Clash REST API, so dashboards such as metacubexd, zashboard
-and yacd connect as they do to other Clash cores. [compatibility.md](compatibility.md) lists the endpoints that differ.
+and yacd connect as they do to other Clash cores. The controller moves with each profile the core loads, except one a
+dashboard asks it to reload, which leaves the controller where it is, as mihomo does. [compatibility.md](compatibility.md) lists the endpoints that differ.
+
+`concord run` can serve the dashboard itself. Unpack a dashboard's static build into a directory inside the home
+directory and point `external-ui` at it:
+
+```yaml
+external-controller: 127.0.0.1:9090
+secret: change-me
+external-ui: ui
+```
+
+With the files in `~/.config/concord/ui`, open `http://127.0.0.1:9090/ui/`. Concord does not download a dashboard.
+Everything in the directory is readable without the `secret`, so keep nothing else in it: pointing `external-ui` at
+the home directory itself serves `config.yaml`, with the `secret` in it. The API still requires the `secret`. The
+directory cannot pass through a symlink.
 
 ## Embedding
 

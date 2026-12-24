@@ -9,6 +9,7 @@ mod clock;
 mod connected_udp;
 mod cpus;
 mod exhaustion;
+pub mod file_server;
 mod home;
 mod icmp;
 mod identity;
@@ -74,14 +75,17 @@ pub use nosplice::SplicePipe;
 pub use observer::SocketObserver;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use process::run_quiet;
+#[cfg(linux_host)]
+pub use process::{Firewall, FirewallTable, runs_as_root};
 #[cfg(unix)]
 pub use sigmask::unblock_control_signals;
 #[cfg(unix)]
 pub use sigpipe::ignore_sigpipe;
 pub use sockopt::{
-    KEEP_ALIVE, SEND_TCP_VECTORED, TRY_SEND_VECTORED, bind_to_interface, enable_tfo,
-    is_global_unicast, mptcp_protocol, preconnect, prepare_udp_socket, raw_socket_of, send_space,
-    send_tcp_vectored, set_brutal, set_routing_mark, try_send_vectored, with_foreign_socket,
+    KEEP_ALIVE, KEEP_ALIVE_IDLE, KEEP_ALIVE_INTERVAL, SEND_TCP_VECTORED, TRY_SEND_VECTORED,
+    bind_to_interface, enable_tfo, is_global_unicast, mptcp_protocol, preconnect,
+    prepare_udp_socket, raw_socket_of, send_space, send_tcp_vectored, set_brutal, set_routing_mark,
+    try_send_vectored, with_foreign_socket,
 };
 pub use sparse::SparseBuf;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -89,7 +93,7 @@ pub use splice::SplicePipe;
 pub use tproxy_udp::{TproxyDatagram, bind_foreign_udp, prepare_tproxy_udp, recv_original_dst};
 pub use transparent::{make_transparent, original_dst, prepare_listener};
 pub use udp_batch::{SplitDatagram, UDP_BATCH, UdpBatch};
-pub use udpbuf::grow_udp_buffers;
+pub use udpbuf::{UDP_BUFFER, grow_udp_buffers};
 #[cfg(target_os = "macos")]
 pub use utun::{UTUN_BATCH, UTUN_BATCH_FRAME, utun_recv_batch, utun_send_batch, utun_tune};
 pub use watch::FileWatch;
@@ -101,13 +105,24 @@ pub struct InterfaceInfo {
     pub addrs: Vec<IpAddr>,
 }
 
+/// What [`Platform::protect`] did for a socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protection {
+    /// The socket is outside the host's VPN, or there is none to keep it out of.
+    Protected,
+    /// It could not be done now and the socket may be used meanwhile, as while no VPN is
+    /// established. The caller retries on the next one.
+    Deferred,
+    /// The socket would go through the host's VPN, and must not be used.
+    Refused,
+}
+
 /// What the OS or the embedding app answers for the core. Nothing here may
 /// create a socket of its own: a lookup that did would loop back into the VPN.
 #[async_trait]
 pub trait Platform: Send + Sync + 'static {
-    /// Keeps `socket` out of the host's VPN. `false` when that is owed but could not be done now,
-    /// as while no VPN is established; the caller retries on the next one.
-    fn protect(&self, socket: RawSocket) -> bool;
+    /// Keeps `socket` out of the host's VPN.
+    fn protect(&self, socket: RawSocket) -> Protection;
 
     async fn find_owner(&self, flow: &FlowKey) -> Option<ProcessInfo>;
 
@@ -122,7 +137,8 @@ pub trait Platform: Send + Sync + 'static {
         interface_by_name(name)
     }
 
-    fn system_dns(&self) -> Vec<SocketAddr>;
+    /// `None` when every server the system names is the core's own TUN.
+    fn system_dns(&self) -> Option<Vec<SocketAddr>>;
 
     fn fd_pressure(&self) -> bool {
         false
@@ -140,6 +156,10 @@ pub trait Platform: Send + Sync + 'static {
 
     /// Interfaces that never count as the default one, such as the TUN device.
     fn set_excluded_interfaces(&self, _names: Vec<String>) {}
+
+    /// The addresses a TUN of the core's points the system resolver at, which are no upstream
+    /// of the core's own.
+    fn set_tun_dns_servers(&self, _servers: Vec<IpAddr>) {}
 
     /// The host saw the network change: interfaces and routes read before are stale.
     fn network_changed(&self) {}

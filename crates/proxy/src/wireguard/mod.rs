@@ -95,6 +95,10 @@ impl Outbound for WireGuard {
         &self.shared.info
     }
 
+    fn underlay(&self) -> concord_common::Underlay<'_> {
+        self.shared.egress.underlay()
+    }
+
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let shared = &self.shared;
         let tunnel = shared.tunnel(cx).await?;
@@ -186,11 +190,15 @@ pub(crate) fn build(
     opts: &WireGuardOpts,
     ctx: &BuildCtx,
 ) -> Result<Arc<dyn Outbound>, BuildError> {
-    Ok(Arc::new(construct(def, opts, ctx.tasks.clone())?))
+    Ok(Arc::new(construct(def, opts, ctx)?))
 }
 
-fn construct(def: &ProxyDef, opts: &WireGuardOpts, tasks: Tasks) -> Result<WireGuard, BuildError> {
-    let config = config::parse(opts)?;
+fn construct(
+    def: &ProxyDef,
+    opts: &WireGuardOpts,
+    ctx: &BuildCtx,
+) -> Result<WireGuard, BuildError> {
+    let config = config::parse(opts, ctx.tcp_buffers)?;
     let first = config
         .peers
         .first()
@@ -209,7 +217,7 @@ fn construct(def: &ProxyDef, opts: &WireGuardOpts, tasks: Tasks) -> Result<WireG
             egress,
             config,
             slot: SessionSlot::default(),
-            tasks,
+            tasks: ctx.tasks.clone(),
         }),
     })
 }

@@ -224,6 +224,10 @@ impl Outbound for Hysteria2 {
         &self.info
     }
 
+    fn underlay(&self) -> concord_common::Underlay<'_> {
+        self.link.egress.underlay()
+    }
+
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let (conn, send, recv) = self.open_stream(cx).await?;
         let head = wire::tcp_request(&dst.to_string());
@@ -314,6 +318,7 @@ pub(crate) fn transport(
         streams,
         mtu_discovery: true,
         congestion,
+        limit: None,
     }
 }
 
@@ -394,20 +399,23 @@ fn build_hy2(
         server_name: Some(server_name),
         crypto: tls,
         transport: LinkTransport::Switchable {
-            transport: transport(
-                window(
-                    opts.initial_stream_receive_window,
-                    opts.max_stream_receive_window,
-                    DEFAULT_STREAM_WINDOW,
-                ),
-                window(
-                    opts.initial_connection_receive_window,
-                    opts.max_connection_receive_window,
-                    DEFAULT_CONN_WINDOW,
-                ),
-                Side::Client,
-                None,
-            ),
+            transport: Transport {
+                limit: ctx.quic_windows,
+                ..transport(
+                    window(
+                        opts.initial_stream_receive_window,
+                        opts.max_stream_receive_window,
+                        DEFAULT_STREAM_WINDOW,
+                    ),
+                    window(
+                        opts.initial_connection_receive_window,
+                        opts.max_connection_receive_window,
+                        DEFAULT_CONN_WINDOW,
+                    ),
+                    Side::Client,
+                    None,
+                )
+            },
             initial: initial_controller(opts),
         },
         obfs: obfs_spec(opts)?,

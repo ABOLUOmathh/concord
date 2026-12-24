@@ -1,7 +1,7 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::OnceLock;
 
-use crate::hub::Receiver;
+use crate::hub::{Receiver, notice};
 
 const API_MAJOR: c_int = 2;
 const TYPED_DATA: c_int = 7;
@@ -43,6 +43,8 @@ struct External {
 
 #[repr(C)]
 union Payload {
+    as_int64: i64,
+    as_double: f64,
     typed: Typed,
     external: External,
 }
@@ -52,6 +54,32 @@ struct CObject {
     kind: c_int,
     payload: Payload,
 }
+
+// dart_native_api.h: Dart_CObject.value includes int64_t and double even on 32-bit ARM.
+#[cfg(any(
+    target_pointer_width = "64",
+    all(target_os = "android", target_arch = "arm")
+))]
+const _: () = {
+    use std::mem::{align_of, offset_of, size_of};
+
+    let (size, length, data, peer, callback) = if cfg!(target_pointer_width = "32") {
+        (32, 12, 16, 20, 24)
+    } else {
+        (48, 16, 24, 32, 40)
+    };
+    assert!(align_of::<CObject>() == 8);
+    assert!(size_of::<CObject>() == size);
+    assert!(offset_of!(CObject, kind) == 0);
+    assert!(offset_of!(CObject, payload.typed.kind) == 8);
+    assert!(offset_of!(CObject, payload.typed.length) == length);
+    assert!(offset_of!(CObject, payload.typed.values) == data);
+    assert!(offset_of!(CObject, payload.external.kind) == 8);
+    assert!(offset_of!(CObject, payload.external.length) == length);
+    assert!(offset_of!(CObject, payload.external.data) == data);
+    assert!(offset_of!(CObject, payload.external.peer) == peer);
+    assert!(offset_of!(CObject, payload.external.finalizer) == callback);
+};
 
 type PostCObject = unsafe extern "C" fn(i64, *mut CObject) -> bool;
 
@@ -82,7 +110,22 @@ pub(crate) unsafe fn initialize(data: *const c_void) -> bool {
             // SAFETY: the VM registers this name with the signature of `PostCObject`.
             let post =
                 unsafe { std::mem::transmute::<*const c_void, PostCObject>(current.function) };
-            let _ = POST.set(post);
+            let kept = *POST.get_or_init(|| post);
+            if address(kept) == address(post) {
+                notice(
+                    false,
+                    format!("Dart API linked: Dart_PostCObject at {:p}", address(post)),
+                );
+            } else {
+                notice(
+                    true,
+                    format!(
+                        "Dart API offers Dart_PostCObject at {:p}; keeping {:p} from the first link",
+                        address(post),
+                        address(kept)
+                    ),
+                );
+            }
             return true;
         }
         // SAFETY: the entry just read was not the terminator.
@@ -146,12 +189,28 @@ impl Receiver for DartPort {
         let Some(&post) = POST.get() else {
             return false;
         };
-        if message.len() < EXTERNAL_FROM {
+        let length = message.len();
+        let posted = if length < EXTERNAL_FROM {
             self.post_copy(post, &message)
         } else {
             self.post_external(post, message)
+        };
+        if !posted {
+            notice(
+                true,
+                format!(
+                    "Dart port {}: Dart_PostCObject at {:p} refused a {length}-byte message",
+                    self.0,
+                    address(post)
+                ),
+            );
         }
+        posted
     }
+}
+
+fn address(post: PostCObject) -> *const c_void {
+    post as *const c_void
 }
 
 pub(crate) fn is_initialized() -> bool {

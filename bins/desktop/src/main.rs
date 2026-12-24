@@ -53,6 +53,10 @@ fn main() -> ExitCode {
         eprintln!("[ERROR] standalone modes are disabled when running setuid");
         return ExitCode::FAILURE;
     }
+    if first == "--version" && args.next().is_none() {
+        println!("{}", concord_engine::VERSION);
+        return ExitCode::SUCCESS;
+    }
     if first == "-t" {
         return match check::parse(args) {
             Ok(options) => block_on(|| check::run(options)),
@@ -119,7 +123,7 @@ fn control(errors_to_stderr: bool, profile_controller: bool) -> Arc<Control> {
 
     let engine = Engine::new(EngineConfig {
         sink: bus.clone(),
-        android: false,
+        host: concord_engine::HostProfile::native(),
         platform: Arc::new(concord_platform::NativePlatform::new()),
     });
     Control::new(
@@ -128,7 +132,7 @@ fn control(errors_to_stderr: bool, profile_controller: bool) -> Arc<Control> {
         ControlOptions {
             privileged: is_privileged(),
             capabilities: Vec::new(),
-            build: env!("CARGO_PKG_VERSION").to_owned(),
+            build: concord_engine::VERSION.to_owned(),
             profile_controller,
         },
     )

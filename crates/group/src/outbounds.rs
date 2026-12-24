@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use concord_common::sync::lock;
 use concord_common::{
     Address, BoxStream, CoreError, DialCx, DialEnv, FlowMeta, InboundInfo, InboundKind, Network,
-    NodeDialer, Outbound, OutboundKind, PacketSession,
+    NodeDialer, Outbound, OutboundKind, PacketSession, Underlay,
 };
 use futures_util::future::join_all;
 use serde_json::{Map, Value};
@@ -30,7 +30,7 @@ use crate::node::{Ghost, Item, Leaf, Node};
 use crate::provider::{self, ProviderNodes, ProxyProvider};
 use crate::shared::Shared;
 
-pub use self::select::{SelectError, Staged};
+pub use self::select::{Prepared, SelectError, Staged};
 
 pub(crate) enum Entry {
     Leaf(Arc<Leaf>),
@@ -268,6 +268,20 @@ impl Outbounds {
         self.resolve_with(name, flow, host, Touch::No, Chains::Skip)
     }
 
+    pub fn counts_direct(&self, leaf: &dyn Outbound) -> bool {
+        match leaf.underlay() {
+            Underlay::Own | Underlay::Dialer => leaf.info().kind.is_direct(),
+            Underlay::Device => true,
+            Underlay::Policy(name) => self.node(name).is_some_and(|node| node.only_direct()),
+        }
+    }
+
+    fn tell_carrier(&self, cx: &DialCx<'_>, leaf: &dyn Outbound) {
+        if let Some(carrier) = cx.carrier {
+            let _ = carrier.set(self.counts_direct(leaf));
+        }
+    }
+
     fn resolve_with(
         &self,
         name: &str,
@@ -394,27 +408,6 @@ impl Outbounds {
         match self.table.get(name)? {
             Entry::Group(group) => Some(group),
             _ => None,
-        }
-    }
-
-    /// `exitOfChains`: chains run from the hop that dialed out to the outermost
-    /// group, so they are read from the end to meet the balancer a route stops at.
-    pub fn exit_of_chains(&self, chains: &[String]) -> Option<String> {
-        for name in chains.iter().skip(1).rev() {
-            if self
-                .chain_group(name)
-                .is_some_and(|group| group.is_load_balance())
-            {
-                return Some(load_balancer_exit(name));
-            }
-        }
-        match self.node(chains.first()?)? {
-            Node::Leaf(leaf) => Some(node_exit(leaf.info())),
-            Node::Group(group) => Some(format!(
-                "{:?} {} ",
-                group.name().as_ref(),
-                group.type_name()
-            )),
         }
     }
 
@@ -709,6 +702,7 @@ impl Outbounds {
 impl NodeDialer for Outbounds {
     async fn dial_via(&self, name: &str, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let (leaf, chain, _) = self.dial_target(name, cx, dst, Network::Tcp)?;
+        self.tell_carrier(cx, leaf.as_ref());
         let kind = leaf.info().kind;
         match leaf.connect(cx, dst).await {
             Ok(stream) => Ok(self.watch_first_write(&chain, kind, stream)),
@@ -730,11 +724,39 @@ impl NodeDialer for Outbounds {
         if !udp {
             return Err(CoreError::UdpUnsupported(name.to_string()).into());
         }
+        self.tell_carrier(cx, leaf.as_ref());
         let result = leaf.associate(cx, hint).await;
         if let Err(err) = &result {
             self.report_if_loop(err);
             self.note_dial_failed(&chain, leaf.info().kind, Network::Udp, err);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod fixtures {
+    use super::*;
+
+    impl Outbounds {
+        /// mihomo's `exitOfChains`: read from the outermost group to meet the balancer a route stops at.
+        pub(crate) fn exit_of_chains(&self, chains: &[String]) -> Option<String> {
+            for name in chains.iter().skip(1).rev() {
+                if self
+                    .chain_group(name)
+                    .is_some_and(|group| group.is_load_balance())
+                {
+                    return Some(load_balancer_exit(name));
+                }
+            }
+            match self.node(chains.first()?)? {
+                Node::Leaf(leaf) => Some(node_exit(leaf.info())),
+                Node::Group(group) => Some(format!(
+                    "{:?} {} ",
+                    group.name().as_ref(),
+                    group.type_name()
+                )),
+            }
+        }
     }
 }

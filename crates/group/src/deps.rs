@@ -58,6 +58,9 @@ pub enum Built {
 pub trait NodeFactory: Send + Sync {
     fn builtin(&self, which: Builtin) -> Arc<dyn Outbound>;
 
+    /// Called once with the environment the built nodes will be dialed in.
+    fn attach(&self, _env: &concord_common::DialEnv) {}
+
     fn build_def(&self, def: &ProxyDef) -> Result<Arc<dyn Outbound>, BuildFailure>;
 
     /// A mapping out of a provider, which may be a type this core drops. `parsed` sees the
@@ -65,7 +68,7 @@ pub trait NodeFactory: Send + Sync {
     fn build_map(
         &self,
         map: &Map<String, Value>,
-        parsed: &mut dyn FnMut(&ProxyDef),
+        parsed: &mut dyn FnMut(&mut ProxyDef),
     ) -> Result<Built, String>;
 }
 
@@ -87,4 +90,5 @@ pub struct GroupDeps {
     pub extra_builtins: Vec<Arc<dyn Outbound>>,
     /// Where provider updates, health checks and their HTTP connections run.
     pub tasks: Tasks,
+    pub etag_support: bool,
 }

@@ -224,6 +224,11 @@ pub const ALL: &[Spec] = &[
         "OpenVPN over TCP, tls-crypt, AES-256-GCM (needs --openvpn and --link)",
     ),
     spec(
+        "easytier",
+        true,
+        "EasyTier over TCP to an official easytier-core routing the origin (needs --easytier and --link)",
+    ),
+    spec(
         "tailscale",
         true,
         "Tailscale: headscale and a tailscaled peer routing the origin (needs --tailscale and --link)",
@@ -288,6 +293,10 @@ impl Case {
         self.spec.name
     }
 
+    pub fn has_peer_server(&self) -> bool {
+        self.gost.is_some() || self.openvpn.is_some() || self.tailscale || self.name() == "easytier"
+    }
+
     pub fn rule_target(&self) -> &str {
         if self.proxy.is_some() {
             self.spec.name
@@ -310,6 +319,7 @@ pub fn needs_mihomo(spec: Spec) -> bool {
             | "openvpn"
             | "openvpn-tcp"
             | "tailscale"
+            | "easytier"
     ) && !is_mitm(spec)
 }
 
@@ -371,7 +381,7 @@ pub fn build(spec: Spec, host: &str, port: u16, decoy: u16, certs: &Path) -> Cas
     if let Some(case) = singbox::case(spec, host, port, certs) {
         return case;
     }
-    if let Some(case) = crate::tailscale::case(spec, host, port) {
+    if let Some(case) = crate::peers::case(spec, host, port) {
         return case;
     }
     if let Some(case) = crate::openvpn::case(spec, host, port, certs) {
@@ -653,28 +663,33 @@ pub fn write_certs(dir: &Path, server: IpAddr) -> std::io::Result<()> {
     crate::openvpn::write_pki(dir)
 }
 
-/// Both clients get the same profile, including rematch's second rule walk; Concord takes
-/// Tailscale under `mesh.tailscale` with the built-in `TAILSCALE` policy while mihomo keeps it
-/// as a proxy entry.
+/// Concord's `mesh` section for the case. It goes in the `config.apply` overlay: a profile
+/// applied with an overlay contributes only its nodes, groups and rules.
+pub fn mesh_section(case: &Case) -> Option<Value> {
+    if !case.tailscale {
+        return None;
+    }
+    let mut node = case.proxy.clone()?;
+    let map = node.as_object_mut()?;
+    for proxy_only in ["name", "type", "udp"] {
+        map.remove(proxy_only);
+    }
+    map.insert("enable".into(), json!(true));
+    Some(json!({"tailscale": node}))
+}
+
+/// Both clients get the same profile, including rematch's second rule walk, except for
+/// Tailscale: mihomo takes it as a proxy entry, Concord as the built-in `TAILSCALE` policy of
+/// its [`mesh_section`].
 pub fn client_profile(case: &Case, mixed: u16, tun: Option<&Value>, concord: bool) -> String {
-    let (mesh, proxies, target) = if concord && case.tailscale {
-        let mut ts = case.proxy.clone().unwrap_or_else(|| json!({}));
-        if let Some(map) = ts.as_object_mut() {
-            map.remove("name");
-            map.remove("type");
-            map.remove("udp");
-        }
-        (
-            format!("mesh:\n  tailscale: {ts}\n"),
-            String::new(),
-            "TAILSCALE",
-        )
+    let (proxies, target) = if concord && case.tailscale {
+        (String::new(), "TAILSCALE")
     } else {
         let proxies = match &case.proxy {
             Some(proxy) => format!("proxies:\n  - {proxy}\n"),
             None => String::new(),
         };
-        (String::new(), proxies, case.rule_target())
+        (proxies, case.rule_target())
     };
     let tun = tun.map(|t| format!("tun: {t}\n")).unwrap_or_default();
     let sub_rules = if case.spec.name == "rematch" {
@@ -685,7 +700,7 @@ pub fn client_profile(case: &Case, mixed: u16, tun: Option<&Value>, concord: boo
     format!(
         "mixed-port: {mixed}\nallow-lan: false\nmode: rule\nlog-level: error\nipv6: false\n\
          find-process-mode: off\ngeo-auto-update: false\nunified-delay: false\n\
-         dns:\n  enable: false\n{tun}{mesh}{proxies}rules:\n  - MATCH,{target}\n{sub_rules}"
+         dns:\n  enable: false\n{tun}{proxies}rules:\n  - MATCH,{target}\n{sub_rules}"
     )
 }
 

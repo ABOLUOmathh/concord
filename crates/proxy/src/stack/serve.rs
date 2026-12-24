@@ -40,6 +40,16 @@ impl Stack {
         })
     }
 
+    fn bind_udp_at(self: &Arc<Self>, port: u16) -> io::Result<UdpPort> {
+        let mut inner = lock(&self.inner);
+        if inner.udp.contains_key(&port) {
+            return Err(io::Error::from(io::ErrorKind::AddrInUse));
+        }
+        inner.udp.insert(port, UdpSlot::default());
+        drop(inner);
+        Ok(self.udp_port(port))
+    }
+
     pub(crate) fn serve_udp(
         self: &Arc<Self>,
         port: u16,
@@ -53,7 +63,7 @@ impl Stack {
             let mut buf = vec![0u8; mtu];
             while let Ok((n, from)) = poll_fn(|cx| socket.poll_recv_from(cx, &mut buf)).await {
                 if let Some(reply) = buf.get(..n).and_then(&answer) {
-                    let _ = poll_fn(|cx| socket.poll_send_to(cx, &reply, from)).await;
+                    let _ = socket.send_to(&reply, from).await;
                 }
             }
         })

@@ -1,9 +1,11 @@
 use concord_common::Origin;
-use concord_engine::{DelayTarget, NodeStateView, NodeView, SelectError, Selected, StatusRanges};
+use concord_engine::{
+    DelayTarget, NodeStateView, NodeView, SelectError, SelectFailure, Selected, StatusRanges,
+};
 use concord_proto::ApiError;
 use concord_proto::types::*;
 
-use super::{Control, data_error};
+use super::{Control, core_error, data_error};
 use crate::convert;
 use crate::stream::{EventStream, Subscription};
 use crate::watch as streams;
@@ -29,12 +31,17 @@ impl Control {
             .await
         {
             Ok(Selected { changed, seq }) => Ok(ProxySelectResult { changed, seq }),
-            Err(SelectError::NoGroup) => Err(ApiError::not_found("group", params.group)),
-            Err(SelectError::NoProxy) => Err(ApiError::not_found("proxy", params.proxy)),
-            Err(SelectError::NotSelectable) => Err(ApiError::conflict(
+            Err(SelectFailure::Refused(SelectError::NoGroup)) => {
+                Err(ApiError::not_found("group", params.group))
+            }
+            Err(SelectFailure::Refused(SelectError::NoProxy)) => {
+                Err(ApiError::not_found("proxy", params.proxy))
+            }
+            Err(SelectFailure::Refused(SelectError::NotSelectable)) => Err(ApiError::conflict(
                 "not_selectable",
                 format!("group {} is not selectable", params.group),
             )),
+            Err(SelectFailure::Unsaved(failure)) => Err(core_error(failure)),
         }
     }
 
@@ -108,12 +115,18 @@ impl Control {
         members.into_iter().map(member).collect()
     }
 
-    pub fn provider_member(&self, provider: &str, name: &str) -> Option<(NodeInfo, ProxyState)> {
-        self.engine.provider_member(provider, name).map(member)
+    /// The profile's own nodes and groups with their states, including those whose name a
+    /// provider's node takes in `proxy_groups`.
+    pub fn profile_proxies(&self) -> (ProxyGroups, Vec<ProxyState>) {
+        let (proxies, states) = streams::profile_proxies(self.engine.profile_members());
+        (
+            proxies,
+            states.into_iter().map(convert::proxy_state).collect(),
+        )
     }
 
-    pub fn provider_target(&self, provider: &str, name: &str) -> Option<DelayTarget> {
-        self.engine.provider_target(provider, name)
+    pub fn profile_target(&self, name: &str) -> Option<DelayTarget> {
+        self.engine.profile_target(name)
     }
 
     pub fn group_targets(&self, group: &str) -> Vec<(String, DelayTarget)> {
@@ -177,7 +190,7 @@ impl Control {
             .map_or(0, |ms| i64::try_from(ms).unwrap_or(i64::MAX));
         let result = self
             .engine
-            .probe_outbound_ip(params.proxy, params.urls, timeout)
+            .probe_outbound_ip(params.proxy, params.urls, timeout, params.reuse)
             .await;
         Ok(convert::outbound_ip(result))
     }

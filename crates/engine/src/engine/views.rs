@@ -82,22 +82,18 @@ impl Engine {
         let config = apply::capabilities();
         Capabilities {
             implementation: concord_common::CORE_NAME,
-            version: env!("CARGO_PKG_VERSION"),
+            version: crate::VERSION,
             proxy_types: config.proxy_types,
             transports: config.transports,
             rule_types: config.rule_types,
             ss_plugins: config.ss_plugins,
             congestion_controllers: Congestion::NAMES.to_vec(),
             features: Features {
-                mitm: true,
+                mitm: self.shared.host.mitm,
                 ech: config.ech,
                 system_stack: false,
             },
         }
-    }
-
-    pub fn clock_offset_nanos(&self) -> i64 {
-        self.shared.clock.nanos()
     }
 
     pub async fn general(&self) -> Option<GeneralView> {
@@ -239,8 +235,10 @@ impl Engine {
         proxy: String,
         urls: Vec<String>,
         timeout: i64,
+        reuse: Option<String>,
     ) -> OutboundIpResult {
-        self.prober.outbound_ip(&proxy, &urls, timeout).await
+        let reuse = reuse.as_deref();
+        self.prober.outbound_ip(&proxy, &urls, timeout, reuse).await
     }
 
     pub async fn probe_services(

@@ -281,6 +281,7 @@ pub fn deps(sink: &Arc<Sink>) -> ResolverDeps {
         sock_opts: SockOpts::default(),
         ipv6: true,
         store_fake_ip: false,
+        cache_entries: None,
         tasks: test_tasks(),
         scripts: Arc::new(concord_common::scripts::ScriptSlot::default()),
         mesh: None,
@@ -293,8 +294,8 @@ pub struct Pressured;
 
 #[async_trait::async_trait]
 impl concord_platform::Platform for Pressured {
-    fn protect(&self, _socket: concord_common::RawSocket) -> bool {
-        true
+    fn protect(&self, _socket: concord_common::RawSocket) -> concord_platform::Protection {
+        concord_platform::Protection::Protected
     }
 
     async fn find_owner(
@@ -308,8 +309,8 @@ impl concord_platform::Platform for Pressured {
         None
     }
 
-    fn system_dns(&self) -> Vec<SocketAddr> {
-        Vec::new()
+    fn system_dns(&self) -> Option<Vec<SocketAddr>> {
+        Some(Vec::new())
     }
 
     fn fd_pressure(&self) -> bool {

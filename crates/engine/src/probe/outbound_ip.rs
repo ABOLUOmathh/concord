@@ -1,12 +1,16 @@
 use std::net::{IpAddr, Ipv4Addr};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use concord_common::RouteStamp;
+use concord_common::addr::unmap;
 use concord_common::sync::lock;
+use concord_download::http::Target;
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use tokio::time::{Instant, interval_at};
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
 use super::ctx::{Ctx, ProbeError, Stop};
 use super::fetch::ProbeRequest;
@@ -14,6 +18,8 @@ use super::{BROWSER_USER_AGENT, DEFAULT_PROBE_TIMEOUT, LookupClaim, Prober, time
 
 const STAGGER: Duration = Duration::from_millis(800);
 const MAX_BODY: usize = 4096;
+/// How long after it was measured an answer may stand, however still its route held.
+const MAX_REUSE_AGE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Default)]
 pub struct OutboundIpResult {
@@ -24,6 +30,45 @@ pub struct OutboundIpResult {
     pub error: Option<&'static str>,
     pub core_epoch: u64,
     pub route_version: u64,
+    /// Sent back as `reuse` to ask whether this answer still stands.
+    pub route: Option<String>,
+    /// The answer `reuse` came with stands; nothing was asked and the body is empty.
+    pub reused: bool,
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// When an answer was measured, on two clocks: the wall one can be set back, and the
+/// process one stops while the device sleeps.
+#[derive(Clone, Copy)]
+struct Measured {
+    wall: u64,
+    process: u64,
+}
+
+impl Measured {
+    fn now(born: Instant) -> Self {
+        Measured {
+            wall: unix_seconds(),
+            process: born.elapsed().as_secs(),
+        }
+    }
+
+    fn stands_at(self, now: Measured) -> bool {
+        let young = |then: u64, now: u64| {
+            now.checked_sub(then)
+                .is_some_and(|age| age <= MAX_REUSE_AGE.as_secs())
+        };
+        young(self.wall, now.wall) && young(self.process, now.process)
+    }
+}
+
+fn route_token(epoch: u64, url: &str, route: &str, at: Measured) -> String {
+    serde_json::json!([epoch, url, route, at.wall, at.process]).to_string()
 }
 
 type Race<'a> = FuturesUnordered<BoxFuture<'a, Option<OutboundIpResult>>>;
@@ -75,6 +120,7 @@ impl Prober {
         proxy: &str,
         urls: &[String],
         timeout_ms: i64,
+        reuse: Option<&str>,
     ) -> OutboundIpResult {
         let stamp = self.env.stamp();
         let failure = |kind: ProbeError| OutboundIpResult {
@@ -89,6 +135,15 @@ impl Prober {
 
         let timeout = timeout_from_millis(timeout_ms, DEFAULT_PROBE_TIMEOUT);
         let ctx = Ctx::new(timeout);
+        if let Some(token) = reuse {
+            let standing = tokio::select! {
+                standing = self.standing(stamp, proxy, urls, token) => standing,
+                _ = ctx.done() => None,
+            };
+            if let Some(answer) = standing {
+                return answer;
+            }
+        }
         let _claim = self.claim_lookup(stamp.epoch, ctx.token().clone());
 
         let mut sources = Sources {
@@ -113,6 +168,40 @@ impl Prober {
             }
         }
         failure(ctx.err().map_or(ProbeError::Failed, Stop::kind))
+    }
+
+    /// `stamp` is read before the walk, so a move during it makes the host ask again.
+    async fn standing(
+        &self,
+        stamp: RouteStamp,
+        proxy: &str,
+        urls: &[String],
+        token: &str,
+    ) -> Option<OutboundIpResult> {
+        let (epoch, url, route, wall, process): (u64, String, String, u64, u64) =
+            serde_json::from_str(token).ok()?;
+        if epoch != stamp.epoch || !urls.contains(&url) {
+            return None;
+        }
+        if !(Measured { wall, process }).stands_at(Measured::now(self.born)) {
+            return None;
+        }
+        let target = Target::from_url(&Url::parse(&url).ok()?).ok()?.address();
+        let pinned = (!proxy.is_empty()).then_some(proxy);
+        if pinned.is_none() {
+            self.env.resumed().await;
+        }
+        if self.env.route(&target, pinned).await? != route {
+            return None;
+        }
+        Some(OutboundIpResult {
+            url,
+            core_epoch: stamp.epoch,
+            route_version: stamp.version,
+            route: Some(token.to_string()),
+            reused: true,
+            ..OutboundIpResult::default()
+        })
     }
 
     /// Only an older epoch's lookup is stale; two targets of one epoch can share
@@ -157,6 +246,10 @@ impl Prober {
             error: None,
             core_epoch: result.core_epoch,
             route_version: result.route_version,
+            route: result
+                .route
+                .map(|route| route_token(result.core_epoch, url, &route, Measured::now(self.born))),
+            reused: false,
         })
     }
 }
@@ -168,13 +261,6 @@ pub(super) fn mentions_ip(body: &str) -> bool {
         .filter_map(|token| token.parse::<IpAddr>().ok())
         .map(unmap)
         .any(is_public)
-}
-
-fn unmap(addr: IpAddr) -> IpAddr {
-    match addr {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(addr, IpAddr::V4),
-        IpAddr::V4(_) => addr,
-    }
 }
 
 /// Global unicast the way Go defines it, minus private, ULA and the RFC 6598

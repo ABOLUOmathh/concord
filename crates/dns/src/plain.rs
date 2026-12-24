@@ -2,6 +2,7 @@ use std::io;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use concord_common::Address;
 use hickory_proto::op::Message;
 
 use crate::client::{
@@ -19,39 +20,28 @@ pub(crate) enum Transport {
 /// is asked again over TCP.
 pub(crate) struct PlainClient {
     transport: Transport,
-    host: String,
-    port: u16,
+    server: Address,
     connector: Arc<Connector>,
 }
 
 impl PlainClient {
-    pub(crate) fn new(
-        transport: Transport,
-        host: String,
-        port: u16,
-        connector: Arc<Connector>,
-    ) -> Self {
+    pub(crate) fn new(transport: Transport, server: Address, connector: Arc<Connector>) -> Self {
         PlainClient {
             transport,
-            host,
-            port,
+            server,
             connector,
         }
     }
 
     async fn over_udp(&self, req: &Message, cx: Cx) -> io::Result<Message> {
-        match self.connector.udp(&self.host, self.port, cx, req).await? {
+        match self.connector.udp(&self.server, cx, req).await? {
             Opened::Link(link) => exchange_datagram(&link, req).await,
             Opened::Reply(resp) => Ok(resp),
         }
     }
 
     async fn over_tcp(&self, req: &Message, cx: Cx) -> io::Result<Message> {
-        match self
-            .connector
-            .plain_tcp(&self.host, self.port, cx, req)
-            .await?
-        {
+        match self.connector.plain_tcp(&self.server, cx, req).await? {
             Opened::Link(mut stream) => exchange_framed(&mut stream, req).await,
             Opened::Reply(resp) => Ok(resp),
         }
@@ -96,6 +86,10 @@ impl Client for PlainClient {
             Transport::Udp => "udp",
             Transport::Tcp => "tcp",
         };
-        format!("{scheme}://{}", host_port(&self.host, self.port))
+        let host = match &self.server {
+            Address::Socket(addr) => addr.ip().to_string(),
+            Address::Domain(host, _) => host.to_string(),
+        };
+        format!("{scheme}://{}", host_port(&host, self.server.port()))
     }
 }

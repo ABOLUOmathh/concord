@@ -16,7 +16,12 @@ pub mod redirect;
 pub mod sync;
 mod timing;
 pub mod tls_wire;
+#[cfg(feature = "io")]
+pub mod waiters;
+mod window;
 pub mod xhttp;
+#[cfg(any(test, feature = "zstd"))]
+pub mod zstd;
 
 #[cfg(feature = "io")]
 pub mod addr_codec;
@@ -59,8 +64,6 @@ pub mod stream;
 pub mod stream_buffer;
 #[cfg(feature = "io")]
 pub mod task;
-#[cfg(feature = "io")]
-pub mod timeout;
 
 /// The core's own name: the process of the connections it opens itself and the implementation it
 /// reports to hosts.
@@ -84,6 +87,7 @@ pub use options::{CoreOptions, DEFAULT_TEST_URL, FindProcessMode, LogLevel, Test
 pub use pressure::memory_pressure;
 pub use pressure::{MemoryPressure, under_memory_pressure};
 pub use timing::{ConnStep, ConnTiming};
+pub use window::{H2WindowLimit, QuicWindowLimit};
 
 #[cfg(feature = "io")]
 pub use conn::{ConnEnd, ConnFailure, ConnMeta, ConnRecord, EndReason, FailureKind};
@@ -97,20 +101,20 @@ pub use event::{
 };
 #[cfg(feature = "io")]
 pub use flow::{
-    FlowHandler, IcmpAnswer, Replies, ReplyOut, ReplySource, SocketWatch, SocketWatcher, UdpAssoc,
-    UdpReply,
+    Answer, FlowHandler, IcmpAnswer, Replies, ReplyOut, ReplySource, SocketWatch, SocketWatcher,
+    UdpAssoc, UdpReply,
 };
 #[cfg(feature = "io")]
 pub use outbound::{
     DialCx, DialEnv, Found, HostResolver, LookupIps, NodeDialer, Outbound, OutboundInfo,
-    OutboundKind, SockOpts, SocketFactory, arrange, candidates,
+    OutboundKind, SockOpts, SocketFactory, Underlay, arrange, candidates,
 };
 #[cfg(feature = "io")]
 pub use owned_tcp::{Guarded, OwnedTcp, TcpRead};
 #[cfg(feature = "io")]
 pub use packet::{
-    Datagram, PacketBuf, PacketSession, RecvBatch, SendFuture, UdpIp, UdpPayload, recv_packet,
-    send_packet,
+    Datagram, PacketBuf, PacketSession, PacketSessionExt, RecvBatch, SendFuture, UdpIp, UdpPayload,
+    recv_packet, send_packet,
 };
 #[cfg(feature = "io")]
 pub use stream::{

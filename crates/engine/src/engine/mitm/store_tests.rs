@@ -136,7 +136,12 @@ impl Rig {
         let events_sink: Arc<dyn EventSink> = sink.clone();
         let ordered = OrderedEvents::new(events_sink.clone(), tasks.clone());
         let table = ConnTable::new(events_sink.clone(), tasks.clone());
-        let tunnel = Tunnel::new(table.clone(), LoopbackGuard::new(false), tasks.clone());
+        let tunnel = Tunnel::with_udp_flows(
+            table.clone(),
+            LoopbackGuard::new(false),
+            tasks.clone(),
+            None,
+        );
         let handles = StoreHandles {
             home: home.clone(),
             fetcher: answers.clone(),
@@ -177,6 +182,7 @@ impl Rig {
             modules,
             limits: concord_mitm::Limits::defaults(),
             trust: TrustStore::from_parts(Vec::new(), &[], Vec::new()),
+            pins: Default::default(),
             tasks: self.tasks.clone(),
         });
         self.store.prepare_apply(self.mitm.clone(), applied).await
@@ -235,6 +241,7 @@ impl Rig {
         rel
     }
 
+    #[cfg(feature = "script")]
     async fn run(&self, script: &str) -> String {
         self.mitm.run_script(script).await.unwrap().result
     }
@@ -278,6 +285,7 @@ fn reading(urls: &[&str], scripts: &[&str]) -> AppliedModule {
     reading_named("m", urls, scripts)
 }
 
+#[cfg(feature = "script")]
 /// A module whose text runs one script from each URL.
 fn scripting(urls: &[&str]) -> AppliedModule {
     let mut text = "[Script]\n".to_string();
@@ -287,6 +295,7 @@ fn scripting(urls: &[&str]) -> AppliedModule {
     module_of(text)
 }
 
+#[cfg(feature = "script")]
 fn module_of(text: String) -> AppliedModule {
     let mut module = AppliedModule::default();
     module.spec.name = "m".into();
@@ -952,6 +961,7 @@ async fn a_refresh_by_name_fails_for_an_unknown_name_and_skips_a_module_not_in_f
     drop(rig.shutdown_into_dir().await);
 }
 
+#[cfg(feature = "script")]
 #[tokio::test]
 async fn a_refresh_installs_what_it_fetched_beside_a_failed_url_and_an_error_already_in_force() {
     const KEPT: &str = "https://cdn.test/kept.js";
@@ -1026,6 +1036,7 @@ async fn a_profile_with_mitm_off_or_listing_no_modules_keeps_the_index() {
     drop(rig.shutdown_into_dir().await);
 }
 
+#[cfg(feature = "script")]
 #[tokio::test]
 async fn a_file_that_does_not_compile_leaves_the_others_of_its_module_installed() {
     const GOOD: &str = "https://cdn.test/good.js";
@@ -1053,6 +1064,7 @@ async fn a_file_that_does_not_compile_leaves_the_others_of_its_module_installed(
     drop(rig.shutdown_into_dir().await);
 }
 
+#[cfg(feature = "script")]
 #[tokio::test]
 async fn an_update_that_does_not_compile_keeps_that_file_and_installs_the_others() {
     const BAD: &str = "https://cdn.test/bad.js";
@@ -1079,6 +1091,7 @@ async fn an_update_that_does_not_compile_keeps_that_file_and_installs_the_others
     drop(rig.shutdown_into_dir().await);
 }
 
+#[cfg(feature = "script")]
 #[tokio::test]
 async fn a_loon_module_runs_the_scripts_it_fetched_one_of_which_returns_from_its_top_level() {
     const PLAIN: &str = "https://cdn.test/plain.js";
@@ -1109,5 +1122,107 @@ async fn a_loon_module_runs_the_scripts_it_fetched_one_of_which_returns_from_its
         rig.sink.module_phases("m").last(),
         Some(ResourcePhase::Updated)
     ));
+    drop(rig.shutdown_into_dir().await);
+}
+
+/// Module `a` asks for the URL first and is answered with `older` only after module `b`, which
+/// asked later, has published `newer`. Returns the rig once both refreshes have ended.
+async fn answered_out_of_order(newer: &[u8], older: (u16, &[u8])) -> Rig {
+    let rig = Rig::new();
+    rig.answers.set(URL, 200, b"v0");
+    rig.apply_modules(vec![
+        reading_named("a", &[URL], &[]),
+        reading_named("b", &[URL], &[]),
+    ])
+    .await;
+    rig.wait_idle().await;
+
+    let (entered_tx, entered) = tokio::sync::oneshot::channel();
+    let (release, release_rx) = tokio::sync::oneshot::channel();
+    lock(&rig.answers.gate).push_back((entered_tx, release_rx));
+    let fill = |name: &str| {
+        let which = Refetch::Module(name.into());
+        rig.store.fill(rig.mitm.clone(), which).unwrap();
+    };
+    fill("a");
+    tokio::time::timeout(TIMEOUT, entered)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let ended = rig.sink.module_phases("b").len() + 2;
+    rig.answers.set(URL, 200, newer);
+    fill("b");
+    tokio::time::timeout(TIMEOUT, async {
+        while rig.sink.module_phases("b").len() < ended {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the later request publishes while the earlier one waits");
+
+    rig.answers.set(URL, older.0, older.1);
+    release.send(()).unwrap();
+    rig.wait_idle().await;
+    rig
+}
+
+#[tokio::test]
+async fn an_older_response_does_not_replace_what_a_later_request_published() {
+    let rig = answered_out_of_order(b"v2", (200, b"v1")).await;
+    let newest = Some(managed_rel(&stored_name(URL, b"v2")));
+    assert_eq!(rig.store.stored(URL), newest);
+    let reopened = Rig::at(rig.shutdown_into_dir().await);
+    assert_eq!(reopened.store.stored(URL), newest);
+    drop(reopened.shutdown_into_dir().await);
+}
+
+#[tokio::test]
+async fn an_older_response_does_not_replace_content_a_later_request_confirmed() {
+    let rig = answered_out_of_order(b"v0", (200, b"v1")).await;
+    assert_eq!(
+        rig.store.stored(URL),
+        Some(managed_rel(&stored_name(URL, b"v0")))
+    );
+    drop(rig.shutdown_into_dir().await);
+}
+
+#[tokio::test]
+async fn an_older_failure_is_not_recorded_over_what_a_later_request_published() {
+    let rig = answered_out_of_order(b"v2", (404, b"")).await;
+    let (stored, state, error) = rig.store.state_of_for_module("b", URL);
+    assert_eq!(stored, Some(managed_rel(&stored_name(URL, b"v2"))));
+    assert_eq!((state, error), (ResourceState::Ok, None));
+    drop(rig.shutdown_into_dir().await);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_download_that_cannot_be_written_into_place_fails_the_refresh_and_keeps_the_index() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let rig = Rig::new();
+    let kept = rig.fetched(URL, b"v1").await;
+    let index = std::fs::read(rig.dir.path().join(index_path())).unwrap();
+    let managed = rig.dir.path().join(MANAGED_DIR);
+    let writable = std::fs::metadata(&managed).unwrap().permissions();
+    std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    rig.answers.set(URL, 200, b"v2");
+    rig.store.fill(rig.mitm.clone(), Refetch::All).unwrap();
+    rig.wait_idle().await;
+    std::fs::set_permissions(&managed, writable).unwrap();
+
+    let phases = rig.sink.module_phases("m");
+    assert!(
+        matches!(phases.last(), Some(ResourcePhase::Failed(detail)) if detail.contains("denied")),
+        "{phases:?}"
+    );
+    assert_eq!(rig.store.stored(URL), Some(kept));
+    assert_eq!(rig.store.state_of_for_module("m", URL).1, ResourceState::Ok);
+    assert_eq!(
+        std::fs::read(rig.dir.path().join(index_path())).unwrap(),
+        index
+    );
     drop(rig.shutdown_into_dir().await);
 }

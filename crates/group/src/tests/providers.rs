@@ -234,15 +234,15 @@ async fn an_unchanged_body_rewrites_a_cache_that_differs_from_what_is_published(
 }
 
 #[tokio::test]
-async fn a_node_that_fails_to_parse_reports_its_field_and_reason_but_not_the_value() {
+async fn a_node_that_fails_to_parse_reports_its_field_and_reason() {
     concord_test_support::in_test_process(
-        "tests::providers::a_node_that_fails_to_parse_reports_its_field_and_reason_but_not_the_value",
-        exercise_parse_error_with_a_secret(),
+        "tests::providers::a_node_that_fails_to_parse_reports_its_field_and_reason",
+        exercise_node_parse_error(),
     )
     .await;
 }
 
-async fn exercise_parse_error_with_a_secret() {
+async fn exercise_node_parse_error() {
     let warns = WarnCapture::default();
     tracing::subscriber::set_global_default(warns.clone()).unwrap();
     let rig = Rig::new(HTTP_PROVIDER);
@@ -251,7 +251,7 @@ async fn exercise_parse_error_with_a_secret() {
         200,
         &[],
         "proxies:\n  - {name: n, type: ss, server: a.test, port: 1, cipher: aes-128-gcm, \
-         password: hunter2-pw, plugin: obfs, plugin-opts: {mode: hunter2-pw}}\n",
+         password: pw, plugin: obfs, plugin-opts: {mode: bogus}}\n",
     );
     let provider = rig.out.provider("p").unwrap();
     let api = provider.update().await.unwrap_err().to_string();
@@ -269,7 +269,6 @@ async fn exercise_parse_error_with_a_secret() {
         .find(|message| message.contains("pull error"))
         .expect("a logged pull error");
     for text in [api, event, log] {
-        assert!(!text.contains("hunter2-pw"), "{text}");
         assert!(
             text.contains("proxy 0") && text.contains("'plugin-opts.mode': obfs mode error"),
             "{text}"
@@ -381,6 +380,48 @@ async fn an_http_provider_keeps_the_subscription_info_and_the_file() {
     assert!(std::fs::metadata(provider.path()).is_ok());
     assert!(std::fs::metadata(format!("{}.subscription-info", provider.path())).is_ok());
     assert_eq!(lock(&rig.fetcher.requests).len(), 1);
+}
+
+fn easytier_pair(second_dir: &str) -> String {
+    let node = |name: &str, dir: &str| {
+        format!(
+            "  - {{name: {name}, type: easytier, network-name: n, peers: ['tcp://192.0.2.1:11010'], state-dir: {dir}}}\n"
+        )
+    };
+    format!("proxies:\n{}{}", node("a", "et/one"), node("b", second_dir))
+}
+
+#[test]
+fn a_profile_with_two_nodes_on_one_state_dir_is_refused() {
+    let load = |dir: &str| {
+        let profile = profile(&easytier_pair(dir));
+        Rig::try_with(&profile, Arc::new(SelectionStore::new()), None).map(drop)
+    };
+    load("et/two").unwrap();
+    for same in ["./et/two/../one", "ET/One"] {
+        let refused = load(same).unwrap_err().to_string();
+        assert!(refused.contains("use the same state-dir"), "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn a_subscription_with_two_nodes_on_one_state_dir_leaves_the_cache_alone() {
+    let rig = Rig::new(HTTP_PROVIDER);
+    let url = "http://sub.test/list";
+    rig.fetcher.serve_with(url, 200, &[], &list(&["n1"]));
+    let provider = rig.out.provider("p").unwrap();
+    provider.update().await.unwrap();
+
+    for same in ["et/one", "ET/One"] {
+        rig.fetcher.serve_with(url, 200, &[], &easytier_pair(same));
+        let refused = provider.update().await.unwrap_err().to_string();
+        assert!(refused.contains("use the same state-dir"), "{refused}");
+        assert_eq!(names(&rig, "g"), ["n1"]);
+        assert_eq!(
+            std::fs::read_to_string(provider.path()).unwrap(),
+            list(&["n1"])
+        );
+    }
 }
 
 #[tokio::test]
@@ -526,7 +567,7 @@ async fn an_unsupported_node_in_a_provider_is_listed_nowhere_but_still_named() {
     type: inline
     payload:
       - {name: ok, type: direct}
-      - {name: ghost, type: easytier}
+      - {name: ghost, type: zerotier}
 proxy-groups:
   - {name: g, type: select, use: [p]}
 ",
@@ -1035,7 +1076,7 @@ impl NodeFactory for PauseFactory {
     fn build_map(
         &self,
         map: &serde_json::Map<String, serde_json::Value>,
-        parsed: &mut dyn FnMut(&concord_config::proxy::ProxyDef),
+        parsed: &mut dyn FnMut(&mut concord_config::proxy::ProxyDef),
     ) -> Result<Built, String> {
         if map.get("name").and_then(serde_json::Value::as_str) == Some(self.pause_name) {
             self.entered.notify_one();
@@ -1392,4 +1433,19 @@ proxy-groups:
         expected.first()
     );
     assert_eq!(provider.definition("edge-skip").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn provider_restores_pending_selection_before_moved() {
+    let rig = Rig::new(FILE_PROVIDER);
+    let group = rig.out.group("g").unwrap();
+    assert!(!group.restore_pick("n2"));
+    let store = rig.store.clone();
+    *lock(&rig.moved.1) = Some(Box::new(move || {
+        assert!(group.current_members_id_if_fresh().is_some());
+        assert_eq!(store.get("g").as_deref(), Some("n2"));
+    }));
+    write_file(&rig, &list(&["n1", "n2"]));
+    rig.out.provider("p").unwrap().initial().await.unwrap();
+    assert_eq!(rig.leaf("g"), "n2");
 }

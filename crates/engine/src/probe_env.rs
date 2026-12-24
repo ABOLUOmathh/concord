@@ -21,11 +21,16 @@ pub(crate) struct TunnelProbes {
 #[async_trait]
 impl ProbeEnv for TunnelProbes {
     async fn dial(&self, target: &Address, proxy: Option<&str>) -> io::Result<Dialed> {
-        let (stream, chains) = self.tunnel.dial_inner_routed(target, proxy).await?;
+        let (stream, chains, route) = self.tunnel.dial_probe(target, proxy).await?;
         Ok(Dialed {
             stream,
             chains: chains.iter().map(ToString::to_string).collect(),
+            route,
         })
+    }
+
+    async fn route(&self, target: &Address, proxy: Option<&str>) -> Option<String> {
+        self.tunnel.probe_route(target, proxy).await
     }
 
     fn knows(&self, proxy: &str) -> bool {

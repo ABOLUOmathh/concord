@@ -44,7 +44,19 @@ pub(crate) struct Applied {
     pub(super) modules: Vec<AppliedModule>,
     pub(super) limits: Limits,
     pub(super) trust: Arc<TrustStore>,
+    /// The local resource files as the apply first read them; every compile of it reads these.
+    pub(super) pins: Arc<concord_mitm::Pins>,
     pub(super) tasks: Tasks,
+}
+
+/// The files the modules in force carry in their own text, by name.
+pub(super) fn inline_files(modules: &[AppliedModule]) -> HashMap<String, Vec<u8>> {
+    modules
+        .iter()
+        .filter(|module| module.in_force())
+        .flat_map(|module| &module.def.inline_files)
+        .map(|item| (item.file.clone(), item.content.as_bytes().to_vec()))
+        .collect()
 }
 
 pub(super) enum Refetch {
@@ -71,6 +83,9 @@ struct StoreState {
     /// `None` before the first apply and once the store is closed.
     profile: Option<Profile>,
     next_refresh_id: u64,
+    next_request: u64,
+    /// By URL, the newest request whose answer the index holds.
+    published: HashMap<String, u64>,
 }
 
 pub(crate) struct ResourceStore {
@@ -127,6 +142,8 @@ impl ResourceStore {
                 index,
                 profile: None,
                 next_refresh_id: 0,
+                next_request: 0,
+                published: HashMap::new(),
             }),
             downloads: tokio::sync::Semaphore::new(DOWNLOAD_CONCURRENCY),
         })
@@ -180,14 +197,13 @@ impl ResourceStore {
         let composed = compose(&applied.section, &applied.modules, |url| {
             index.urls.get(url)?.file.as_deref().map(managed_rel)
         });
-        let inline = applied
-            .modules
-            .iter()
-            .filter(|module| module.in_force())
-            .flat_map(|module| &module.def.inline_files)
-            .map(|item| (item.file.clone(), item.content.as_bytes().to_vec()))
-            .collect();
-        PrepareTarget::from_def(composed, applied.limits, applied.trust.clone(), inline)
+        PrepareTarget::from_def(
+            composed,
+            applied.limits,
+            applied.trust.clone(),
+            inline_files(&applied.modules),
+            applied.pins.clone(),
+        )
     }
 
     /// The index less the URLs the profile's modules no longer list; `None` when that changes

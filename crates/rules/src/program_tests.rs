@@ -780,6 +780,36 @@ fn geosite_reads_the_dat() {
 }
 
 #[test]
+fn a_hyphen_after_a_class_escape_is_a_literal_inline_and_in_a_rule_set() {
+    let kit = Kit::new();
+    let entries = [r"DOMAIN-REGEX,^int[\w-\.]+iqiyi\.com$"].map(String::from);
+    let parsed = RuleSet::from_entries(Behavior::Classical, &entries, &kit.env(8));
+    assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+    kit.sets
+        .declare("iq", Behavior::Classical)
+        .store(parsed.set);
+    let program = kit.compile(
+        &[
+            r"DOMAIN-REGEX,^https?:\/\/int[\w-\.]+iqiyi\.com,DIRECT",
+            "RULE-SET,iq,SET",
+            r"DOMAIN-REGEX,^[\w-\.]+\.test$,INLINE",
+        ],
+        8,
+    );
+    for (host, want) in [
+        ("int-a.b.iqiyi.com", pick(1, "SET")),
+        ("a-b.c.test", pick(2, "INLINE")),
+        ("a_b.example", None),
+    ] {
+        assert_eq!(
+            accepted(&kit, &program, &Flow::domain(host)),
+            want,
+            "{host}"
+        );
+    }
+}
+
+#[test]
 fn compile_errors_read_like_mihomo() {
     let kit = Kit::new();
     let err = compile_err(&kit, &["RULE-SET,nope,X"], &[]);
@@ -896,6 +926,22 @@ fn compilation_bounds_nesting_in_typed_rules() {
 }
 
 #[test]
+fn a_typed_rule_is_refused_for_its_depth_before_its_condition_is_compiled() {
+    let kit = Kit::new();
+    let mut rules = defs(&["RULE-SET,missing,DIRECT"]);
+    let shallow = RouteProgram::compile(&rules, &Default::default(), &kit.env(8));
+    assert!(!shallow.err().unwrap().to_string().contains("nesting"));
+    rules[0].cond = (0..40).fold(rules[0].cond.clone(), |inner, _| Cond::Not(Box::new(inner)));
+    match RouteProgram::compile(&rules, &Default::default(), &kit.env(8)) {
+        Err(CompileError::Invalid { message, .. }) => {
+            assert!(message.contains("nesting"), "{message}");
+        }
+        Err(other) => panic!("{other}"),
+        Ok(_) => panic!("accepted an over-depth typed rule"),
+    }
+}
+
+#[test]
 fn a_long_sub_rule_chain_can_share_a_verified_suffix() {
     let kit = Kit::new();
     let count = 256;
@@ -989,9 +1035,9 @@ fn in_type_matches_every_inbound_kind_by_its_rule_name() {
     use concord_common::InboundKind;
     let kit = Kit::new();
     for kind in InboundKind::ALL {
-        // `hysteria2-realm` is an HTTP rendezvous API that emits no proxy flows, and
-        // mihomo's `constant.ParseType` does not define a rule name for it.
-        if kind == InboundKind::Hysteria2Realm {
+        // mihomo's `constant.ParseType` names neither: `hysteria2-realm` emits no proxy flows, and
+        // flows from tailscale peer ports are fixed to loopback without consulting rules.
+        if matches!(kind, InboundKind::Hysteria2Realm | InboundKind::Tailscale) {
             continue;
         }
         let rule = format!("IN-TYPE,{},HIT", kind.rule_name().to_lowercase());

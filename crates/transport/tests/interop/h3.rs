@@ -155,11 +155,12 @@ async fn xhttp_h3_preserves_headers_padding_modes_and_independent_halves() {
                 http1: false,
                 dial: XhttpDial::Tcp(xhttp_dial(server)),
             });
-            let client = XhttpClient::new(
+            let client = XhttpClient::with_windows(
                 xhttp_opts(mode),
                 XhttpDial::Quic(dial),
                 download,
                 concord_common::Tasks::current(Default::default(), Default::default()),
+                None,
             )
             .unwrap();
             let mut stream = client.dial(&Default::default()).await.unwrap();
@@ -182,7 +183,7 @@ async fn xhttp_h3_preserves_headers_padding_modes_and_independent_halves() {
                 assert!(tail.is_empty());
             }
             drop(stream);
-            client.close();
+            client.reset_sessions();
             peer.abort();
         }
     }
@@ -197,16 +198,17 @@ async fn xhttp_h3_xmux_reuses_connections_and_reset_dials_again() {
         max_connections: "1".into(),
         ..XhttpReuse::default()
     });
-    let client = XhttpClient::new(
+    let client = XhttpClient::with_windows(
         options,
         XhttpDial::Quic(dial),
         None,
         concord_common::Tasks::current(Default::default(), Default::default()),
+        None,
     )
     .unwrap();
     for i in 0..3 {
         if i == 2 {
-            client.close();
+            client.reset_sessions();
         }
         let mut stream = client.dial(&Default::default()).await.unwrap();
         stream.write_all(b"hello").await.unwrap();
@@ -219,6 +221,6 @@ async fn xhttp_h3_xmux_reuses_connections_and_reset_dials_again() {
         assert_eq!(&got, b"hello");
         assert_eq!(accepts.load(Ordering::SeqCst), if i == 2 { 2 } else { 1 });
     }
-    client.close();
+    client.reset_sessions();
     peer.abort();
 }

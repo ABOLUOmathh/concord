@@ -1,5 +1,4 @@
 use std::io;
-use std::net::IpAddr;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
@@ -10,17 +9,19 @@ use concord_common::packet::{PacketBuf, PacketSession, UdpTarget};
 use concord_common::query_trail::traced;
 use concord_common::stream::PeekedStream;
 use concord_common::stream_buffer::{ReadBufferOptions, StreamBuffer};
+use concord_common::task::until_cancelled;
+use concord_common::waiters::Ticket;
 use concord_common::{
-    Address, BoxRead, BoxStream, BoxWrite, ConnEnd, ConnFailure, ConnMeta, ConnRecord, ConnStep,
-    EndReason, FlowMeta, InboundInfo, InboundKind, Network, Stream,
+    Address, Answer, BoxRead, BoxStream, BoxWrite, ConnEnd, ConnStep, EndReason, FlowMeta,
+    InboundInfo, InboundKind, Network, Stream,
 };
 use concord_dns::UpstreamLookup;
-use concord_group::Touch;
+use concord_group::{SmartFlow, Touch};
 use concord_net::{Direction, Meter, RelayEnd, RelayOutcome, relay};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::future::FutureExt as _;
-use tokio_util::sync::WaitForCancellationFutureOwned;
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::dns_upstream::Upstream;
 use crate::flow::{FlowState, MeshUse, pre_handle};
@@ -31,12 +32,17 @@ use crate::smart::{self, SmartMeter, flow_end};
 use crate::table::{Registration, Tracked};
 use crate::target::{prepare, stream_target};
 
+#[cfg(test)]
+mod answering_tests;
+mod record;
+pub(crate) use record::{failed_record, new_record, record_of, server_host};
+
 pub(crate) const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 /// mihomo peeks the client this long after accepting, while it routes and dials.
 const FIRST_BYTES_WINDOW: Duration = Duration::from_millis(200);
 const FIRST_BYTES_MAX: usize = 4 * 1024;
 
-struct TrackedMeter<'a>(&'a Arc<Tracked>);
+pub(crate) struct TrackedMeter<'a>(pub(crate) &'a Arc<Tracked>);
 
 impl Meter for TrackedMeter<'_> {
     fn on_upload(&self, bytes: u64) {
@@ -48,38 +54,44 @@ impl Meter for TrackedMeter<'_> {
     }
 }
 
-pub(crate) async fn handle(inner: Arc<Inner>, meta: FlowMeta, stream: BoxStream) {
+pub(crate) async fn handle(
+    inner: Arc<Inner>,
+    meta: FlowMeta,
+    stream: BoxStream,
+    scope: Option<CancellationToken>,
+    answer: Option<Box<dyn Answer>>,
+) {
     let accepted = Instant::now();
     let closing = inner.table.closing();
     let closes = inner.table.closes();
     let Some(runtime) = inner.runtime_for(meta.inbound.kind) else {
         return;
     };
-    let Some(Some(SetUp {
+    let setting_up =
+        set_up(&inner, runtime, meta, stream, accepted, answer).with_cancellation_token(&closing);
+    let Some(Some(Some(SetUp {
         runtime,
         flow,
         stream,
         head,
-        remote,
-        decision,
-    })) = set_up(&inner, runtime, meta, stream, accepted)
-        .with_cancellation_token(&closing)
-        .await
+        dialed: (remote, decision, tap),
+    }))) = until_cancelled(scope.as_ref().unwrap_or(&closing), setting_up).await
     else {
         return;
     };
     let live = runtime.live();
     tracing::info!("{}", decision.match_text(&flow, &live));
 
-    let Some(registration) = inner
-        .table
-        .register_since(record_of(&flow, &decision, &remote), closes)
-    else {
+    let mut record = record_of(&flow, &decision, &remote);
+    if let (Some(scope), Some(record)) = (&scope, Arc::get_mut(&mut record)) {
+        record.cancel = scope.child_token();
+    }
+    let Some(registration) = inner.table.register_since(record, closes) else {
         return;
     };
     let tracked = registration.tracked();
-    let tap = smart::tap(&runtime, &flow, &decision, &head);
     drop(runtime);
+    let tap = tap.map(|tap| smart::classify(tap, &head));
     let local: BoxStream = if head.is_empty() {
         stream
     } else {
@@ -93,7 +105,7 @@ pub(crate) async fn handle(inner: Arc<Inner>, meta: FlowMeta, stream: BoxStream)
                 flow: &tap,
             };
             let outcome = relay(local, remote, &meter, &cancel).await;
-            tap.finish(flow_end(&outcome));
+            tap.finish(flow_end(&outcome, tracked.record.start));
             outcome
         }
         None => relay(local, remote, &TrackedMeter(tracked), &cancel).await,
@@ -101,7 +113,7 @@ pub(crate) async fn handle(inner: Arc<Inner>, meta: FlowMeta, stream: BoxStream)
     tracked.record.set_end(end_of(&outcome));
 }
 
-fn end_of(outcome: &RelayOutcome) -> ConnEnd {
+pub(crate) fn end_of(outcome: &RelayOutcome) -> ConnEnd {
     match &outcome.end {
         RelayEnd::Eof => ConnEnd::new(match outcome.first_finished {
             Some(Direction::Upload) => EndReason::Local,
@@ -109,7 +121,7 @@ fn end_of(outcome: &RelayOutcome) -> ConnEnd {
             None => EndReason::Finished,
         }),
         RelayEnd::Cancelled => ConnEnd::new(EndReason::Core),
-        RelayEnd::Error(err) => ConnEnd::of_error(err),
+        RelayEnd::Error(err) | RelayEnd::SecondFailed(err) => ConnEnd::of_error(err),
     }
 }
 
@@ -118,9 +130,10 @@ struct SetUp {
     flow: FlowState,
     stream: BoxStream,
     head: Bytes,
-    remote: BoxStream,
-    decision: Decision,
+    dialed: Dialed,
 }
+
+pub(crate) type Dialed = (BoxStream, Decision, Option<SmartFlow>);
 
 async fn set_up(
     inner: &Arc<Inner>,
@@ -128,6 +141,7 @@ async fn set_up(
     meta: FlowMeta,
     mut stream: BoxStream,
     accepted: Instant,
+    answer: Option<Box<dyn Answer>>,
 ) -> Option<SetUp> {
     let mut flow = FlowState::new(meta);
     if !flow.valid() {
@@ -189,28 +203,32 @@ async fn set_up(
         &mut stream,
         &mut head,
         accepted + FIRST_BYTES_WINDOW,
+        answer.is_some(),
     )
     .await;
-    let (remote, decision) = match dialed {
+    let dialed = match dialed {
         Ok(dialed) => dialed,
-        Err(FailedDial {
-            error,
-            decision: Some(decision),
-        }) => {
-            inner
-                .table
-                .failed(|| failed_record(&flow, &decision, &error));
+        Err(FailedDial { error, decision }) => {
+            if let Some(decision) = decision {
+                inner
+                    .table
+                    .failed(|| failed_record(&flow, &decision, &error));
+            }
+            if let Some(answer) = answer {
+                answer.refuse(&error);
+                if let Err(err) = stream.shutdown().await {
+                    tracing::debug!("[TCP] refusing {}: {err}", flow.source_detail());
+                }
+            }
             return None;
         }
-        Err(_) => return None,
     };
     Some(SetUp {
         runtime,
         flow,
         stream,
         head,
-        remote,
-        decision,
+        dialed,
     })
 }
 
@@ -222,10 +240,21 @@ async fn dial_reading_first_bytes(
     stream: &mut BoxStream,
     head: &mut Bytes,
     until: Instant,
-) -> Result<(BoxStream, Decision), FailedDial> {
+    answering: bool,
+) -> Result<Dialed, FailedDial> {
     let live = runtime.live();
     // Pinned before the branch: moved into one arm or the other, it would be held twice.
     let mut dialing = pin!(dial_traced(inner, runtime, flow, &live));
+    if answering {
+        let dialed = dialing.await?;
+        stream.flush().await?;
+        if head.is_empty() && dialed.0.needs_handshake() {
+            let mut first = Vec::new();
+            read_first_bytes(stream, &mut first, until).await;
+            *head = first.into();
+        }
+        return Ok(dialed);
+    }
     if !head.is_empty() {
         return dialing.await;
     }
@@ -292,7 +321,7 @@ pub(crate) async fn dial_traced(
     runtime: &Arc<Runtime>,
     flow: &mut FlowState,
     live: &LiveOptions,
-) -> Result<(BoxStream, Decision), FailedDial> {
+) -> Result<Dialed, FailedDial> {
     let decision = route_traced(runtime, flow, live).await?;
     dial_decided(inner, runtime, flow, decision).await
 }
@@ -315,7 +344,7 @@ pub(crate) async fn dial_decided(
     runtime: &Arc<Runtime>,
     flow: &mut FlowState,
     decision: Decision,
-) -> Result<(BoxStream, Decision), FailedDial> {
+) -> Result<Dialed, FailedDial> {
     let dst = stream_target(runtime, flow, &decision);
     dial_to(inner, runtime, flow, decision, dst, None).await
 }
@@ -327,7 +356,7 @@ async fn dial_to(
     decision: Decision,
     dst: Address,
     upstream: Option<Upstream<'_>>,
-) -> Result<(BoxStream, Decision), FailedDial> {
+) -> Result<Dialed, FailedDial> {
     flow.timing.mark(ConnStep::DialStart);
     let (dialed, queries) = traced(async {
         if decision.smart {
@@ -349,7 +378,7 @@ async fn dial_plain(
     flow: &mut FlowState,
     mut decision: Decision,
     dst: &Address,
-) -> Result<(BoxStream, Decision), FailedDial> {
+) -> Result<Dialed, FailedDial> {
     let deadline = Instant::now() + DIAL_TIMEOUT;
     let outcome = dial_once(runtime, flow, &mut decision, dst, deadline).await;
     let kind = decision.leaf.info().kind;
@@ -358,7 +387,7 @@ async fn dial_plain(
             let remote = runtime
                 .outbounds
                 .watch_first_write(&decision.chain, kind, remote);
-            Ok((remote, decision))
+            Ok((remote, decision, None))
         }
         Err(err) => {
             runtime
@@ -392,66 +421,6 @@ pub(crate) async fn dial_once(
         Ok(result) => result,
         Err(_) => Err(io::Error::from(io::ErrorKind::TimedOut)),
     }
-}
-
-pub(crate) fn record_of(
-    flow: &FlowState,
-    decision: &Decision,
-    remote: &BoxStream,
-) -> Arc<ConnRecord> {
-    let info = decision.leaf.info();
-    let destination = match remote.peer_addr() {
-        Some(addr) => addr.ip().to_string(),
-        None => server_host(&info.addr),
-    };
-    new_record(flow, decision, destination, None)
-}
-
-/// A connection that never carried traffic, listed to say why its dial failed.
-pub(crate) fn failed_record(
-    flow: &FlowState,
-    decision: &Decision,
-    error: &io::Error,
-) -> Arc<ConnRecord> {
-    let destination = server_host(&decision.leaf.info().addr);
-    let record = new_record(flow, decision, destination, None);
-    let _ = record.failure.set(ConnFailure::of(error));
-    record
-}
-
-pub(crate) fn new_record(
-    flow: &FlowState,
-    decision: &Decision,
-    remote_destination: String,
-    dst_ip: Option<IpAddr>,
-) -> Arc<ConnRecord> {
-    let (rule, payload) = match &decision.rule {
-        Some(rule) => (rule.type_name.clone(), rule.payload.clone()),
-        None => (Arc::from(""), Arc::from("")),
-    };
-    let meta = ConnMeta {
-        dst_ip: dst_ip.or(decision.claimed_ip()).or(flow.dst_ip),
-        ..flow.conn_meta(remote_destination)
-    };
-    let mut record = ConnRecord::new(
-        meta,
-        decision.chain.clone(),
-        decision.provider_chain.clone(),
-        rule,
-        payload,
-        decision.leaf.info().kind.is_direct(),
-        0,
-    );
-    record.rule_index = decision.rule.as_ref().and_then(|rule| rule.index);
-    record.timing = flow.timing.clone();
-    record.dns_queries = flow.dns_queries.clone().into();
-    Arc::new(record)
-}
-
-pub(crate) fn server_host(addr: &str) -> String {
-    concord_common::addr::split_host_port(addr)
-        .map(|(host, _)| host.to_string())
-        .unwrap_or_default()
 }
 
 pub(crate) fn inner_flow(dst: &Address, network: Network, proxy: Option<&str>) -> FlowState {
@@ -491,6 +460,26 @@ pub(crate) async fn dial_inner(
     runtime: &Arc<Runtime>,
     own: Own<'_>,
 ) -> io::Result<(BoxStream, Box<[Arc<str>]>)> {
+    let (stream, decision, _) = dial_own(inner, runtime, own).await?;
+    Ok((stream, decision.chain))
+}
+
+/// As `dial_inner`, with the connection's [Decision::reuse_key].
+pub(crate) async fn dial_probe(
+    inner: &Arc<Inner>,
+    runtime: &Arc<Runtime>,
+    own: Own<'_>,
+) -> io::Result<(BoxStream, Box<[Arc<str>]>, Option<String>)> {
+    let (stream, decision, flow) = dial_own(inner, runtime, own).await?;
+    let key = decision.reuse_key(runtime, &flow);
+    Ok((stream, decision.chain, key))
+}
+
+async fn dial_own(
+    inner: &Arc<Inner>,
+    runtime: &Arc<Runtime>,
+    own: Own<'_>,
+) -> io::Result<(BoxStream, Decision, FlowState)> {
     let mut flow = own.flow(Network::Tcp, runtime)?;
     let mut decision = route_traced(runtime, &mut flow, &own.live).await?;
     let mut upstream = own.lookup.map(|lookup| Upstream {
@@ -515,17 +504,15 @@ pub(crate) async fn dial_inner(
     } else {
         stream_target(runtime, &mut flow, &decision)
     };
-    let (remote, decision) = dial_to(inner, runtime, &mut flow, decision, dst, upstream)
+    let (remote, decision, _) = dial_to(inner, runtime, &mut flow, decision, dst, upstream)
         .await
         .map_err(|failed| failed.error)?;
     tracing::info!("{}", decision.match_text(&flow, &own.live));
     let registration = inner
         .table
         .register(record_of(&flow, &decision, &remote), 0);
-    Ok((
-        Box::new(MeteredStream::new(remote, registration)),
-        decision.chain,
-    ))
+    let stream = Box::new(MeteredStream::new(remote, registration));
+    Ok((stream, decision, flow))
 }
 
 /// A UDP session the core uses itself, with the same bookkeeping as `dial_inner`.
@@ -571,21 +558,23 @@ struct MeteredSession {
 }
 
 impl PacketSession for MeteredSession {
-    fn poll_send(
+    fn poll_send_with(
         &self,
         cx: &mut Context<'_>,
+        ticket: Option<&mut Ticket>,
         pkt: &mut PacketBuf,
         dst: &Address,
     ) -> Poll<io::Result<()>> {
         let bytes = pkt.len() as u64;
         let (original, target) = &self.aimed;
         let sent = ready!(if dst != original {
-            self.inner.poll_send(cx, pkt, dst)
+            self.inner.poll_send_with(cx, ticket, pkt, dst)
         } else if let Address::Socket(addr) = target.addr {
             let exit = target.exit;
-            self.inner.poll_target(cx, pkt, UdpTarget { addr, exit })
+            self.inner
+                .poll_target_with(cx, ticket, pkt, UdpTarget { addr, exit })
         } else {
-            self.inner.poll_send(cx, pkt, &target.addr)
+            self.inner.poll_send_with(cx, ticket, pkt, &target.addr)
         });
         if sent.is_ok() {
             self.registration.tracked().uploaded(bytes);
@@ -807,12 +796,201 @@ mod tests {
     use crate::runtime::Tunnel;
     use crate::table::ConnTable;
     use crate::udp::tests::lifecycle::{GateOutbound, test_runtime};
+    use concord_common::PacketSessionExt as _;
+
+    /// A DIRECT node on a plain socket.
+    struct Plain(concord_common::OutboundInfo);
+
+    #[async_trait::async_trait]
+    impl concord_common::Outbound for Plain {
+        fn info(&self) -> &concord_common::OutboundInfo {
+            &self.0
+        }
+
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the upstream is a loopback test server"
+        )]
+        async fn connect(
+            &self,
+            _cx: &concord_common::DialCx<'_>,
+            dst: &Address,
+        ) -> io::Result<BoxStream> {
+            let Address::Socket(to) = dst else {
+                return Err(io::ErrorKind::Unsupported.into());
+            };
+            Ok(Box::new(tokio::net::TcpStream::connect(to).await?))
+        }
+
+        async fn associate(
+            &self,
+            _cx: &concord_common::DialCx<'_>,
+            _hint: &Address,
+        ) -> io::Result<Arc<dyn PacketSession>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    /// A send that never completes: it keeps a waker without a ticket until a wake that
+    /// never comes.
+    #[derive(Default)]
+    struct Kept(concord_common::waiters::Waiters);
+
+    impl PacketSession for Kept {
+        fn poll_send_with(
+            &self,
+            cx: &mut Context<'_>,
+            ticket: Option<&mut Ticket>,
+            _pkt: &mut PacketBuf,
+            _dst: &Address,
+        ) -> Poll<io::Result<()>> {
+            self.0.register(ticket, cx.waker());
+            Poll::Pending
+        }
+
+        fn poll_recv(
+            &self,
+            _cx: &mut Context<'_>,
+            _buf: &mut PacketBuf,
+        ) -> Poll<io::Result<Address>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_send_withdraws_its_waiter_through_the_meter() {
+        struct Unwoken;
+        #[allow(
+            clippy::manual_noop_waker,
+            reason = "the test counts who holds the waker"
+        )]
+        impl std::task::Wake for Unwoken {
+            fn wake(self: Arc<Self>) {}
+        }
+
+        let table = ConnTable::new(Arc::new(NullSink), crate::test_tasks());
+        let socket = Address::new("192.0.2.1", 53);
+        let named = Address::new("example.com", 53);
+        for (aimed, dst) in [
+            (socket.clone(), socket.clone()),
+            (named.clone(), named.clone()),
+            (socket, named),
+        ] {
+            let state = FlowState::new(FlowMeta {
+                dscp: 0,
+                network: Network::Udp,
+                inbound: InboundInfo::new(InboundKind::Inner),
+                src: std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
+                dst: aimed.clone(),
+            });
+            let record = Arc::new(concord_common::ConnRecord::new(
+                state.conn_meta(String::new()),
+                Box::new([]),
+                Box::new([]),
+                Arc::from(""),
+                Arc::from(""),
+                false,
+                0,
+            ));
+            let session = MeteredSession {
+                inner: Arc::new(Kept::default()),
+                registration: table.register(record, 0),
+                aimed: (
+                    aimed.clone(),
+                    UdpTarget {
+                        addr: aimed,
+                        exit: false,
+                    },
+                ),
+            };
+            let waiter = Arc::new(Unwoken);
+            let waker = std::task::Waker::from(waiter.clone());
+            let mut pkt = PacketBuf::from_slice(b"waits");
+            let mut send = session.send(&mut pkt, &dst);
+            assert!(
+                send.as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+            assert!(Arc::strong_count(&waiter) > 2);
+            drop((send, waker));
+            assert_eq!(Arc::strong_count(&waiter), 1);
+        }
+    }
+
+    #[tokio::test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the upstream is a loopback test server"
+    )]
+    async fn a_scoped_flow_half_closes_until_its_scope_ends_it() {
+        use concord_common::{FlowHandler as _, Special};
+        use tokio::io::AsyncWriteExt as _;
+
+        let table = ConnTable::new(Arc::new(NullSink), crate::test_tasks());
+        let tunnel =
+            Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
+        let direct = Arc::new(Plain(concord_common::OutboundInfo {
+            name: Arc::from("DIRECT"),
+            kind: concord_common::OutboundKind::Direct,
+            addr: Arc::from(""),
+            udp: false,
+            provider: None,
+            ip_version: concord_common::IpVersion::Dual,
+        }));
+        let _runtime = test_runtime(&tunnel, tunnel.inner(), direct);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut inbound = InboundInfo::new(InboundKind::Inner);
+        inbound.special = Some(Arc::new(Special {
+            proxy: Some(Arc::from("DIRECT")),
+            rules: None,
+        }));
+        let meta = FlowMeta {
+            dscp: 0,
+            network: Network::Tcp,
+            inbound,
+            src: std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
+            dst: Address::Socket(listener.local_addr().unwrap()),
+        };
+        let (mut client, far) = tokio::io::duplex(4096);
+        let scope = CancellationToken::new();
+        tunnel.handle_tcp_scoped(meta, Box::new(far), scope.clone());
+
+        let within = Duration::from_secs(5);
+        client.write_all(b"hello").await.unwrap();
+        let (mut upstream, _) = tokio::time::timeout(within, listener.accept())
+            .await
+            .expect("the upstream was not dialed")
+            .unwrap();
+        client.shutdown().await.unwrap();
+        let mut sent = Vec::new();
+        tokio::time::timeout(within, upstream.read_to_end(&mut sent))
+            .await
+            .expect("the half-close did not reach the upstream")
+            .unwrap();
+        assert_eq!(sent, b"hello");
+        upstream.write_all(b"late").await.unwrap();
+        let mut late = [0; 4];
+        tokio::time::timeout(within, client.read_exact(&mut late))
+            .await
+            .expect("the half-closed flow stopped downloading")
+            .unwrap();
+        assert_eq!(&late, b"late");
+
+        scope.cancel();
+        let end = tokio::time::timeout(within, client.read(&mut [0; 1]))
+            .await
+            .expect("the relay outlived its scope");
+        assert!(matches!(end, Ok(0) | Err(_)));
+        drop(upstream);
+    }
 
     /// A flow's task is as large as the largest future it holds, for as long as it relays.
     #[tokio::test]
     async fn a_flow_holds_its_setup_and_its_dial_once() {
         let table = ConnTable::new(Arc::new(NullSink), crate::test_tasks());
-        let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+        let tunnel =
+            Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
         let inner = tunnel.inner().clone();
         let runtime = test_runtime(&tunnel, &inner, GateOutbound::arc(false, []));
         let live = runtime.live();
@@ -830,6 +1008,7 @@ mod tests {
             &mut client,
             &mut head,
             Instant::now(),
+            false,
         ));
         assert!(racing < dial + 1024, "{racing} bytes for a dial of {dial}");
 
@@ -839,8 +1018,9 @@ mod tests {
             for_set_up,
             stream(),
             Instant::now(),
+            None,
         ));
-        let handled = size_of_val(&handle(inner.clone(), for_handle, stream()));
+        let handled = size_of_val(&handle(inner.clone(), for_handle, stream(), None, None));
         assert!(
             handled < setting_up + 2048,
             "{handled} bytes for a setup of {setting_up}"

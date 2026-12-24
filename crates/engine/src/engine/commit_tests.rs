@@ -27,6 +27,17 @@ pub(crate) async fn until(what: &str, mut done: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("{what}"));
 }
 
+/// Whether the profile a host's apply saved under `engine`'s home holds `text`.
+pub(crate) fn saved_with(engine: &Engine, text: &str) -> bool {
+    engine
+        .home()
+        .and_then(|home| {
+            let body = crate::accepted::read_header(&home).ok()?.body?;
+            crate::accepted::read_profile_section(&home, &body).ok()
+        })
+        .is_some_and(|profile| String::from_utf8_lossy(&profile).contains(text))
+}
+
 /// Starts an init to `home` while a commit holds the config guard, and returns once the init
 /// is queued for it. An init that switches home without waiting fails the test here.
 pub(crate) async fn init_behind_commit(
@@ -224,7 +235,7 @@ async fn a_shutdown_whose_caller_goes_away_still_tears_down() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_setup_whose_caller_goes_away_still_hands_its_callback_the_installed_level() {
-    let (engine, _, home) = running("rules:\n  - MATCH,DIRECT\n").await;
+    let (engine, _, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
     let text = b"mixed-port: 0\nlog-level: debug\nrules:\n  - MATCH,DIRECT\n";
     let held = engine.intent.lock().await;
     let (level_tx, level_rx) = oneshot::channel();
@@ -232,7 +243,7 @@ async fn a_setup_whose_caller_goes_away_still_hands_its_callback_the_installed_l
         let engine = engine.clone();
         async move {
             let on_committed: OnCommitted = Box::new(move |outcome| {
-                if let Outcome::Installed { general } = outcome {
+                if let Outcome::Installed { general, .. } = outcome {
                     let _ = level_tx.send(general.log_level);
                 }
             });
@@ -252,7 +263,7 @@ async fn a_setup_whose_caller_goes_away_still_hands_its_callback_the_installed_l
         }
     });
     until("the commit did not save the profile", || {
-        std::fs::read(home.path().join("config.yaml")).is_ok_and(|saved| saved == text)
+        saved_with(&engine, "log-level: debug")
     })
     .await;
     caller.abort();
@@ -264,6 +275,44 @@ async fn a_setup_whose_caller_goes_away_still_hands_its_callback_the_installed_l
         .unwrap()
         .expect("the callback went with its caller");
     assert_eq!(level, concord_common::LogLevel::Debug);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_second_init_waits_for_the_switch_the_first_has_begun() {
+    let engine = super::tests::bare_engine();
+    let homes = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let [initial, first_home, second_home] = homes.each_ref().map(|home| home.path());
+    engine
+        .init_async(initial.to_str().unwrap(), 0)
+        .await
+        .unwrap();
+    // A switch closes the old home's MITM behind this gate.
+    let gate = engine.mitm().gate();
+    let held = gate.clone().lock_owned().await;
+    let holders = Arc::strong_count(&gate);
+    let mut first = Box::pin(engine.init_async(first_home.to_str().unwrap(), 61));
+    until("the first init did not reach the gate", || {
+        assert!((&mut first).now_or_never().is_none());
+        Arc::strong_count(&gate) > holders
+    })
+    .await;
+    assert!(
+        engine.state.try_lock().is_err(),
+        "the switch under way let the config go"
+    );
+    let mut second = Box::pin(engine.init_async(second_home.to_str().unwrap(), 62));
+    assert!((&mut second).now_or_never().is_none());
+    assert_eq!(engine.home().unwrap().root(), initial);
+
+    drop(held);
+    let (first, second) = timeout(PATIENCE, async { tokio::join!(first, second) })
+        .await
+        .unwrap();
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(engine.home().unwrap().root(), second_home);
+    assert_eq!(engine.sdk_version(), 62);
     engine.shutdown().await;
 }
 
@@ -315,14 +364,15 @@ async fn an_update_whose_caller_goes_away_still_moves_the_listener() {
     let port = port_to_bind_later();
     let (level_tx, level_rx) = oneshot::channel();
     let on_committed: OnCommitted = Box::new(move |outcome| {
-        if let Outcome::Installed { general } = outcome {
+        if let Outcome::Installed { general, .. } = outcome {
             let _ = level_tx.send(general.log_level);
         }
     });
-    let request = UpdateRequest {
+    let request = GeneralPatch {
         mixed_port: Some(port),
-        ..UpdateRequest::default()
-    };
+        ..GeneralPatch::default()
+    }
+    .into();
     let ticket = engine.life_ticket().unwrap();
     // One poll takes the free config guard and hands the commit over; dropping the future
     // then is the caller going away.
@@ -512,10 +562,10 @@ async fn a_system_dns_update_during_an_install_reaches_the_runtime_it_installs()
     use concord_common::{HostResolver, Initiator, IpVersion};
     let (stub, asked, server) =
         super::mesh_tests::udp_dns_stub(std::net::Ipv4Addr::new(192, 0, 2, 53)).await;
-    let (engine, _, home) =
+    let (engine, _, _home) =
         running("dns:\n  enable: true\n  nameserver:\n    - system\nrules:\n  - MATCH,DIRECT\n")
             .await;
-    let text = b"dns:\n  enable: true\n  nameserver:\n    - system\nrules:\n  - MATCH,DIRECT\n";
+    let text = b"log-level: debug\ndns:\n  enable: true\n  nameserver:\n    - system\nrules:\n  - MATCH,DIRECT\n";
     let held = engine.intent.lock().await;
     let setup = tokio::spawn({
         let engine = engine.clone();
@@ -527,7 +577,7 @@ async fn a_system_dns_update_during_an_install_reaches_the_runtime_it_installs()
     });
     // Saved once the runtime is built, with the install still to come.
     until("the commit did not save the profile", || {
-        std::fs::read(home.path().join("config.yaml")).is_ok_and(|saved| saved == text)
+        saved_with(&engine, "log-level: debug")
     })
     .await;
     let fresh: std::net::SocketAddr = format!("127.0.0.1:{stub}").parse().unwrap();

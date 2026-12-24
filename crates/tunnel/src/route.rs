@@ -1,6 +1,6 @@
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -12,7 +12,7 @@ use concord_common::query_trail::traced;
 use concord_common::scripts::RuleScriptRequest;
 use concord_common::{
     Address, ConnStep, CoreError, FindProcessMode, Initiator, IpVersion, LookupIps, Network,
-    Outbound, RouteState, TunnelMode,
+    Outbound, OutboundKind, RouteState, TunnelMode, Underlay,
 };
 use concord_group::{Outbounds, Resolved, Touch};
 use concord_rules::{MatchCtx, RouteProgram, RuleRef, Run, Step};
@@ -83,6 +83,9 @@ pub(crate) enum MeshClaim {
 pub(crate) struct Decision {
     pub target: String,
     pub leaf: Arc<dyn Outbound>,
+    pub direct: bool,
+    /// `direct` of the node the leaf handed the attempt to, once one was dialed.
+    pub carried: OnceLock<bool>,
     pub chain: Box<[Arc<str>]>,
     pub provider_chain: Box<[Arc<str>]>,
     pub exit_group: Option<Arc<str>>,
@@ -91,10 +94,15 @@ pub(crate) struct Decision {
     pub http_pending: bool,
     /// Whether the chain passes through a smart group, worked out once when the flow is routed.
     pub smart: bool,
+    pub rematched: bool,
     pub claim: Option<MeshClaim>,
 }
 
 impl Decision {
+    pub(crate) fn counts_direct(&self) -> bool {
+        self.carried.get().copied().unwrap_or(self.direct)
+    }
+
     /// Where an attempt for `flow` is aimed once the lookups it already holds are applied.
     pub(crate) fn aim(&self, flow: &FlowState) -> Address {
         self.claimed_target(flow)
@@ -144,6 +152,9 @@ impl Decision {
             } => Ok(Decision {
                 target: target.to_string(),
                 smart: outbounds.has_smart(&chain),
+                rematched: false,
+                direct: outbounds.counts_direct(leaf.as_ref()),
+                carried: OnceLock::new(),
                 leaf,
                 chain,
                 provider_chain,
@@ -159,12 +170,15 @@ impl Decision {
                 Ok(Decision {
                     target: target.to_string(),
                     provider_chain: Box::new([provider]),
+                    direct: outbounds.counts_direct(leaf.as_ref()),
+                    carried: OnceLock::new(),
                     leaf,
                     chain,
                     exit_group: None,
                     rule,
                     http_pending: false,
                     smart: false,
+                    rematched: false,
                     claim: None,
                 })
             }
@@ -175,18 +189,27 @@ impl Decision {
         }
     }
 
+    /// What a later walk of the same target must give again for an outbound IP answer to
+    /// stand, or `None` where the walk does not fix the exit. A smart group picks
+    /// differently under `Touch::Yes`, and the joined network claims a target only as it
+    /// is dialed.
+    pub(crate) fn reuse_key(&self, runtime: &Runtime, flow: &FlowState) -> Option<String> {
+        let info = self.leaf.info();
+        let open = self.smart
+            || self.rematched
+            || self.exit_group.is_some()
+            || matches!(self.leaf.underlay(), Underlay::Policy(_) | Underlay::Dialer)
+            || runtime.usable_mesh(flow).is_some()
+            || matches!(info.kind, OutboundKind::Tailscale | OutboundKind::EasyTier);
+        (!open).then(|| {
+            let exit = concord_group::node_exit(info);
+            format!("{:?} {:?} {exit}", self.chain, self.provider_chain)
+        })
+    }
+
     pub(crate) fn pending(mut self, http_pending: bool) -> Self {
         self.http_pending = http_pending;
         self
-    }
-
-    /// `exitName`: a load balancer is the exit, since it spreads connections without
-    /// the route moving.
-    pub fn exit_name(&self) -> String {
-        match &self.exit_group {
-            Some(group) => concord_group::load_balancer_exit(group),
-            None => concord_group::node_exit(self.leaf.info()),
-        }
     }
 
     /// Mihomo's `Chains.String`: the outermost name with the exit in brackets.
@@ -279,6 +302,9 @@ async fn decide(
 ) -> io::Result<Decision> {
     let host_key = flow.host.clone();
     let host_key = host_key.as_deref();
+    if runtime.refuses(flow.meta.inbound.kind) {
+        return resolve_named(runtime, flow, host_key, touch, "REJECT");
+    }
     if let Some(name) = flow.special_proxy.clone() {
         return resolve_named(runtime, flow, host_key, touch, &name);
     }
@@ -400,10 +426,14 @@ async fn match_rules(
     } else {
         runtime.program.start_uncounted()
     };
-    let decision = walk_rules(&mut run, flow, runtime, touch, host_key).await;
+    let mut rematch_chain = Vec::new();
+    let decision = walk_rules(&mut run, flow, runtime, touch, host_key, &mut rematch_chain).await;
     let (observed, http_pending) = run.finish();
     flow.observed = observed;
-    decision.map(|decision| decision.pending(http_pending))
+    decision.map(|mut decision| {
+        decision.rematched = !rematch_chain.is_empty();
+        decision.pending(http_pending)
+    })
 }
 
 async fn walk_rules<'a>(
@@ -412,6 +442,7 @@ async fn walk_rules<'a>(
     runtime: &'a Runtime,
     touch: Touch,
     host_key: Option<&str>,
+    rematch_chain: &mut Vec<Arc<str>>,
 ) -> io::Result<Decision> {
     let ctx = MatchCtx {
         geo: &runtime.geo,
@@ -421,14 +452,13 @@ async fn walk_rules<'a>(
     if state.special_rules.is_some() {
         run.restart(state.special_rules.as_deref());
     }
-    let mut rematch_chain = Vec::new();
     loop {
         match run.step(&flow.meta, &state, &ctx) {
             Step::Done => {
                 return resolve_named(runtime, flow, host_key, touch, "DIRECT");
             }
             Step::NeedIp => {
-                resolve_rule_ip(flow, runtime).await;
+                resolve_rule_ip(flow, runtime).await?;
                 state.ip = flow.dst_ip;
                 state.ip_resolved = true;
                 let mesh = runtime.mesh_for(flow);
@@ -442,6 +472,9 @@ async fn walk_rules<'a>(
                 state.process_looked_up = true;
             }
             Step::NeedScript { id, name } => {
+                if flow.cached_only {
+                    return Err(io::Error::other("a rule script may ask the network"));
+                }
                 let matched = ask_script(flow, &state, runtime, name).await;
                 state.scripts.push((id, matched));
             }
@@ -456,7 +489,7 @@ async fn walk_rules<'a>(
                 };
                 let (target, candidate) = match look(target) {
                     Resolved::Rematch(leaf) => {
-                        if rematch(flow, &mut state, leaf.as_ref(), &mut rematch_chain) {
+                        if rematch(flow, &mut state, leaf.as_ref(), rematch_chain) {
                             run.restart(state.special_rules.as_deref());
                             continue;
                         }
@@ -543,16 +576,22 @@ fn every(ips: &LookupIps) -> impl Iterator<Item = IpAddr> + '_ {
     ips.v4.iter().chain(&ips.v6).copied()
 }
 
-async fn resolve_rule_ip(flow: &mut FlowState, runtime: &Runtime) {
+async fn resolve_rule_ip(flow: &mut FlowState, runtime: &Runtime) -> io::Result<()> {
     flow.ip_resolved = true;
     let Some(host) = flow.host.clone() else {
-        return;
+        return Ok(());
     };
     flow.timing.mark(ConnStep::DnsStart);
-    let lookup = runtime.dns_lookup(flow, &host, IpVersion::Dual, Initiator::Rule);
-    let (found, queries) = traced(timeout(DNS_TIMEOUT, lookup)).await;
+    let found = if flow.cached_only {
+        let held = runtime.dns_cached(flow, &host, IpVersion::Dual, Initiator::Rule);
+        Ok(held.ok_or_else(|| io::Error::other("the lookup is not cached"))?)
+    } else {
+        let lookup = runtime.dns_lookup(flow, &host, IpVersion::Dual, Initiator::Rule);
+        let (found, queries) = traced(timeout(DNS_TIMEOUT, lookup)).await;
+        flow.note_queries(queries);
+        found
+    };
     flow.timing.mark(ConnStep::DnsEnd);
-    flow.note_queries(queries);
     match found {
         Ok(Ok(ips)) => {
             flow.dst_ip = pick_ip(&ips);
@@ -564,6 +603,7 @@ async fn resolve_rule_ip(flow: &mut FlowState, runtime: &Runtime) {
     if let Some(ip) = flow.dst_ip {
         tracing::debug!("[DNS] {host} --> {ip}");
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -594,6 +634,24 @@ mod tests {
             .await
             .unwrap();
         assert!(!target.exit);
+    }
+
+    #[tokio::test]
+    async fn a_route_the_joined_network_may_claim_offers_nothing_to_reuse() {
+        use crate::udp::tests::{
+            inner,
+            lifecycle::{joined_runtime, named_state},
+        };
+        let (tunnel, inner) = inner();
+        let runtime = joined_runtime(&tunnel, &inner, true, "{}");
+        let mut flow = named_state();
+        flow.special_proxy = Some(Arc::from("DIRECT"));
+        let decision = route(&mut flow, &runtime, &runtime.live(), Touch::No)
+            .await
+            .unwrap();
+        assert_eq!(decision.reuse_key(&runtime, &flow), None);
+        flow.mesh_use = crate::flow::MeshUse::Barred;
+        assert!(decision.reuse_key(&runtime, &flow).is_some());
     }
 
     #[test]
@@ -686,3 +744,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod refuse_tests;

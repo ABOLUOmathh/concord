@@ -174,6 +174,13 @@ impl Outbound for Naive {
         &self.info
     }
 
+    fn underlay(&self) -> concord_common::Underlay<'_> {
+        match &self.dialer {
+            Dialer::H2 { link, .. } => link.egress.underlay(),
+            Dialer::H3(link) => link.egress.underlay(),
+        }
+    }
+
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         self.tunnel(cx, dst).await
     }
@@ -246,7 +253,7 @@ fn naive(def: &ProxyDef, opts: &NaiveOpts, ctx: &BuildCtx) -> Result<Naive, Buil
         tls.alpn = ALPN.iter().map(|p| (*p).to_string()).collect();
         Dialer::H2 {
             link: Box::new(simple_link(def, &opts.server, opts.port, &tls, ctx)?),
-            windows: Windows::new(opts.stream_receive_window),
+            windows: Windows::new(opts.stream_receive_window).within(ctx.naive_h2_windows),
             tasks: ctx.tasks.clone(),
         }
     };

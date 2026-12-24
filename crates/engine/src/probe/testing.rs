@@ -77,7 +77,12 @@ impl ProbeEnv for FakeEnv {
         Ok(Dialed {
             stream: Box::new(stream),
             chains,
+            route: Some("route".to_string()),
         })
+    }
+
+    async fn route(&self, _target: &Address, _proxy: Option<&str>) -> Option<String> {
+        Some("route".to_string())
     }
 
     fn knows(&self, proxy: &str) -> bool {

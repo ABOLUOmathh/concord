@@ -1,11 +1,13 @@
 use std::pin::pin;
 
+use concord_common::PacketSessionExt as _;
 use concord_net::LoopbackGuard;
 use dashmap::mapref::entry::Entry;
 
 use super::recv::start_receiving;
 use super::*;
 use crate::runtime::LiveOptions;
+use crate::smart::Before;
 use crate::target::Via;
 
 pub(super) struct SessionSpec<'a> {
@@ -91,11 +93,16 @@ pub(super) async fn session_for(
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?;
     };
+    let started = Instant::now();
+    let before = spec
+        .decision
+        .smart
+        .then(|| Before::now(inner, &runtime.outbounds));
     let (associated, target) = match associate(inner, runtime, spec).await {
         Ok(session) => session,
         Err(AssociateError::PreDial(err)) => return Err(err),
         Err(AssociateError::Dial(err)) => {
-            report_dial_failed(inner, runtime, spec, &err);
+            report_dial_failed(inner, runtime, spec, &err, started, before);
             return Err(err);
         }
     };
@@ -189,6 +196,7 @@ fn create(inner: &Arc<Inner>, keyed: Keyed<'_>, mut wire: PendingWire) -> Option
         restore: Restores::default(),
         flows: Mutex::new(Some(HashMap::new())),
         last_active: AtomicU32::new(now),
+        idle: AtomicU32::new(idle::ticks(idle::QUERY_IDLE)),
         overflow: Overflow::default(),
         ended: AtomicBool::new(false),
         replies: Mutex::new(None),
@@ -249,8 +257,24 @@ pub(super) async fn associate(
     Ok((session, UdpTarget { addr, exit }))
 }
 
-fn report_dial_failed(inner: &Inner, runtime: &Runtime, spec: &SessionSpec<'_>, err: &io::Error) {
+fn report_dial_failed(
+    inner: &Inner,
+    runtime: &Runtime,
+    spec: &SessionSpec<'_>,
+    err: &io::Error,
+    started: Instant,
+    before: Option<Before>,
+) {
     let (state, decision) = (spec.state, spec.decision);
+    if let Some(before) = before {
+        before.report_to_smart(
+            inner,
+            &runtime.outbounds,
+            &decision.chain,
+            err,
+            started.elapsed(),
+        );
+    }
     runtime.outbounds.note_dial_failed(
         &decision.chain,
         decision.leaf.info().kind,
@@ -321,7 +345,11 @@ fn start(
         return false;
     }
     let bytes = packet.len() as u64;
-    let unsent = match poll_inline(|cx| session.inner.poll_target(cx, &mut packet, target)) {
+    let unsent = match poll_inline(|cx| {
+        session
+            .inner
+            .poll_target_with(cx, None, &mut packet, target)
+    }) {
         Poll::Ready(Ok(())) => {
             session.registration.tracked().uploaded(bytes);
             None
@@ -432,7 +460,7 @@ async fn drain_overflow(inner: Arc<Inner>, session: Arc<Session>) {
         let send = if target.exit {
             wire.send(&mut packet, &dst)
         } else {
-            Box::pin(poll_fn(|cx| wire.poll_target(cx, &mut packet, target)))
+            wire.send_target(&mut packet, target)
         };
         match until_cancelled(&closed, send).await {
             None => return session.overflow.clear(),

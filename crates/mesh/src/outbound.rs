@@ -4,13 +4,13 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use concord_common::addr::unmap;
+use concord_common::addr::{unmap, unmap_socket};
 use concord_common::error::context;
 use concord_common::mesh::{Refused, TAILSCALE, same_name};
 use concord_common::packet::{UdpIp, UdpTarget};
 use concord_common::{
     Address, BoxStream, CoreError, DialCx, HostResolver, Initiator, IpVersion, LookupIps, Outbound,
-    OutboundInfo, PacketSession,
+    OutboundInfo, PacketSession, Underlay,
 };
 use concord_net::dial_found;
 use concord_platform::Platform;
@@ -27,6 +27,7 @@ pub(crate) struct TailscaleOutbound {
     pub(crate) slot: TailnetSlot,
     pub(crate) platform: Arc<dyn Platform>,
     pub(crate) info: OutboundInfo,
+    pub(crate) dialer_proxy: Option<Arc<str>>,
 }
 
 /// Tailscale's service addresses (`net/tsaddr`), which only netstack answered. An exit node must
@@ -112,13 +113,6 @@ async fn borrow_tunnel(
             Ok(None)
         }
         Err(TunnelGenErr::Io(err)) => Err(err),
-    }
-}
-
-fn unmap_socket(addr: SocketAddr) -> SocketAddr {
-    match unmap(addr.ip()) {
-        IpAddr::V4(v4) => SocketAddr::new(IpAddr::V4(v4), addr.port()),
-        IpAddr::V6(_) => addr,
     }
 }
 
@@ -355,6 +349,13 @@ async fn open_tcp(tunnel: &Tunnel, deadline: Instant, target: SocketAddr) -> io:
 impl Outbound for TailscaleOutbound {
     fn info(&self) -> &OutboundInfo {
         &self.info
+    }
+
+    fn underlay(&self) -> Underlay<'_> {
+        match &self.dialer_proxy {
+            None => Underlay::Device,
+            Some(policy) => Underlay::Policy(policy),
+        }
     }
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
@@ -614,6 +615,7 @@ mod tests {
     use crate::tailnet::Tailnet;
     use crate::testing::{test_env, test_platform};
     use crate::tunnel::{Bridge, Start};
+    use concord_common::PacketSessionExt as _;
 
     struct IdleRx(Arc<Notify>);
 
@@ -752,6 +754,7 @@ mod tests {
             let dst = Address::new("private.mesh.test", 80);
             let outbound = TailscaleOutbound {
                 slot: slot.clone(),
+                dialer_proxy: None,
                 platform: test_platform(),
                 info: test_outbound_info(),
             };
@@ -843,6 +846,7 @@ mod tests {
                 env.resolver = resolver.clone();
                 let outbound = TailscaleOutbound {
                     slot: slot.clone(),
+                    dialer_proxy: None,
                     platform: test_platform(),
                     info: test_outbound_info(),
                 };
@@ -950,6 +954,7 @@ mod tests {
         });
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -988,7 +993,7 @@ mod tests {
         let reused = wire.admit_udp(addr.into()).unwrap();
         let send = async |target| {
             let mut pkt = PacketBuf::from_slice(b"ping");
-            poll_fn(|c| wire.poll_target(c, &mut pkt, target)).await
+            poll_fn(|c| wire.poll_target_with(c, None, &mut pkt, target)).await
         };
         for target in [resolved, raw, reused] {
             send(target).await.unwrap();
@@ -1033,7 +1038,7 @@ mod tests {
         );
         send(other).await.unwrap();
         let mut pkt = PacketBuf::from_slice(b"node");
-        let first = poll_fn(|cx| node.poll_send(cx, &mut pkt, &hint)).await;
+        let first = poll_fn(|cx| node.poll_send_with(cx, None, &mut pkt, &hint)).await;
         let retry = node.send(&mut PacketBuf::from_slice(b"retry"), &hint).await;
         assert_eq!(
             [first, retry].map(|r| r.err().map(|e| e.kind())),
@@ -1080,6 +1085,7 @@ mod tests {
         });
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -1102,7 +1108,7 @@ mod tests {
         let session = dial.await.unwrap();
         let send = async |dst: &Address| {
             let mut pkt = PacketBuf::from_slice(b"ping");
-            poll_fn(|cx| session.poll_send(cx, &mut pkt, dst)).await
+            poll_fn(|cx| session.poll_send_with(cx, None, &mut pkt, dst)).await
         };
         send(&first).await.unwrap();
         send(&later).await.unwrap();
@@ -1252,6 +1258,7 @@ mod tests {
             let cx = DialCx::new(&env, Initiator::Direct, None);
             let outbound = TailscaleOutbound {
                 slot: slot.clone(),
+                dialer_proxy: None,
                 platform: test_platform(),
                 info: test_outbound_info(),
             };
@@ -1320,6 +1327,7 @@ mod tests {
         env.resolver = resolver.clone();
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -1415,6 +1423,7 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -1545,6 +1554,7 @@ mod tests {
         })));
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -1557,12 +1567,12 @@ mod tests {
             .expect("associate should retry and succeed on v3");
         v2.request_stop();
         let mut pkt1 = PacketBuf::from_slice(b"ping");
-        poll_fn(|c| session.poll_send(c, &mut pkt1, &udp_dst))
+        poll_fn(|c| session.poll_send_with(c, None, &mut pkt1, &udp_dst))
             .await
             .expect("delivered UDP session must NOT be bound to replaced stack v2");
         v3.request_stop();
         let mut pkt2 = PacketBuf::from_slice(b"ping");
-        let err = poll_fn(|c| session.poll_send(c, &mut pkt2, &udp_dst))
+        let err = poll_fn(|c| session.poll_send_with(c, None, &mut pkt2, &udp_dst))
             .await
             .expect_err("delivered UDP session must break when new stack v3 stops");
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
@@ -1640,6 +1650,7 @@ mod tests {
 
         let outbound = TailscaleOutbound {
             slot: slot_b.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -1884,6 +1895,7 @@ mod tests {
         });
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -1917,7 +1929,7 @@ mod tests {
             "associate must resolve and filter domain ONCE without re-resolving in seed"
         );
         let mut pkt = PacketBuf::from_slice(b"hello");
-        poll_fn(|c| session.poll_send(c, &mut pkt, &hint))
+        poll_fn(|c| session.poll_send_with(c, None, &mut pkt, &hint))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -2027,6 +2039,7 @@ mod tests {
         let cx2 = DialCx::new(&env2, Initiator::Direct, None);
         let outbound_r = TailscaleOutbound {
             slot: slot_refuse.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -2084,6 +2097,7 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let outbound = TailscaleOutbound {
             slot,
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -2182,6 +2196,7 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -2243,6 +2258,7 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -2313,6 +2329,7 @@ mod tests {
         );
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -2389,6 +2406,7 @@ mod tests {
         );
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -2502,6 +2520,7 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -2588,6 +2607,7 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -2756,6 +2776,7 @@ mod tests {
 
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -2968,6 +2989,7 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -3131,6 +3153,7 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -3145,7 +3168,7 @@ mod tests {
             "Gate 3 stack-swap retry must NOT re-resolve the domain"
         );
         let mut pkt = concord_common::PacketBuf::from_slice(b"ping-x");
-        poll_fn(|c| session.poll_send(c, &mut pkt, &hint))
+        poll_fn(|c| session.poll_send_with(c, None, &mut pkt, &hint))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -3266,6 +3289,7 @@ mod tests {
         cx.reached = Some(&reached);
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -3434,6 +3458,7 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };
@@ -3448,7 +3473,7 @@ mod tests {
             "stack-swap retry must not re-resolve the domain"
         );
         let mut pkt = concord_common::PacketBuf::from_slice(b"ping-exit");
-        poll_fn(|c| session.poll_send(c, &mut pkt, &hint))
+        poll_fn(|c| session.poll_send_with(c, None, &mut pkt, &hint))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -3567,6 +3592,7 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
+            dialer_proxy: None,
             platform: test_platform(),
             info: test_outbound_info(),
         };

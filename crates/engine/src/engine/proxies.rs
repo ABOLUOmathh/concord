@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use concord_common::{Change, Origin};
 use concord_group::{
-    DelayTarget, DelayTest, NodeStateView, NodeView, ProxyViews, SelectError, SelectionStore,
-    StatusRanges, TestUrl,
+    DelayTarget, DelayTest, NodeStateView, NodeView, ProxyView, ProxyViews, SelectError,
+    SelectionStore, StatusRanges, TestUrl,
 };
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -15,8 +15,37 @@ use super::{Engine, NOT_INITIALIZED, selected_file};
 use crate::error::Failure;
 use crate::ops;
 use crate::views::Selected;
+use std::sync::atomic::Ordering;
 
 const DEFAULT_DELAY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Why a pick did not take effect.
+#[derive(Debug)]
+pub enum SelectFailure {
+    Refused(SelectError),
+    /// It could not be saved with the config in force, so it is not in force either.
+    Unsaved(Failure),
+}
+
+impl From<SelectError> for SelectFailure {
+    fn from(err: SelectError) -> Self {
+        SelectFailure::Refused(err)
+    }
+}
+
+impl From<Failure> for SelectFailure {
+    fn from(failure: Failure) -> Self {
+        SelectFailure::Unsaved(failure)
+    }
+}
+
+/// A pick in force, with what is left of it to do outside the locks.
+struct Committed {
+    outbounds: Arc<concord_group::Outbounds>,
+    staged: concord_group::Staged,
+    file: Option<Arc<concord_platform::StringMapFile>>,
+    made: u64,
+}
 
 impl Engine {
     pub fn selections(&self) -> BTreeMap<String, String> {
@@ -37,20 +66,71 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    pub async fn select(&self, group: &str, proxy: &str) -> Result<Selected, SelectError> {
+    pub async fn select(
+        self: &Arc<Self>,
+        group: &str,
+        proxy: &str,
+    ) -> Result<Selected, SelectFailure> {
         self.select_as(Origin::Host, group, proxy).await
     }
 
+    /// Under a host, the pick is saved with the config it was made on before it is in force,
+    /// whichever caller made it; a core that owns its profile keeps it in its selection file.
     pub async fn select_as(
+        self: &Arc<Self>,
+        origin: Origin,
+        group: &str,
+        proxy: &str,
+    ) -> Result<Selected, SelectFailure> {
+        let engine = Arc::clone(self);
+        let (group, proxy) = (group.to_owned(), proxy.to_owned());
+        // Saved and put in force by a task that outlives its caller, so no pick is saved
+        // without being in force.
+        let committed = self
+            .hand_over(async move { Ok(engine.commit_selection(origin, &group, &proxy).await) })
+            .await??;
+        let Committed {
+            outbounds,
+            staged,
+            file,
+            made,
+        } = committed;
+        tokio::join!(
+            outbounds.probe_selection(&staged),
+            selected_file::flush(file)
+        );
+        let changed = outbounds.settle_selection(staged);
+        Ok(Selected { changed, seq: made })
+    }
+
+    /// Checks the pick against the groups in force, saves it over the target the config in force
+    /// was accepted as, and puts it in force; the target's lock is held throughout, so an apply
+    /// does not replace either between the check and the publish. A pick takes no other lock an
+    /// apply holds while it prepares, so it is answered while an apply is still applying.
+    async fn commit_selection(
         &self,
         origin: Origin,
         group: &str,
         proxy: &str,
-    ) -> Result<Selected, SelectError> {
-        let mut seq = self.intent.lock().await;
+    ) -> Result<Committed, SelectFailure> {
+        let mut accepted = match self.profile_controller.load(Ordering::Relaxed) {
+            true => None,
+            false => Some(self.accepted.lock().await),
+        };
         let outbounds = self.outbounds().ok_or(SelectError::NoGroup)?;
+        let prepared = outbounds.prepare_selection(group, proxy)?;
+        if let Some(target) = accepted.as_deref_mut().and_then(Option::as_mut) {
+            let mut header = target.header.clone();
+            if proxy.is_empty() {
+                header.selection.remove(group);
+            } else {
+                header.selection.insert(group.to_owned(), proxy.to_owned());
+            }
+            target.commit(header).await?;
+        }
+        let mut seq = self.intent.lock().await;
         let before = outbounds.selection(group);
-        let staged = outbounds.stage_selection(group, proxy)?;
+        let staged = outbounds.publish_selection(prepared);
         let after = outbounds.selection(group);
         if after != before {
             let group = group.to_string();
@@ -64,14 +144,12 @@ impl Engine {
             );
         }
         let file = self.selected_file.record(group, proxy);
-        let made = *seq;
-        drop(seq);
-        tokio::join!(
-            outbounds.probe_selection(&staged),
-            selected_file::flush(file)
-        );
-        let changed = outbounds.settle_selection(staged);
-        Ok(Selected { changed, seq: made })
+        Ok(Committed {
+            outbounds,
+            staged,
+            file,
+            made: *seq,
+        })
     }
 
     pub async fn proxy_definition(&self, name: String) -> Result<Option<Value>, Failure> {
@@ -80,6 +158,14 @@ impl Engine {
             && let Some(definition) = outbounds.definition(&name).await
         {
             return Ok(definition.ok().map(Value::Object));
+        }
+        if !self.profile_controller.load(Ordering::Relaxed) {
+            let Some(target) = self.accepted.lock().await.clone() else {
+                return Ok(None);
+            };
+            return ops::on_parse_stack(move || target.proxy_named(&name))
+                .await?
+                .map(|mapping| mapping.map(Value::Object));
         }
         let path = home.join("config.yaml");
         ops::on_parse_stack(move || ops::configured_proxy(&home, &path, &name))
@@ -93,12 +179,14 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    pub fn provider_member(&self, provider: &str, name: &str) -> Option<(NodeView, NodeStateView)> {
-        self.outbounds()?.provider_member(provider, name)
+    pub fn profile_members(&self) -> Vec<(ProxyView, NodeStateView)> {
+        self.outbounds()
+            .map(|outbounds| outbounds.profile_members())
+            .unwrap_or_default()
     }
 
-    pub fn provider_target(&self, provider: &str, name: &str) -> Option<DelayTarget> {
-        self.outbounds()?.provider_target(provider, name)
+    pub fn profile_target(&self, name: &str) -> Option<DelayTarget> {
+        self.outbounds()?.profile_target(name)
     }
 
     pub fn group_targets(&self, group: &str) -> Vec<(String, DelayTarget)> {

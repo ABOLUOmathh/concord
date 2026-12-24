@@ -6,10 +6,11 @@ use super::{
     RuleSpec, Step,
 };
 use crate::options::{Prefix, TunOptions};
+use crate::redirect::Marks;
 
 const REDIRECT_RULE_PRIORITY: u32 = 1;
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux runtime"))]
+#[cfg_attr(not(linux_host), allow(dead_code, reason = "Linux runtime"))]
 pub(crate) fn next_rule_priority(priorities: impl IntoIterator<Item = u32>) -> u32 {
     priorities
         .into_iter()
@@ -50,11 +51,15 @@ pub fn plan_linux(options: &TunOptions, iface: &IfaceInfo) -> io::Result<Plan> {
         return Ok(plan);
     };
     plan.rule_clearing = RuleClearing::Range(range);
-    plan.steps.extend(
-        build_rules(options, &iface.name, table, range)
-            .into_iter()
-            .map(Step::Rule),
-    );
+    let rules = match options
+        .auto_redirect
+        .as_ref()
+        .and_then(crate::Redirect::marks)
+    {
+        Some(marks) => mark_rules(options, table, range, marks),
+        None => build_rules(options, &iface.name, table, range),
+    };
+    plan.steps.extend(rules.into_iter().map(Step::Rule));
     let servers: Vec<_> = [&options.inet4_address, &options.inet6_address]
         .into_iter()
         .filter_map(|addresses| gateway(addresses))
@@ -62,6 +67,7 @@ pub fn plan_linux(options: &TunOptions, iface: &IfaceInfo) -> io::Result<Plan> {
     if !servers.is_empty() {
         plan.steps.push(Step::Dns {
             ifname: iface.name.clone(),
+            if_index: iface.index,
             servers,
         });
     }
@@ -73,6 +79,54 @@ pub fn plan_linux(options: &TunOptions, iface: &IfaceInfo) -> io::Result<Plan> {
         );
     }
     Ok(plan)
+}
+
+/// sing-tun's chain when connections are told apart by mark (`tun_linux.go:805-882`): the filters
+/// are nftables' then, and a rule after the main table's takes what that has no route for.
+fn mark_rules(opt: &TunOptions, table: u32, range: RuleRange, marks: &Marks) -> Vec<RuleSpec> {
+    let carried = [
+        (Family::V4, !opt.inet4_address.is_empty()),
+        (Family::V6, !opt.inet6_address.is_empty()),
+    ];
+    if !carried.iter().any(|(_, carried)| *carried) {
+        return Vec::new();
+    }
+    let mask = marks.mask();
+    let [(_, p4), (_, p6)] = carried;
+    let mut cur = Cursor {
+        p4,
+        p6,
+        v4: range.start,
+        v6: range.start,
+        rules: Vec::new(),
+    };
+    cur.both(RuleAction::Goto(range.end), |rule| {
+        rule.fwmark = Some((marks.output(), mask));
+    });
+    cur.next();
+    for (family, carried) in carried {
+        if carried {
+            cur.push(family, RuleAction::Table(table), |rule| {
+                rule.fwmark = Some((marks.input(), mask));
+            });
+        } else if opt.strict_route {
+            cur.push(family, RuleAction::Unreachable, |_| {});
+        }
+    }
+    let mut rules = cur.finish(range);
+    for (family, carried) in carried {
+        if carried {
+            let mut rule = RuleSpec::new(
+                family,
+                RulePriority::Fixed(marks.fallback_rule_index()),
+                RuleAction::Table(table),
+            );
+            rule.invert = true;
+            rule.fwmark = Some((marks.output(), mask));
+            rules.push(rule);
+        }
+    }
+    rules
 }
 
 /// sing-tun's one rule without `auto_route` (`tun_linux.go:769-779`).
@@ -275,10 +329,10 @@ fn build_rules(opt: &TunOptions, name: &str, table: u32, r: RuleRange) -> Vec<Ru
     cur.finish(r)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_host)]
 pub use netlink::NetlinkBackend;
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_host)]
 mod netlink {
     use std::io;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -294,6 +348,7 @@ mod netlink {
     };
     use rtnetlink::packet_route::{AddressFamily, RouteNetlinkMessage};
     use rtnetlink::{Handle, IpVersion, RouteMessageBuilder};
+    use socket2::{Domain, Socket, Type};
     use tokio::task::JoinHandle;
 
     use super::super::{
@@ -392,6 +447,10 @@ mod netlink {
         if let Some((start, end)) = rule.uid_range {
             attributes.push(RuleAttribute::UidRange(RuleUidRange { start, end }));
         }
+        if let Some((mark, mask)) = rule.fwmark {
+            attributes.push(RuleAttribute::FwMark(mark));
+            attributes.push(RuleAttribute::FwMask(mask));
+        }
         message
     }
 
@@ -448,25 +507,46 @@ mod netlink {
         .find(|path| is_trusted_root_executable(std::path::Path::new(path)))
     }
 
-    async fn dns(op: Op, ifname: &str, servers: &[IpAddr]) -> io::Result<()> {
-        let Some(resolvectl) = resolvectl_path() else {
-            if matches!(op, Op::Add) {
-                tracing::warn!(
-                    "resolvectl not found in trusted system paths; skipping systemd-resolved DNS setup for {ifname}"
-                );
-            }
-            return Ok(());
+    async fn link_is_gone(handle: &Handle, index: u32) -> bool {
+        let links = handle.link().get().match_index(index).execute();
+        match std::pin::pin!(links).next().await {
+            Some(Err(err)) => nl_error(err).raw_os_error() == Some(libc::ENODEV),
+            _ => false,
+        }
+    }
+
+    async fn dns(
+        handle: &Handle,
+        resolvectl: Option<&str>,
+        op: Op,
+        if_index: u32,
+        servers: &[IpAddr],
+    ) -> io::Result<()> {
+        let Some(resolvectl) = resolvectl else {
+            return match op {
+                Op::Add => Err(io::Error::other(
+                    "resolvectl not found in trusted system paths",
+                )),
+                Op::Delete => Ok(()),
+            };
         };
+        if if_index == 0 {
+            return Err(io::Error::other("the device has no interface index"));
+        }
+        // A name can pass to another link, and resolvectl reads a numeric name as an index.
+        let link = if_index.to_string();
         match op {
             Op::Add => {
-                run(resolvectl, &["domain", ifname, "~."]).await?;
-                run(resolvectl, &["default-route", ifname, "true"]).await?;
-                let mut args = vec!["dns".to_owned(), ifname.to_owned()];
+                run(resolvectl, &["domain", &link, "~."]).await?;
+                run(resolvectl, &["default-route", &link, "true"]).await?;
+                let mut args = vec!["dns".to_owned(), link];
                 args.extend(servers.iter().map(ToString::to_string));
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 run(resolvectl, &refs).await
             }
-            Op::Delete => run(resolvectl, &["revert", ifname]).await,
+            // systemd-resolved drops a link's settings with the link.
+            Op::Delete if link_is_gone(handle, if_index).await => Ok(()),
+            Op::Delete => run(resolvectl, &["revert", &link]).await,
         }
     }
 
@@ -508,30 +588,17 @@ mod netlink {
                     libc::ESRCH,
                 )
                 .map(drop),
-                (Op::Add, Step::Rule(rule)) => {
-                    let priority = match rule.priority {
-                        RulePriority::Fixed(priority) => Some(priority),
-                        RulePriority::FromTable => dump_version(&self.handle, rule.family)
-                            .await
-                            .ok()
-                            .map(|rules| {
-                                super::next_rule_priority(rules.iter().filter_map(rule_priority))
-                            }),
-                    };
-                    let mut message = rule_selector(rule);
-                    if let Some(priority) = priority {
-                        message.attributes.push(RuleAttribute::Priority(priority));
-                    }
-                    let mut request = self.handle.rule().add();
-                    *request.message_mut() = message;
-                    request.execute().await.map_err(nl_error)
+                (Op::Add, Step::Rule(rule)) => Rules(&self.handle).add(rule).await,
+                (Op::Delete, Step::Rule(rule)) => Rules(&self.handle).remove(rule).await,
+                (
+                    op,
+                    Step::Dns {
+                        if_index, servers, ..
+                    },
+                ) => {
+                    let resolvectl = resolvectl_path();
+                    dns(&self.handle, resolvectl, op, *if_index, servers).await
                 }
-                (Op::Delete, Step::Rule(rule)) => gone_is_done(
-                    self.handle.rule().del(rule_selector(rule)).execute().await,
-                    libc::ENOENT,
-                )
-                .map(drop),
-                (op, Step::Dns { ifname, servers }) => dns(op, ifname, servers).await,
                 (Op::Add, Step::RpFilter { ifname }) => {
                     rp_filter(ifname);
                     Ok(())
@@ -576,6 +643,62 @@ mod netlink {
 
     struct Rules<'a>(&'a Handle);
 
+    impl Rules<'_> {
+        async fn add(&self, rule: &RuleSpec) -> io::Result<()> {
+            let priority = match rule.priority {
+                RulePriority::Fixed(priority) => Some(priority),
+                RulePriority::FromTable => dump_version(self.0, rule.family)
+                    .await
+                    .ok()
+                    .map(|rules| super::next_rule_priority(rules.iter().filter_map(rule_priority))),
+            };
+            let mut message = rule_selector(rule);
+            if let Some(priority) = priority {
+                message.attributes.push(RuleAttribute::Priority(priority));
+            }
+            let mut request = self.0.rule().add();
+            *request.message_mut() = message;
+            let added = request.execute().await.map_err(nl_error);
+            unless_ipv6_is_absent(rule.family, Some(&rule.action), added)
+        }
+
+        async fn remove(&self, rule: &RuleSpec) -> io::Result<()> {
+            let request = self.0.rule().del(rule_selector(rule));
+            let removed = gone_is_done(request.execute().await, libc::ENOENT);
+            unless_ipv6_is_absent(rule.family, None, removed).map(drop)
+        }
+    }
+
+    /// A kernel without IPv6 holds no IPv6 rules and has no IPv6 traffic for one to block.
+    fn unless_ipv6_is_absent<T: Default>(
+        family: Family,
+        added: Option<&RuleAction>,
+        result: io::Result<T>,
+    ) -> io::Result<T> {
+        match result {
+            Err(err) if shows_no_ipv6(family, added, &err, &open_ipv6_socket()) => Ok(T::default()),
+            other => other,
+        }
+    }
+
+    fn open_ipv6_socket() -> io::Result<()> {
+        Socket::new(Domain::IPV6, Type::DGRAM, None).map(drop)
+    }
+
+    /// A kernel with IPv6 and no IPv6 rule handler refuses the same requests, and opens the socket.
+    fn shows_no_ipv6(
+        family: Family,
+        added: Option<&RuleAction>,
+        request: &io::Error,
+        socket: &io::Result<()>,
+    ) -> bool {
+        let unsupported = |err: &io::Error| err.raw_os_error() == Some(libc::EAFNOSUPPORT);
+        family == Family::V6
+            && matches!(added, None | Some(RuleAction::Unreachable))
+            && unsupported(request)
+            && socket.as_ref().is_err_and(unsupported)
+    }
+
     #[async_trait]
     impl RuleTable for Rules<'_> {
         type Rule = RuleMessage;
@@ -583,7 +706,8 @@ mod netlink {
         async fn list(&mut self) -> io::Result<Vec<(u32, RuleMessage)>> {
             let mut listed = Vec::new();
             for family in [Family::V4, Family::V6] {
-                let dumped = dump_version(self.0, family).await?;
+                let dumped =
+                    unless_ipv6_is_absent(family, None, dump_version(self.0, family).await)?;
                 listed.extend(
                     dumped
                         .into_iter()
@@ -668,6 +792,136 @@ mod netlink {
                 .map(|rules| rules.len())
         }
 
+        const LO: u32 = 1;
+        const NO_LINK: u32 = i32::MAX as u32;
+
+        async fn run_dns(resolvectl: &str, op: Op, if_index: u32) -> io::Result<()> {
+            let tasks = Tasks::current(Default::default(), Default::default());
+            let backend = NetlinkBackend::connect(&tasks).unwrap();
+            dns(&backend.handle, Some(resolvectl), op, if_index, &[]).await
+        }
+
+        #[tokio::test]
+        async fn a_dns_install_names_its_link_by_index() {
+            let failed = run_dns("/bin/false", Op::Add, LO).await.unwrap_err();
+            assert!(
+                failed.to_string().contains("domain 1 ~. failed"),
+                "{failed}"
+            );
+        }
+
+        #[tokio::test]
+        async fn no_dns_command_runs_without_an_interface_index() {
+            for op in [Op::Add, Op::Delete] {
+                let refused = run_dns("/bin/true", op, 0).await.unwrap_err();
+                assert!(
+                    refused.to_string().contains("no interface index"),
+                    "{refused}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_failing_revert_of_a_link_that_is_there_is_reported() {
+            let failed = run_dns("/bin/false", Op::Delete, LO).await.unwrap_err();
+            assert!(failed.to_string().contains("revert 1 failed"), "{failed}");
+            let unstarted = run_dns("/nonexistent/resolvectl", Op::Delete, LO).await;
+            assert_eq!(unstarted.unwrap_err().kind(), io::ErrorKind::NotFound);
+        }
+
+        #[tokio::test]
+        async fn a_link_that_is_gone_is_not_reverted() {
+            run_dns("/bin/false", Op::Delete, NO_LINK).await.unwrap();
+        }
+
+        #[test]
+        fn no_ipv6_is_an_ipv6_request_and_an_ipv6_socket_both_refused_for_the_family() {
+            let shows_for = |family, added, request, socket: Option<i32>| {
+                let socket = socket.map_or(Ok(()), |code| Err(io::Error::from_raw_os_error(code)));
+                shows_no_ipv6(
+                    family,
+                    added,
+                    &io::Error::from_raw_os_error(request),
+                    &socket,
+                )
+            };
+            let shows = |family, request, socket| shows_for(family, None, request, socket);
+            let (unsupported, denied) = (libc::EAFNOSUPPORT, libc::EACCES);
+            assert!(shows(Family::V6, unsupported, Some(unsupported)));
+            assert!(!shows(Family::V4, unsupported, Some(unsupported)));
+            assert!(!shows(Family::V6, denied, Some(unsupported)));
+            assert!(!shows(Family::V6, unsupported, None));
+            assert!(!shows(Family::V6, unsupported, Some(denied)));
+            let add = |action| shows_for(Family::V6, Some(action), unsupported, Some(unsupported));
+            assert!(add(&RuleAction::Unreachable));
+            assert!(!add(&RuleAction::Table(2022)));
+        }
+
+        fn ip(args: &[&str]) {
+            let status = std::process::Command::new("ip")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "ip {args:?}");
+        }
+
+        #[tokio::test]
+        #[ignore = "needs root in a network namespace of its own"]
+        async fn what_the_kernel_says_is_gone_counts_as_deleted() {
+            let netns = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/net")).unwrap();
+            assert_ne!(netns("self"), netns("1"), "run under `unshare -n`");
+            ip(&["link", "set", "lo", "up"]);
+            let tasks = Tasks::current(Default::default(), Default::default());
+            let mut backend = NetlinkBackend::connect(&tasks).unwrap();
+
+            let add = [
+                "rule",
+                "add",
+                "priority",
+                "9005",
+                "from",
+                "10.99.0.0/16",
+                "lookup",
+                "2022",
+            ];
+            let handle = backend.handle.clone();
+            let mut rules = Rules(&handle);
+            let found = |listed: Vec<(u32, RuleMessage)>| {
+                let at = listed.into_iter().find(|(priority, _)| *priority == 9005);
+                at.map(|(_, rule)| rule)
+            };
+            ip(&add);
+            let rule = found(rules.list().await.unwrap()).unwrap();
+            assert!(rules.delete(rule).await.unwrap(), "a rule that was there");
+            assert!(found(rules.list().await.unwrap()).is_none());
+            ip(&add);
+            let rule = found(rules.list().await.unwrap()).unwrap();
+            ip(&["rule", "del", "priority", "9005"]);
+            assert!(
+                !rules.delete(rule).await.unwrap(),
+                "a rule gone since it was listed"
+            );
+
+            let absent = Step::Rule(RuleSpec::new(
+                Family::V4,
+                RulePriority::Fixed(9005),
+                RuleAction::Table(2022),
+            ));
+            backend.apply(Op::Delete, &absent).await.unwrap();
+
+            let route = Step::Route(RouteSpec {
+                dest: crate::options::Prefix::parse("10.99.0.0/16").unwrap(),
+                gateway: None,
+                if_index: LO,
+                table: Some(2022),
+            });
+            backend.apply(Op::Add, &route).await.unwrap();
+            let taken = backend.apply(Op::Add, &route).await.unwrap_err();
+            assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+            backend.apply(Op::Delete, &route).await.unwrap();
+            backend.apply(Op::Delete, &route).await.unwrap();
+        }
+
         #[tokio::test]
         async fn only_a_dump_the_kernel_finished_cleanly_is_a_list() {
             assert_eq!(listed(vec![rule(), rule(), done(0)]).await.unwrap(), 2);
@@ -690,6 +944,7 @@ mod netlink {
 mod tests {
     use super::*;
     use crate::options::IdRange;
+    use crate::{Redirect, RedirectOptions};
 
     fn p(text: &str) -> Prefix {
         Prefix::parse(text).unwrap()
@@ -1096,7 +1351,106 @@ mod tests {
         assert_eq!(rules.iter().filter_map(fixed).max(), Some(510));
     }
 
-    #[cfg(target_os = "linux")]
+    fn marked(strict: bool, v6: bool) -> TunOptions {
+        let mut o = options();
+        o.strict_route = strict;
+        if !v6 {
+            o.inet6_address.clear();
+        }
+        o.exclude_uid = vec![IdRange::single(1000)];
+        o.auto_redirect = Some(Redirect::Nftables(RedirectOptions::Mark(Marks::default())));
+        o
+    }
+
+    fn summary(rules: &[RuleSpec], family: Family) -> Vec<String> {
+        of(rules, family)
+            .into_iter()
+            .map(|rule| {
+                let RulePriority::Fixed(priority) = rule.priority else {
+                    panic!("every auto rule has a priority");
+                };
+                let not = if rule.invert { "not " } else { "" };
+                let mark = rule
+                    .fwmark
+                    .map(|(mark, mask)| format!("fwmark {mark:#x}/{mask:#x} "))
+                    .unwrap_or_default();
+                format!("{priority} {not}{mark}{:?}", rule.action)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn with_route_sets_the_rules_select_by_mark_and_a_fallback_follows_main() {
+        let rules = rules(&marked(false, true));
+        let expected = [
+            "9000 fwmark 0x2024/0x2027 Goto(9010)",
+            "9001 fwmark 0x2023/0x2027 Table(2022)",
+            "9010 Nop",
+            "32768 not fwmark 0x2024/0x2027 Table(2022)",
+        ];
+        assert_eq!(summary(&rules, Family::V4), expected);
+        assert_eq!(summary(&rules, Family::V6), expected);
+    }
+
+    #[test]
+    fn with_route_sets_a_family_without_an_address_gets_rules_only_under_strict_route() {
+        assert!(of(&rules(&marked(false, false)), Family::V6).is_empty());
+        assert_eq!(
+            summary(&rules(&marked(true, false)), Family::V6),
+            ["9000 Unreachable"]
+        );
+        let mut o = marked(true, true);
+        o.inet4_address.clear();
+        assert_eq!(summary(&rules(&o), Family::V4), ["9000 Unreachable"]);
+    }
+
+    #[test]
+    fn redirect_without_route_sets_keeps_the_plain_rules() {
+        let mut o = options();
+        o.auto_redirect = Some(Redirect::Nftables(RedirectOptions::Device));
+        assert_eq!(rules(&o), rules(&options()));
+    }
+
+    #[tokio::test]
+    async fn the_fallback_rule_is_cleared_before_the_rules_go_in_and_on_teardown() {
+        use crate::route::fake::Recorder;
+        use crate::route::{Op, RouteSession};
+        use concord_common::sync::lock;
+
+        let recorder = Recorder::default();
+        let plan = plan_linux(&marked(false, false), &iface()).unwrap();
+        let mut session = RouteSession::new(recorder.clone(), plan);
+        session.install(None).await.unwrap();
+        let fallback = "rule 32768 V4 Table(2022)".to_owned();
+        let at = |op: Op| {
+            let log = lock(&recorder.log);
+            log.iter()
+                .position(|entry| *entry == (op, fallback.clone()))
+        };
+        let (deleted, added) = (at(Op::Delete), at(Op::Add));
+        assert!(deleted.is_some() && deleted < added);
+        let before = lock(&recorder.log).len();
+        session.teardown(None).await;
+        let log = lock(&recorder.log);
+        assert!(log[before..].contains(&(Op::Delete, fallback.clone())));
+    }
+
+    #[cfg(linux_host)]
+    #[test]
+    fn a_mark_selector_carries_its_mask() {
+        use rtnetlink::packet_route::rule::RuleAttribute;
+        let mut rule = RuleSpec::new(
+            Family::V4,
+            RulePriority::Fixed(9001),
+            RuleAction::Table(2022),
+        );
+        rule.fwmark = Some((0x2023, 0x2027));
+        let message = super::netlink::rule_selector(&rule);
+        assert!(message.attributes.contains(&RuleAttribute::FwMark(0x2023)));
+        assert!(message.attributes.contains(&RuleAttribute::FwMask(0x2027)));
+    }
+
+    #[cfg(linux_host)]
     #[test]
     fn rule_selectors_carry_the_selectors_without_the_priority() {
         use rtnetlink::packet_route::rule::RuleAttribute;

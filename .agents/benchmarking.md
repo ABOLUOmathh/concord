@@ -24,9 +24,12 @@ run`: `--only hysteria2 --workloads tcp-up` measures one cell, and `--rounds 8` 
 list` prints the cases, workloads and tiers.
 
 While you change code, run the cases your change reaches, and run nothing else on the machine while it measures. The
-full tier runs only when the user asks for it; `performance.md` says what a change measures. Results go to
+full tier runs only when the maintainers ask for it; `performance.md` says what a change measures. Results go to
 `target/bench/runs/<time>/`: `report.md`, `results.json` with every trial, `logs/`, and copies of the binaries that were
 measured.
+
+`concord-bench run` exits 1 when no cell completed a trial. A run in which only some cells failed exits 0, so a script
+that needs every cell reads `errors` in `results.json`.
 
 `concord-bench compare <base.json> <new.json>` matches two runs by case and workload. It exits 1 when a headline metric
 got worse beyond `--threshold` (5% by default) with significance, so CI can use it as a gate.
@@ -57,7 +60,7 @@ Four roles take part, and each one is measured:
 |---|---|
 | core | the core under test: `concord` driven over its control connection (`core.hello`, `core.init`, `config.apply`, `engine.start`), or mihomo with `-d -f` |
 | server | mihomo, or sing-box for Hysteria v1; the serving process is measured for each case |
-| origin | `concord-bench origin`: TCP source, sink, echo and close-first, UDP echo, and HTTPS and plain HTTP answering 64 bytes |
+| origin | `concord-bench origin`: TCP source, sink, echo, close-first and duplex, UDP echo, and HTTPS and plain HTTP answering 64 bytes |
 | client | the harness, generating load through the core's SOCKS5 mixed port, or through its TUN device with `--tun` |
 
 For each case, every core starts on its own port and stays up. Rounds run the cores in rotating order (AB, BA, ...), so
@@ -276,24 +279,19 @@ and a drift of at most 1.61%. The same case on the second machine is a separate 
 
 ## Workloads
 
-| Workload | Headline metrics |
-|---|---|
-| `tcp-down`, `tcp-up` | Gbit/s, core CPU-s/GB, cycles/byte, server CPU-s/GB, peak memory |
-| `tcp-multi` | aggregate Gbit/s over parallel flows, Jain fairness, slowest flow |
-| `tcp-rr` | 64-byte transactions/s, p50/p90/p99/p99.9 latency, CPU-µs per transaction |
-| `tcp-crr` | connect, exchange one byte, close: connections/s, p50/p99 setup latency, errors, CPU-µs per connection |
-| `udp-stream` | windowed UDP echo through SOCKS5 UDP ASSOCIATE: Mbit/s, loss, RTT percentiles, CPU-s/GB |
-| `udp-multi` | `udp-stream` over the tier's parallel flows (as `tcp-multi`), each its own socket and so its own session: aggregate Mbit/s, loss, CPU-s/GB, Jain fairness, slowest flow |
-| `udp-rr` | one UDP ping in flight: RTT and loss |
-| `udp-crr` | a fresh UDP socket per session, one 64-byte echo, close, as a port scan opens sessions: sessions/s (`cps`), p50/p99 latency, lost sessions (`error_pct`, 250 ms), CPU-µs per session; `--crr-conns` beyond the core's UDP flow table (`MAX_FLOWS` in `crates/tunnel/src/udp/mod.rs`) runs its eviction |
-| `idle` | KiB per held connection, KiB still held after they close, fds per connection, time to open them all |
-| `quiet` | one proven connection held for `--duration` with no traffic: the core's context switches per minute (each is a thread waking from a wait) and, with `--count-syscalls`, its `epoll_pwait`, `epoll_pwait2` and `futex` calls per minute; on the plain cases |
-| `startup` | spawn to first proxied byte, idle memory, threads, fds, CPU spent starting, time to exit after SIGTERM |
-| `large` | a generated profile (quick tier 5k proxies and 50k rules, full tier 20k and 200k): time to ready, peak and settled memory |
-| `mitm-rr`, `mitm-h2-rr` | `mitm` cases: a 64-byte POST and its answer over one HTTPS connection, HTTP/1.1 or HTTP/2, with `tcp-rr`'s metrics and `decrypted` (1 when the core answered the handshake with its own certificate) |
-| `mitm-crr` | `mitm` cases: TLS connect, one HTTP/1.1 exchange, close, with `tcp-crr`'s metrics |
-| `http-rr` | `mitm` cases: `mitm-rr` over plain HTTP/1.1 |
-| `page-load` | pages of `--page-conns` (default 16) HTTPS connections opened at once, one GET of 10 to 200 KiB each, 250 ms apart: page p50/p95 to the last byte, response-head p50/p95, the same pages fetched without the core before each trial (`bare_page_*`), CPU-µs per page; on every case, in no tier |
+`concord-bench list` names every case and workload with what it measures, `concord-bench run --help` gives each
+flag, and `tools/bench/src/plan.rs` gives each tier's cases, workloads, rounds, windows and counts. The report's
+headline columns are each workload's metrics. What those do not say:
+
+- `tcp-duplex` and `page-load` are in no tier; name them with `--workloads`. A `tcp-duplex` trial in which either
+  direction moves nothing fails, and its CPU per GB counts the bytes of both directions; the origin counts the upload
+  and reports it over a second connection through the core.
+- `udp-crr` counts a session lost when its echo has not come back in 250 ms (`error_pct`); `--crr-conns` beyond the
+  core's UDP flow table (`MAX_FLOWS` in `crates/tunnel/src/udp/mod.rs`) runs its eviction.
+- `quiet` runs on the plain cases: context switches per minute, each a thread waking from a wait, and with
+  `--count-syscalls` its `epoll_pwait`, `epoll_pwait2` and `futex` calls per minute.
+- The `mitm-*` workloads report `decrypted`, 1 when the core answered the handshake with its own certificate.
+  `page-load` fetches the same pages without the core before each trial (`bare_page_*`).
 
 Upload rates come from the origin's receive counter, which it stamps with its own monotonic clock and reports
 every 100 ms as `(elapsed_ns, total_bytes)`, not from the client's send calls, so socket buffers cannot inflate
@@ -329,17 +327,12 @@ the machine, and with 0 the files fail at once). The origin makes a CA per run a
 from `<home>/mitm`, and the client trusts only it. On these cases `idle` holds HTTPS connections after one exchange.
 Neither tier lists them; name them with `--cases`.
 
-The `quick` tier is the SOCKS part of the representative set (`performance.md` has the rest): `direct`, `ss-aes128`,
-`trojan-tls`, `vmess-grpc-tls` and `hysteria2` with the throughput, latency, UDP and startup workloads, 5 rounds of 3 s
-windows. `full` covers every case and workload, 5 rounds of 5 s windows. The lists are in `tools/bench/src/plan.rs`, so
-the same tier always measures the same thing.
-`--crr-conns N` replaces the tier's `tcp-crr` connection count (1500 quick, 3000 full) for a run that needs a long
-connection series. `--origin-rate M` caps each download flow the origin serves at M Mbit/s, so cores are compared at one
-rate (the server's CPU per GB at the slower core's rate, say); the origin paces in bursts of about a millisecond.
-`--client-rate M` paces each upload flow the client sends the same way; without it the client writes as fast as the
-core takes the data. `--background W` runs workload `W` through the same core for the whole of every trial of the
-others, to read one flow's latency while another loads the core (`--workloads tcp-rr --background udp-stream`); its
-figures are kept with a `bg_` prefix, and the core's CPU figures then cover both loads.
+The `quick` tier is the SOCKS part of the representative set (`performance.md` has the rest).
+The origin paces `--origin-rate` and the client `--client-rate` in bursts of about a millisecond; without
+`--client-rate` the client writes as fast as the core takes the data.
+In `tcp-duplex` the server divides its capacity between the two directions, so a core that takes the download faster
+can show a slower upload: cap both arms' download at one rate with `--origin-rate` before reading an upload gap as the
+core's.
 
 ## Counters
 
@@ -650,6 +643,15 @@ Its interop test is `gost_relay::gost_relay_round_trips_with_upstream_gost`; it 
 forward mode, TLS, smux, TCP and destination-bound UDP against upstream gost v3.
 CI's interop job runs both tests against gost v2.12.0 and v3.3.3, the releases they were written against
 (`.github/actions/gost`).
+
+## EasyTier peer
+
+The `easytier` case joins a network served by an official `easytier-core` (`--easytier` or `CONCORD_EASYTIER`, a binary
+for the measurement platform) listening on the case port on every device and announcing the origin's address as its
+proxy network, so every client arm reaches the origin through the same overlay path and the server's kernel TUN. It
+needs Linux, root and `--link`, and is excluded from both tiers. A Concord arm loads `libconcord_easytier.so` from beside its binary, so
+build that arm with `CONCORD_EASYTIER_SHA256` set to the library's hash, or take both files from `xtask dist --easytier`. Use a
+mihomo whose `go.mod` pins the easytier-go of Concord's easytier-core revision.
 
 ## OpenVPN peers
 

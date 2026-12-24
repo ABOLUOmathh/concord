@@ -10,13 +10,27 @@ import (
 	"testing"
 	"time"
 
-	"github.com/metacubex/tailscale-wireguard-go/tun"
+	"github.com/sagernet/wireguard-go/tun"
 )
+
+// readBatch reads at most one packet per buffer, through a slab that holds them all.
+func readBatch(t *packetTun, bufs [][]byte, sizes []int, offset int) (int, error) {
+	size := tun.ReadPacketSpacing
+	for _, b := range bufs {
+		size += len(b) + tun.ReadPacketSpacing
+	}
+	slab, packets := make([]byte, size), make([]tun.ReadPacket, len(bufs))
+	n, err := t.Read(slab, packets)
+	for i, p := range packets[:n] {
+		sizes[i] = copy(bufs[i][offset:], slab[p.Offset:p.Offset+p.Size])
+	}
+	return n, err
+}
 
 func reading(t *packetTun, bufs [][]byte, sizes []int) chan error {
 	done := make(chan error, 1)
 	go func() {
-		n, err := t.Read(bufs, sizes, 0)
+		n, err := readBatch(t, bufs, sizes, 0)
 		if err == nil && n == 0 {
 			err = errors.New("read returned nothing")
 		}
@@ -34,7 +48,7 @@ func readingCount(t *packetTun, bufs [][]byte, sizes []int, offset int) chan str
 		err error
 	}, 1)
 	go func() {
-		n, err := t.Read(bufs, sizes, offset)
+		n, err := readBatch(t, bufs, sizes, offset)
 		done <- struct {
 			n   int
 			err error
@@ -116,7 +130,7 @@ func TestPushWithoutReaderBuffersUpToRingCapacityThenOwesWritable(t *testing.T) 
 	}
 	bufs, sizes := [][]byte{make([]byte, 8)}, make([]int, 1)
 	for i := range txRingSlots {
-		n, err := pt.Read(bufs, sizes, 0)
+		n, err := readBatch(pt, bufs, sizes, 0)
 		if err != nil || n != 1 || sizes[0] != 2 || bufs[0][0] != byte(i+1) || bufs[0][1] != 8 {
 			t.Fatalf("slot %d: Read = (%d, %v, %v, %v)", i, n, err, sizes, bufs[0][:2])
 		}
@@ -229,6 +243,43 @@ func TestPushSplitsIPv4AndIPv6TCPGSO(t *testing.T) {
 	}
 }
 
+// Concord hands a GSO frame over with only the pseudo-header sum in its checksum field, and its
+// stack verifies the checksum of what comes back in, self-addressed packets included.
+func TestFillBatchCompletesTheTCPChecksumOfEverySegment(t *testing.T) {
+	const mss = 1200
+	for _, size := range []int{1, mss - 1, mss, mss + 1, 2*mss + 501} {
+		payload := make([]byte, size)
+		for i := range payload {
+			payload[i] = byte(i%251 + 1)
+		}
+		for _, tc := range []struct {
+			name              string
+			pkt               []byte
+			l3, addr, addrLen int
+		}{
+			{"ipv4", buildTCPv4(5000, 0x18, payload), 20, 12, 4},
+			{"ipv6", buildTCPv6(9000, 0x18, payload), 40, 8, 16},
+		} {
+			pseudo := func(pkt []byte) uint16 {
+				src, dst := pkt[tc.addr:tc.addr+tc.addrLen], pkt[tc.addr+tc.addrLen:tc.addr+2*tc.addrLen]
+				return tun.PseudoHeaderChecksum(6, src, dst, uint16(len(pkt)-tc.l3))
+			}
+			binary.BigEndian.PutUint16(tc.pkt[tc.l3+16:], pseudo(tc.pkt))
+			slab, entries := make([]byte, 1<<16), make([]tun.ReadPacket, 8)
+			taken, out := newTun(func() {}).fillBatch([][]byte{tc.pkt}, []uint16{mss}, slab, entries)
+			if want := (size + mss - 1) / mss; taken != 1 || out != want {
+				t.Fatalf("%s, %d bytes: fillBatch = (%d, %d), want (1, %d)", tc.name, size, taken, out, want)
+			}
+			for i, entry := range entries[:out] {
+				seg := slab[entry.Offset : entry.Offset+entry.Size]
+				if tun.Checksum(seg[tc.l3:], pseudo(seg)) != 0xffff {
+					t.Errorf("%s, %d bytes: segment %d has a bad TCP checksum", tc.name, size, i)
+				}
+			}
+		}
+	}
+}
+
 func TestPushGSOPartialBatchBackpressure(t *testing.T) {
 	var calls atomic.Int32
 	pt := newTun(func() { calls.Add(1) })
@@ -260,7 +311,7 @@ func TestPushGSOPartialBatchBackpressure(t *testing.T) {
 	if took := pt.push([][]byte{gso2}, []uint16{1200}); took != 0 {
 		t.Fatalf("full ring took %d, want 0", took)
 	}
-	n, err := pt.Read(bufs, sizes, 0)
+	n, err := readBatch(pt, bufs, sizes, 0)
 	if err != nil || n != 3 {
 		t.Fatalf("ring Read = (%d, %v), want (3, nil)", n, err)
 	}
@@ -407,5 +458,47 @@ func TestCloseUnblocksReadWhenDirectPushProducesZeroFrames(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Read deadlocked when Close raced with zero-output pushDirect")
+	}
+}
+
+func TestARingSlotLargerThanTheReadSlabIsDrainedInOrder(t *testing.T) {
+	var calls atomic.Int32
+	pt := newTun(func() { calls.Add(1) })
+	for slot := range txRingSlots {
+		packets := make([][]byte, tunBatch)
+		for i := range packets {
+			packets[i] = bytes.Repeat([]byte{byte(slot*tunBatch + i)}, tunMTU)
+		}
+		if took := pt.push(packets, nil); took != tunBatch {
+			t.Fatalf("slot %d took %d, want %d", slot, took, tunBatch)
+		}
+	}
+	if took := pt.push([][]byte{{1}}, nil); took != 0 {
+		t.Fatalf("took %d with a full ring, want 0", took)
+	}
+	slab, entries := make([]byte, 2*65535), make([]tun.ReadPacket, tunBatch)
+	read := 0
+	for reads := 0; read < txRingSlots*tunBatch; reads++ {
+		n, err := pt.Read(slab, entries)
+		if err != nil || n == 0 {
+			t.Fatalf("Read %d = (%d, %v)", reads, n, err)
+		}
+		end := 0
+		for _, p := range entries[:n] {
+			if p.Offset < end+tun.ReadPacketSpacing || p.Offset+p.Size+tun.ReadPacketSpacing > len(slab) {
+				t.Fatalf("Read %d placed %+v after %d in a slab of %d", reads, p, end, len(slab))
+			}
+			if !bytes.Equal(slab[p.Offset:p.Offset+p.Size], bytes.Repeat([]byte{byte(read)}, tunMTU)) {
+				t.Fatalf("packet %d is out of order or damaged", read)
+			}
+			end = p.Offset + p.Size
+			read++
+		}
+		if read < tunBatch && calls.Load() != 0 {
+			t.Fatalf("writable before the first slot was free, after %d packets", read)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("writable called %d times, want 1", calls.Load())
 	}
 }

@@ -16,9 +16,7 @@ use std::time::Duration;
 use concord_common::Tasks;
 use concord_netstack::frag::Reassembler;
 use concord_netstack::wire::L4Checksum;
-use concord_netstack::{
-    MIN_FLOW_CAPACITY, POOL_LIMIT, POOL_LIMIT_MIN, StackConfig, TcpConfig, TcpStack,
-};
+use concord_netstack::{StackConfig, TcpConfig, TcpStack};
 use concord_platform::SparseBuf;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::time::Sleep;
@@ -30,7 +28,7 @@ use super::queues::Queues;
 use super::replies::ReplySources;
 use super::reply_packet::most_reply_slots;
 use super::stats::report;
-use super::udp::{TABLE_LIMIT, UdpTable};
+use super::udp::UdpTable;
 use super::{DnsConfig, FlowSink, StackOptions};
 use crate::device::{Device, MAX_BATCH};
 use tx::{BlockedFrame, DeviceEgress, PoolEgress};
@@ -48,13 +46,17 @@ fn tx_pool_slots(mtu: usize) -> usize {
     MAX_BATCH.max(most_reply_slots(mtu))
 }
 
-fn udp_table_limit(queue: &QueueRole) -> usize {
-    match queue {
-        QueueRole::Single => TABLE_LIMIT,
-        QueueRole::Multi { index, queues } => {
-            let count = queues.len().max(1);
-            (TABLE_LIMIT / count + usize::from(*index < TABLE_LIMIT % count)).max(1)
+fn stack_config(options: &StackOptions, mtu: usize, budget: QueueBudget) -> StackConfig {
+    StackConfig {
+        tcp: TcpConfig {
+            mtu,
+            congestion: options.congestion,
+            ..TcpConfig::default()
         }
+        .within(options.limits.tcp_buffers),
+        max_connections: budget.tcp_flows,
+        pool_limit: budget.pool_chunks,
+        ..StackConfig::default()
     }
 }
 
@@ -106,20 +108,18 @@ pub(super) async fn run_prepared<D: Device>(
         let Some(dev) = devs.into_iter().next() else {
             return Ok(());
         };
-        return run_queue(options, dev, sink, stop, QueueRole::Single).await;
+        let budget = QueueBudget::split(&options.limits, 1)?.remove(0);
+        return run_queue(options, budget, dev, sink, stop, QueueRole::Single).await;
     }
+    let budgets = QueueBudget::split(&options.limits, count)?;
     let queues = Arc::new(Queues::new(count));
     let stop = stop.child_token();
     let _cancel = stop.clone().drop_guard();
     let mut running = FuturesUnordered::new();
-    for (index, dev) in devs.into_iter().enumerate() {
-        let options = StackOptions {
-            max_tcp_flows: (options.max_tcp_flows / count)
-                .max(MIN_FLOW_CAPACITY.min(options.max_tcp_flows)),
-            ..options.clone()
-        };
+    for (index, (dev, budget)) in devs.into_iter().zip(budgets).enumerate() {
         running.push(options.tasks.clone().spawn_returning(run_queue(
-            options,
+            options.clone(),
+            budget,
             dev,
             Arc::clone(&sink),
             stop.clone(),
@@ -145,6 +145,7 @@ pub(super) async fn run_prepared<D: Device>(
 
 async fn run_queue<D: Device>(
     options: StackOptions,
+    budget: QueueBudget,
     prepared: Prepared<D>,
     sink: Arc<dyn FlowSink>,
     stop: CancellationToken,
@@ -154,7 +155,7 @@ async fn run_queue<D: Device>(
     let stop = stop.child_token();
     let cancelled = stop.clone();
     let work = move || async move {
-        let driver = Driver::new(options, dev, sink, queue);
+        let driver = Driver::new(options, budget, dev, sink, queue);
         drive(driver, stop, ready).await
     };
     let _cancel = cancelled.drop_guard();
@@ -168,16 +169,20 @@ async fn drive<D: Device>(
 ) -> io::Result<()> {
     let mut cancelled = Box::pin(stop.cancelled_owned());
     let (own, waker) = OwnWake::new();
-    poll_fn(|task| {
-        if cancelled.as_mut().poll(task).is_ready() {
-            return Poll::Ready(Ok(()));
-        }
-        let cx = &mut Context::from_waker(&waker);
-        if let Poll::Ready(Err(error)) = own.before_pass(task.waker(), || driver.dev.poll_io(cx)) {
-            return Poll::Ready(Err(error));
-        }
-        let result = driver.poll_run(cx);
-        if result.is_pending() {
+    loop {
+        let error = poll_fn(|task| {
+            if cancelled.as_mut().poll(task).is_ready() {
+                return Poll::Ready(Ok(None));
+            }
+            let cx = &mut Context::from_waker(&waker);
+            if let Poll::Ready(Err(error)) =
+                own.before_pass(task.waker(), || driver.dev.poll_io(cx))
+            {
+                return Poll::Ready(Err(poller_error(error)));
+            }
+            if let Poll::Ready(error) = driver.poll_run(cx) {
+                return Poll::Ready(Ok(Some(error)));
+            }
             // Cooperative Pending already schedules another poll; it is not an empty I/O set.
             let busy = !driver.drained || !tokio::task::coop::has_budget_remaining();
             match driver.dev.set_busy(busy) {
@@ -185,24 +190,61 @@ async fn drive<D: Device>(
                     driver.replies.requeue();
                     cx.waker().wake_by_ref();
                 }
-                Err(error) => return Poll::Ready(Err(error)),
+                Err(error) => return Poll::Ready(Err(poller_error(error))),
                 Ok(false) => {}
             }
             if !busy && let Poll::Ready(outcome) = driver.dev.poll_park(cx) {
                 if let Err(error) = outcome {
-                    return Poll::Ready(Err(error));
+                    return Poll::Ready(Err(poller_error(error)));
                 }
                 cx.waker().wake_by_ref();
             }
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(());
+            }
+            Poll::Pending
+        })
+        .await?;
+        let Some(error) = error else { return Ok(()) };
+        if !recoverable_read(&error) {
+            return Err(io::Error::new(
+                error.kind(),
+                format!("tun device read failed: {error}"),
+            ));
         }
-        if result.is_pending()
-            && let Some(ready) = ready.take()
-        {
+        // An admitted owner can stop a retrying stack. A start still waiting for readiness cannot.
+        if let Some(ready) = ready.take() {
             let _ = ready.send(());
         }
-        result
-    })
-    .await
+        let delay = driver.read_retry;
+        tracing::debug!(%error, ?delay, "retrying tun read");
+        tokio::select! {
+            biased;
+            _ = &mut cancelled => return Ok(()),
+            _ = tokio::time::sleep(delay) => {}
+        }
+        driver.read_retry = (delay * 2).min(READ_RETRY_MAX);
+    }
+}
+
+fn poller_error(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("tun poller failed: {error}"))
+}
+
+const READ_RETRY_INITIAL: Duration = Duration::from_millis(5);
+const READ_RETRY_MAX: Duration = Duration::from_secs(1);
+
+fn recoverable_read(error: &io::Error) -> bool {
+    use io::ErrorKind::{Interrupted, OutOfMemory, WouldBlock};
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ENOBUFS) {
+        return true;
+    }
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(windows_sys::Win32::Networking::WinSock::WSAENOBUFS) {
+        return true;
+    }
+    matches!(error.kind(), Interrupted | OutOfMemory | WouldBlock)
 }
 
 struct Driver<D: Device> {
@@ -224,6 +266,7 @@ struct Driver<D: Device> {
     rx_stride: usize,
     rx_extended: bool,
     rx_receive_epoch: u64,
+    read_retry: Duration,
     /// `recvmsg_x` walks every slot it is handed, so the batch follows what the device delivers.
     rx_batch: usize,
     options: StackOptions,
@@ -242,7 +285,13 @@ impl<D: Device> Drop for Driver<D> {
 }
 
 impl<D: Device> Driver<D> {
-    fn new(options: StackOptions, dev: D, sink: Arc<dyn FlowSink>, queue: QueueRole) -> Self {
+    fn new(
+        options: StackOptions,
+        budget: QueueBudget,
+        dev: D,
+        sink: Arc<dyn FlowSink>,
+        queue: QueueRole,
+    ) -> Self {
         let mtu = options.mtu.clamp(576, 65_535);
         let device_batch = D::BATCH.clamp(1, MAX_BATCH);
         let rx_stride = if device_batch == 1 { RX_BUFFER } else { mtu };
@@ -256,31 +305,23 @@ impl<D: Device> Driver<D> {
         let pool = TxPool::new(slots, mtu, Arc::clone(&stats));
         let pool = Arc::new(pool.with_offload(checksum, segment_limit));
         let udp_timeout = i64::try_from(options.udp_timeout.as_micros()).unwrap_or(i64::MAX);
-        let pool_limit = match &queue {
-            QueueRole::Single => POOL_LIMIT,
-            QueueRole::Multi { queues, .. } => (POOL_LIMIT / queues.len()).max(POOL_LIMIT_MIN),
-        };
-        let mut tcp = TcpStack::new(StackConfig {
-            tcp: TcpConfig {
-                mtu,
-                congestion: options.congestion,
-                ..TcpConfig::default()
-            },
-            max_connections: options.max_tcp_flows,
-            pool_limit,
-        })
-        .with_socket_owner(dev.socket_owner());
+        let mut tcp = TcpStack::new(stack_config(&options, mtu, budget))
+            .with_socket_owner(dev.socket_owner());
         if let QueueRole::Multi { index, queues } = &queue {
             tcp.set_flow_owner(queues.flow_owner(*index));
         }
         let mut replies = ReplySources::new(Arc::clone(&pool), mtu, Arc::clone(&stats));
         replies.watch_with(dev.socket_watcher());
-        let udp_limit = udp_table_limit(&queue);
         Driver {
             dev,
             tcp,
-            udp: UdpTable::new(udp_timeout, Arc::clone(&pool), replies.queue(), mtu)
-                .with_limit(udp_limit),
+            udp: UdpTable::new(
+                udp_timeout,
+                Arc::clone(&pool),
+                replies.queue(),
+                mtu,
+                budget.udp_flows,
+            ),
             replies,
             pool,
             sink,
@@ -294,6 +335,7 @@ impl<D: Device> Driver<D> {
             rx_stride,
             rx_extended: false,
             rx_receive_epoch: 0,
+            read_retry: READ_RETRY_INITIAL,
             rx_batch: device_batch.min(RX_BATCH_START),
             options: StackOptions { mtu, ..options },
             sleep: Box::pin(tokio::time::sleep(Duration::ZERO)),
@@ -305,7 +347,7 @@ impl<D: Device> Driver<D> {
         }
     }
 
-    fn poll_run(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_run(&mut self, cx: &mut Context<'_>) -> Poll<io::Error> {
         self.pool.register_driver(cx.waker());
         self.tcp.register_waker(cx.waker());
         if let QueueRole::Multi { index, queues } = &self.queue {
@@ -315,20 +357,16 @@ impl<D: Device> Driver<D> {
         let mut first = true;
         let mut deadline = None;
         let mut replies_left = false;
+        let mut read_error = None;
         // A pass ends when Tokio's cooperative budget does: every device read and write draws on
         // it, as Tokio's own I/O does, and `drive` schedules the next pass while it is spent.
         while busy && tokio::task::coop::has_budget_remaining() {
             self.udp.set_now(self.tcp.now());
-            busy = false;
             let sink = Arc::clone(&self.sink);
             let mut drained = Ok(false);
             sink.udp_round(&mut || {
                 drained = self.drain_rx(cx).map(|read| self.drain_handoffs() | read);
             });
-            match drained {
-                Ok(read) => busy |= read,
-                Err(err) => return Poll::Ready(Err(err)),
-            }
             // Once a poll, after the first TUN reads, as sing-tun dispatches socket events once a
             // run loop (`stack_go_engine.go:283-298`).
             if std::mem::take(&mut first) {
@@ -337,7 +375,14 @@ impl<D: Device> Driver<D> {
             let mut egress = PoolEgress::new(&self.pool, &self.dev, self.tx_empty());
             deadline = self.tcp.poll(&mut egress);
             self.announce();
-            busy |= self.flush(cx);
+            busy = self.flush(cx);
+            match drained {
+                Ok(read) => busy |= read,
+                Err(err) => {
+                    read_error = Some(err);
+                    break;
+                }
+            }
             busy |= self.blocked_frame.is_none()
                 && self.tcp.has_blocked()
                 && self.pool.free_count() > 0;
@@ -363,6 +408,9 @@ impl<D: Device> Driver<D> {
             self.tcp.len(),
         );
         self.retire_rx();
+        if let Some(error) = read_error {
+            return Poll::Ready(error);
+        }
         // Nothing else wakes a source `drain` found no room for once the writes above free it.
         busy |= replies_left || self.replies.servable();
         self.drained = !busy;
@@ -407,13 +455,23 @@ impl<D: Device> Driver<D> {
     }
 }
 
+mod budget;
+use budget::QueueBudget;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod owner_tests {
+    use std::num::{NonZeroU32, NonZeroUsize};
     use std::sync::atomic::{AtomicU8, Ordering};
 
     use super::*;
     use tokio::io::AsyncReadExt;
+
+    fn whole() -> QueueBudget {
+        QueueBudget::split(&crate::StackLimits::default(), 1)
+            .unwrap()
+            .remove(0)
+    }
 
     struct Silent;
     impl Device for Silent {
@@ -428,6 +486,208 @@ mod owner_tests {
     impl FlowSink for Idle {
         fn tcp(&self, _: concord_common::FlowKey, _: concord_common::BoxStream) {}
         fn udp(&self, _: concord_common::FlowKey, _: &[u8], _: &Arc<dyn concord_common::UdpReply>) {
+        }
+    }
+
+    #[test]
+    fn only_temporary_device_read_errors_can_retry() {
+        use io::ErrorKind::*;
+        for kind in [Interrupted, OutOfMemory, WouldBlock] {
+            assert!(recoverable_read(&kind.into()));
+        }
+        #[cfg(unix)]
+        assert!(recoverable_read(&io::Error::from_raw_os_error(
+            libc::ENOBUFS
+        )));
+        for kind in [BrokenPipe, UnexpectedEof, PermissionDenied, Other] {
+            assert!(!recoverable_read(&kind.into()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn read_backoff_doubles_caps_and_resets_after_recovery() {
+        use futures_util::poll;
+        use tokio::time::advance;
+
+        struct Reads(Arc<AtomicU8>);
+
+        impl Device for Reads {
+            fn poll_recv(&self, _: &mut Context<'_>, _: &mut [u8]) -> Poll<io::Result<usize>> {
+                match self.0.fetch_add(1, Ordering::SeqCst) {
+                    0 | 11 | 14 => Poll::Pending,
+                    13 | 16 => Poll::Ready(Ok(1)),
+                    1..=10 | 12 | 15 | 17 => Poll::Ready(Err(io::ErrorKind::OutOfMemory.into())),
+                    _ => Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
+                }
+            }
+            fn poll_send(&self, _: &mut Context<'_>, _: &[u8]) -> Poll<io::Result<usize>> {
+                Poll::Pending
+            }
+        }
+        let reads = Arc::new(AtomicU8::new(0));
+        let driver = Driver::new(
+            StackOptions::new(Tasks::current(Default::default(), Default::default())),
+            whole(),
+            Reads(reads.clone()),
+            Arc::new(Idle),
+            QueueRole::Single,
+        );
+        let mut task = std::pin::pin!(drive(driver, CancellationToken::new(), None));
+        assert!(poll!(&mut task).is_pending());
+        assert!(poll!(&mut task).is_pending());
+        for ms in [5, 10, 20, 40, 80, 160, 320, 640, 1000, 1000] {
+            let before = reads.load(Ordering::SeqCst);
+            advance(Duration::from_millis(ms - 1)).await;
+            assert!(poll!(&mut task).is_pending());
+            assert_eq!(reads.load(Ordering::SeqCst), before);
+            advance(Duration::from_millis(1)).await;
+            assert!(poll!(&mut task).is_pending());
+            assert_eq!(reads.load(Ordering::SeqCst), before + 1);
+        }
+        assert!(poll!(&mut task).is_pending());
+        // Read 11 was Pending. With no data the next error still waits a full second.
+        assert_eq!(reads.load(Ordering::SeqCst), 13);
+        advance(Duration::from_millis(999)).await;
+        assert!(poll!(&mut task).is_pending());
+        assert_eq!(reads.load(Ordering::SeqCst), 13);
+        advance(Duration::from_millis(1)).await;
+        // Success and another error can occur in consecutive bursts or in the same one.
+        assert!(poll!(&mut task).is_pending());
+        assert_eq!(reads.load(Ordering::SeqCst), 16);
+        advance(Duration::from_millis(5)).await;
+        assert!(poll!(&mut task).is_pending());
+        assert_eq!(reads.load(Ordering::SeqCst), 18);
+        advance(Duration::from_millis(5)).await;
+        let Poll::Ready(Err(error)) = poll!(&mut task) else {
+            panic!("retry delay did not reset")
+        };
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[derive(Clone, Default)]
+    struct Starved(Arc<std::sync::Mutex<Vec<Vec<u8>>>>);
+
+    impl Device for Starved {
+        fn poll_recv(&self, _: &mut Context<'_>, _: &mut [u8]) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(io::ErrorKind::OutOfMemory.into()))
+        }
+
+        fn poll_send(&self, _: &mut Context<'_>, packet: &[u8]) -> Poll<io::Result<usize>> {
+            concord_common::sync::lock(&self.0).push(packet.to_vec());
+            Poll::Ready(Ok(packet.len()))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn persistent_temporary_errors_leave_the_owner_free_to_stop() {
+        let device = Starved::default();
+        let driver = Driver::new(
+            StackOptions::new(Tasks::current(Default::default(), Default::default())),
+            whole(),
+            device.clone(),
+            Arc::new(Idle),
+            QueueRole::Single,
+        );
+        let mut reply = driver.pool.take_free().unwrap();
+        reply.len = 1;
+        driver.pool.push_filled(reply);
+        let stop = CancellationToken::new();
+        let (ready, mut started) = tokio::sync::oneshot::channel();
+        let mut task = std::pin::pin!(drive(driver, stop.clone(), Some(ready)));
+        assert!(futures_util::poll!(&mut task).is_pending());
+        assert_eq!(started.try_recv(), Ok(()));
+        assert_eq!(concord_common::sync::lock(&device.0).len(), 1);
+        stop.cancel();
+        assert!(matches!(
+            futures_util::poll!(&mut task),
+            Poll::Ready(Ok(()))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_read_error_still_dispatches_a_registered_reply_source() {
+        use concord_common::{Address, Replies, ReplyOut, ReplySource};
+        use concord_netstack::wire::{Parsed, parse_packet, parse_udp};
+
+        struct Answer;
+        impl ReplySource for Answer {
+            fn poll_replies(&self, _: &mut Context<'_>, out: &mut dyn ReplyOut) -> Poll<Replies> {
+                out.put(b"answer", &Address::Socket("192.0.2.1:53".parse().unwrap()))
+                    .unwrap();
+                Poll::Ready(Replies::Ended)
+            }
+        }
+
+        let mut driver = Driver::new(
+            StackOptions::new(Tasks::current(Default::default(), Default::default())),
+            whole(),
+            Starved::default(),
+            Arc::new(Idle),
+            QueueRole::Single,
+        );
+        driver
+            .replies
+            .queue()
+            .upgrade()
+            .unwrap()
+            .adopt("10.0.0.2:5000".parse().unwrap(), Arc::new(Answer));
+        assert!(
+            driver
+                .poll_run(&mut Context::from_waker(Waker::noop()))
+                .is_ready()
+        );
+        let frames = concord_common::sync::lock(&driver.dev.0);
+        assert_eq!(frames.len(), 1);
+        let Ok(Parsed::Packet(ip)) = parse_packet(&frames[0]) else {
+            panic!("invalid reply packet")
+        };
+        let udp = parse_udp(&ip).unwrap();
+        assert_eq!((udp.src_port, udp.dst_port), (53, 5000));
+        assert_eq!(udp.payload, b"answer");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn persistent_read_errors_still_expire_fragments_sessions_and_queue_owners() {
+        let queues = Arc::new(Queues::new(2));
+        let local = "10.0.0.1:5000".parse().unwrap();
+        let key = (local, "192.0.2.1:443".parse().unwrap());
+        for role in [
+            QueueRole::Single,
+            QueueRole::Multi {
+                index: 0,
+                queues: queues.clone(),
+            },
+        ] {
+            let mut options =
+                StackOptions::new(Tasks::current(Default::default(), Default::default()));
+            options.udp_timeout = Duration::from_secs(1);
+            if matches!(role, QueueRole::Multi { .. }) {
+                assert_eq!(queues.claim(key, 0), 0);
+            }
+            let mut driver =
+                Driver::new(options, whole(), Starved::default(), Arc::new(Idle), role);
+            driver.udp.reply_for(local);
+            assert!(
+                !driver
+                    .fragments
+                    .push(&fragment(1), driver.tcp.now(), &mut Vec::new())
+            );
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(driver.poll_run(&mut cx).is_ready());
+            assert_eq!(driver.fragments.len(), 1);
+            assert_eq!(driver.udp.len(), 1);
+            let expiry = driver.fragments.next_deadline().unwrap();
+            tokio::time::advance(Duration::from_micros(expiry)).await;
+            assert!(driver.poll_run(&mut cx).is_ready());
+            assert!(driver.fragments.is_empty());
+            assert_eq!(driver.udp.len(), 1);
+            if matches!(driver.queue, QueueRole::Multi { .. }) {
+                assert_eq!(queues.owner(&key), Some(0));
+            }
+            tokio::time::advance(Duration::from_micros(SWEEP_INTERVAL - expiry)).await;
+            assert!(driver.poll_run(&mut cx).is_ready());
+            assert_eq!(driver.udp.len(), 0);
+            assert_eq!(queues.owner(&key), None);
         }
     }
 
@@ -470,6 +730,7 @@ mod owner_tests {
                     Default::default(),
                     Default::default(),
                 )),
+                whole(),
                 Writes(writable),
                 Arc::new(Idle),
                 QueueRole::Single,
@@ -534,6 +795,7 @@ mod owner_tests {
                 Default::default(),
                 Default::default(),
             )),
+            whole(),
             Partial(Default::default(), Default::default()),
             Arc::new(Idle),
             QueueRole::Single,
@@ -648,6 +910,7 @@ mod owner_tests {
                 Default::default(),
                 Default::default(),
             )),
+            whole(),
             WriteGate::default(),
             Arc::new(Idle),
             QueueRole::Single,
@@ -712,7 +975,7 @@ mod owner_tests {
             })),
             ..StackOptions::new(Tasks::current(tracker.clone(), CancellationToken::new()))
         };
-        let mut driver = Driver::new(options, Silent, Arc::new(Idle), QueueRole::Single);
+        let mut driver = Driver::new(options, whole(), Silent, Arc::new(Idle), QueueRole::Single);
         let mut occupied = Vec::new();
         driver.pool.take_up_to(&mut occupied, usize::MAX);
         let mut packet = [0; 128];
@@ -738,6 +1001,46 @@ mod owner_tests {
     }
 
     #[tokio::test]
+    async fn a_tcp_segment_from_the_device_is_taken_without_verifying_its_checksum() {
+        use concord_netstack::wire::{FLAG_SYN, TcpHeader, emit_tcp, tcp_checksum_ok};
+
+        let mut driver = Driver::new(
+            StackOptions::new(Tasks::current(Default::default(), Default::default())),
+            whole(),
+            Silent,
+            Arc::new(Idle),
+            QueueRole::Single,
+        );
+        let header = TcpHeader {
+            src: "10.0.0.2:5000".parse().unwrap(),
+            dst: "192.0.2.1:443".parse().unwrap(),
+            seq: 1000,
+            ack: 0,
+            flags: FLAG_SYN,
+            window: 4096,
+        };
+        let mut packet = [0; 128];
+        let len = emit_tcp(
+            &mut packet,
+            &header,
+            &Default::default(),
+            0,
+            L4Checksum::Full,
+            |_| Some(()),
+        )
+        .unwrap();
+        packet[20 + 16] ^= 1;
+        assert!(!tcp_checksum_ok(
+            header.src.ip(),
+            header.dst.ip(),
+            &packet[20..len]
+        ));
+
+        driver.handle_packet(&packet[..len], &mut concord_netstack::Gather::default());
+        assert_eq!(driver.tcp.len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_hijacked_query_evicts_no_session_from_a_full_table() {
         struct Never;
 
@@ -755,14 +1058,14 @@ mod owner_tests {
             })),
             ..StackOptions::new(Tasks::current(Default::default(), Default::default()))
         };
-        let mut driver = Driver::new(options, Silent, Arc::new(Idle), QueueRole::Single);
+        let mut driver = Driver::new(options, whole(), Silent, Arc::new(Idle), QueueRole::Single);
         driver.udp = UdpTable::new(
             1_000_000,
             Arc::clone(&driver.pool),
             Default::default(),
             1500,
-        )
-        .with_limit(1);
+            1,
+        );
         let session = "10.0.0.2:5000".parse().unwrap();
         let held = Arc::clone(driver.udp.reply_for(session));
         let mut packet = [0; 128];
@@ -788,7 +1091,7 @@ mod owner_tests {
             Default::default(),
         ));
         options.broadcast = Some(dst);
-        let mut driver = Driver::new(options, Silent, Arc::new(Idle), QueueRole::Single);
+        let mut driver = Driver::new(options, whole(), Silent, Arc::new(Idle), QueueRole::Single);
         let mut frame = [0; 28];
         emit_ip(&mut frame, "10.0.0.1".parse().unwrap(), dst, 17, 8).unwrap();
         frame[6] = 0x20;
@@ -800,34 +1103,43 @@ mod owner_tests {
         assert_eq!(driver.pool.stats.snapshot().rx_dropped, 1);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn fragment_entries_expire_while_the_device_is_idle() {
-        use concord_netstack::wire::FragmentView;
-
-        let mut driver = Driver::new(
-            StackOptions::new(concord_common::Tasks::current(
-                Default::default(),
-                Default::default(),
-            )),
-            Silent,
-            Arc::new(Idle),
-            QueueRole::Single,
-        );
-        let first = FragmentView {
+    fn fragment(id: u32) -> concord_netstack::wire::FragmentView<'static> {
+        concord_netstack::wire::FragmentView {
             src: "10.0.0.1".parse().unwrap(),
             dst: "10.0.0.2".parse().unwrap(),
-            id: 1,
+            id,
             proto: 17,
             offset: 0,
             more: true,
             header: &[0; 20],
             payload: &[0; 8],
-        };
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fragment_entries_expire_while_the_device_is_idle() {
+        let mut driver = Driver::new(
+            StackOptions::new(concord_common::Tasks::current(
+                Default::default(),
+                Default::default(),
+            )),
+            whole(),
+            Silent,
+            Arc::new(Idle),
+            QueueRole::Single,
+        );
         let mut out = Vec::new();
-        assert!(!driver.fragments.push(&first, driver.tcp.now(), &mut out));
+        assert!(
+            !driver
+                .fragments
+                .push(&fragment(1), driver.tcp.now(), &mut out)
+        );
         tokio::time::advance(Duration::from_millis(1500)).await;
-        let second = FragmentView { id: 2, ..first };
-        assert!(!driver.fragments.push(&second, driver.tcp.now(), &mut out));
+        assert!(
+            !driver
+                .fragments
+                .push(&fragment(2), driver.tcp.now(), &mut out)
+        );
 
         for remaining in [1, 0] {
             tokio::select! {
@@ -854,7 +1166,8 @@ mod owner_tests {
                 Default::default(),
                 Default::default(),
             )),
-            Silent,
+            whole(),
+            Starved::default(),
             Arc::new(Idle),
             QueueRole::Single,
         );
@@ -881,7 +1194,11 @@ mod owner_tests {
             driver
                 .tcp
                 .shutdown(&mut DeviceEgress::new(&driver.dev, L4Checksum::Full, 1500));
-            driver.retire_rx();
+            assert!(
+                driver
+                    .poll_run(&mut Context::from_waker(Waker::noop()))
+                    .is_ready()
+            );
             if extended {
                 assert_ne!(driver.rx_buf.as_ptr(), previous);
                 assert!(driver.rx_buf[..written].iter().all(|byte| *byte == 0));
@@ -945,6 +1262,7 @@ mod owner_tests {
                         Default::default(),
                         Default::default(),
                     )),
+                    whole(),
                     device,
                     Arc::new(Idle),
                     QueueRole::Single,
@@ -987,6 +1305,7 @@ mod owner_tests {
                 Default::default(),
                 Default::default(),
             )),
+            whole(),
             device,
             Arc::new(Idle),
             QueueRole::Single,
@@ -1023,6 +1342,7 @@ mod owner_tests {
                 Default::default(),
                 Default::default(),
             )),
+            whole(),
             device,
             Arc::new(Idle),
             QueueRole::Single,
@@ -1062,6 +1382,7 @@ mod owner_tests {
                 Default::default(),
                 Default::default(),
             )),
+            whole(),
             Busy::default(),
             Arc::new(Idle),
             QueueRole::Single,
@@ -1103,6 +1424,7 @@ mod owner_tests {
                 Default::default(),
                 Default::default(),
             )),
+            whole(),
             device,
             Arc::new(Idle),
             QueueRole::Single,
@@ -1124,6 +1446,7 @@ mod owner_tests {
                 Default::default(),
                 Default::default(),
             )),
+            whole(),
             Silent,
             Arc::new(Idle),
             QueueRole::Single,
@@ -1149,16 +1472,100 @@ mod owner_tests {
         assert_eq!(tx_pool_slots(1500), MAX_BATCH);
         assert_eq!(tx_pool_slots(9000), MAX_BATCH);
         assert_eq!(tx_pool_slots(576), 125);
-        let queues = Arc::new(Queues::new(6));
-        let sum: usize = (0..6)
-            .map(|index| {
-                udp_table_limit(&QueueRole::Multi {
-                    index,
-                    queues: Arc::clone(&queues),
-                })
-            })
-            .sum();
-        assert_eq!(sum, TABLE_LIMIT);
-        assert_eq!(udp_table_limit(&QueueRole::Single), TABLE_LIMIT);
+    }
+
+    #[test]
+    fn a_hosts_totals_are_divided_over_the_queues_without_growing() {
+        let limits = crate::StackLimits {
+            tcp_flows: NonZeroUsize::new(7),
+            udp_flows: NonZeroUsize::new(2),
+            pool_chunks: Some(9),
+            tcp_buffers: None,
+        };
+        let budget = |tcp_flows, udp_flows, pool_chunks| QueueBudget {
+            tcp_flows,
+            udp_flows,
+            pool_chunks,
+        };
+        assert_eq!(
+            QueueBudget::split(&limits, 2).unwrap(),
+            [budget(4, 1, 5), budget(3, 1, 4)]
+        );
+        assert_eq!(QueueBudget::split(&limits, 1).unwrap(), [budget(7, 2, 9)]);
+        let no_reuse = crate::StackLimits {
+            pool_chunks: Some(0),
+            ..limits
+        };
+        assert!(
+            QueueBudget::split(&no_reuse, 2)
+                .unwrap()
+                .iter()
+                .all(|queue| queue.pool_chunks == 0)
+        );
+    }
+
+    #[test]
+    fn a_flow_total_below_the_queue_count_is_refused() {
+        for (tcp_flows, udp_flows, named) in [
+            (NonZeroUsize::new(1), None, "TCP"),
+            (None, NonZeroUsize::new(2), "UDP"),
+        ] {
+            let limits = crate::StackLimits {
+                tcp_flows,
+                udp_flows,
+                ..Default::default()
+            };
+            let err = QueueBudget::split(&limits, 3).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(err.to_string().contains(named), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_stack_no_host_limited_keeps_its_own_values() {
+        let unset = crate::StackLimits::default();
+        let single = QueueBudget::split(&unset, 1).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].tcp_flows, 16_384);
+        assert_eq!(single[0].udp_flows, 16_384);
+        assert_eq!(single[0].pool_chunks, 128);
+        let six = QueueBudget::split(&unset, 6).unwrap();
+        assert!(six.iter().all(|queue| queue.tcp_flows == 2730));
+        assert!(six.iter().all(|queue| queue.pool_chunks == 21));
+        assert_eq!(
+            six.iter().map(|queue| queue.udp_flows).sum::<usize>(),
+            16_384
+        );
+        let many = QueueBudget::split(&unset, 64).unwrap();
+        assert!(many.iter().all(|queue| queue.tcp_flows == 1024));
+        assert!(many.iter().all(|queue| queue.pool_chunks == 8));
+    }
+
+    #[tokio::test]
+    async fn the_stack_is_built_within_its_budget() {
+        let mut options = StackOptions::new(concord_common::Tasks::current(
+            Default::default(),
+            Default::default(),
+        ));
+        let config = stack_config(&options, 1500, whole());
+        assert_eq!(config.tcp.recv_buffer_max, 4 << 20);
+        assert_eq!(config.tcp.send_buffer_max, 2 << 20);
+        assert_eq!(config.max_connections, 16_384);
+        assert_eq!(config.pool_limit, 128);
+
+        options.limits.tcp_buffers = Some(crate::TcpBufferCeilings {
+            receive: NonZeroU32::new(256 << 10).unwrap(),
+            send: NonZeroU32::new(192 << 10).unwrap(),
+        });
+        let budget = QueueBudget {
+            tcp_flows: 3,
+            udp_flows: 2,
+            pool_chunks: 5,
+        };
+        let config = stack_config(&options, 1500, budget);
+        assert_eq!(config.tcp.recv_buffer_max, 256 << 10);
+        assert_eq!(config.tcp.send_buffer_max, 192 << 10);
+        assert_eq!(config.max_connections, 3);
+        assert_eq!(config.pool_limit, 5);
     }
 }

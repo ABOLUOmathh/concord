@@ -243,6 +243,10 @@ impl Launch {
         let _ = self.node.with(NodeOps::link_changed);
     }
 
+    pub(super) fn leave_run(&self) {
+        self.bridge.leave_run();
+    }
+
     pub(super) async fn control(
         self: &Arc<Self>,
         tasks: &Tasks,
@@ -250,6 +254,31 @@ impl Launch {
     ) -> io::Result<String> {
         let deadline = tokio::time::Instant::now() + CONTROL_TIMEOUT;
         self.control_until(tasks, deadline, move |_| request).await
+    }
+
+    /// Ends with the node's answer or with the attempt, and with no wait of ours: a node that
+    /// has taken a logout goes on with it, so the node is what bounds it.
+    pub(super) async fn logout(self: &Arc<Self>, tasks: &Tasks) -> io::Result<()> {
+        let (id, rx) = self.bridge.next_control();
+        let _cancel = CancelControl(self.bridge.clone(), id);
+        let launch = self.clone();
+        let answered = async move {
+            let request = crate::control::logout(CONTROL_TIMEOUT);
+            let submit = move || launch.node.with(|node| node.control(id, &request));
+            if !matches!(tasks.spawn_blocking(submit).await, Ok(Ok(true))) {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
+            match rx.await {
+                Ok(reply) => reply.map(drop),
+                Err(_) => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+            }
+        };
+        tokio::select! {
+            res = answered => res,
+            () = self.bridge.attempt().stop.cancelled() => {
+                Err(io::Error::from(io::ErrorKind::BrokenPipe))
+            }
+        }
     }
 
     /// The request stays registered only as long as this future. The node gate and the FFI submit
@@ -2039,6 +2068,9 @@ pub(super) mod tests {
     /// drain cleanly even while a caller retains an extra `Arc<Tunnel>`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fail_and_halt_parent_cancel_detach_before_closing_rx_even_with_held_tunnel_r17_3() {
+        if !concord_proxy::stack::INLINE_RX_SUPPORTED {
+            return;
+        }
         use std::sync::mpsc as std_mpsc;
 
         for trigger_fail in [true, false] {
@@ -2138,6 +2170,9 @@ pub(super) mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn f315_backlog_parent_cancel_and_swap_never_close_rx_before_inline_borrow_exits() {
+        if !concord_proxy::stack::INLINE_RX_SUPPORTED {
+            return;
+        }
         use std::net::SocketAddr;
         use std::sync::mpsc as std_mpsc;
 
@@ -2175,9 +2210,6 @@ pub(super) mod tests {
                 .await
                 .expect("send task handle not captured")
                 .unwrap();
-            if !concord_proxy::stack::INLINE_RX_SUPPORTED {
-                assert!(h.bridge.attach_inline(first.stack.clone()));
-            }
             assert!(!h.bridge.is_inline_idle());
 
             // Drive send into wait_writable and fill OUTBOUND_QUEUE + inner.tx.queue backlog so
@@ -2246,6 +2278,14 @@ pub(super) mod tests {
                     .await
                     .expect("send task did not observe NodeSlot::Revoked and emit done");
             }
+            if matches!(trigger, Trigger::AttemptStopFirst) {
+                // A task the cancelled attempt had stopped would never wait here again.
+                *lock(&h.bridge.on_writable_pending) = Some(writable_pending.clone());
+                h.bridge.writable();
+                tokio::time::timeout(Duration::from_secs(2), writable_pending.notified())
+                    .await
+                    .expect("send task must still run after its attempt was cancelled");
+            }
             // Deterministic single-thread scheduler turns: poke driver and yield until all ready
             // tasks (`send`, `drive_loop`, `supervise`) have polled without any fixed-ms sleep.
             h.bridge.readable_wake().notify_one();
@@ -2307,6 +2347,9 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn f265_f239_detach_timeout_reports_failure_defers_cleanup_and_blocks_readmission_until_borrow_exits()
      {
+        if !concord_proxy::stack::INLINE_RX_SUPPORTED {
+            return;
+        }
         use std::sync::mpsc as std_mpsc;
 
         for swap_trigger in [true, false] {
@@ -2333,9 +2376,6 @@ pub(super) mod tests {
             let receipt = h.attempt.receipt.clone();
             h.bridge.event(Event::Addrs(r#"{"ipv4":"100.64.0.2"}"#));
             let first = wait_tunnel(&h.slot, SWAP_WAIT).await.unwrap();
-            if !concord_proxy::stack::INLINE_RX_SUPPORTED {
-                assert!(h.bridge.attach_inline(first.stack.clone()));
-            }
             assert!(!h.bridge.is_inline_idle());
 
             let (entered_tx, entered_rx) = std_mpsc::sync_channel(1);

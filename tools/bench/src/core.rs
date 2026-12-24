@@ -124,10 +124,15 @@ impl CoreSpec {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let binary = dir.join(name);
         std::fs::write(&binary, &bytes).map_err(|e| e.to_string())?;
-        let library = path.with_file_name(concord_tsnet::LIBRARY_NAME);
-        if kind == Kind::Concord && library.exists() {
-            std::fs::copy(&library, dir.join(concord_tsnet::LIBRARY_NAME))
-                .map_err(|e| format!("{}: {e}", library.display()))?;
+        for file in [
+            concord_tsnet::LIBRARY_NAME,
+            concord_easytier_host::LIBRARY_NAME,
+        ] {
+            let library = path.with_file_name(file);
+            if kind == Kind::Concord && library.exists() {
+                std::fs::copy(&library, dir.join(file))
+                    .map_err(|e| format!("{}: {e}", library.display()))?;
+            }
         }
         #[cfg(unix)]
         {
@@ -285,6 +290,7 @@ pub struct Launch<'a> {
     /// Concord takes the TUN section as an overlay; mihomo reads it from the profile; sing-box gets its own.
     pub tun: Option<Value>,
     pub mitm: Option<Value>,
+    pub mesh: Option<Value>,
     /// The bench server's certificate, for a client that cannot skip verification.
     pub trust: Option<PathBuf>,
     pub mixed: u16,
@@ -293,6 +299,34 @@ pub struct Launch<'a> {
     pub probe: SocketAddr,
     pub entry: Entry,
     pub log_level: &'a str,
+}
+
+fn apply_params(launch: &Launch<'_>, profile: &Path) -> Value {
+    // The app's settings win over the profile's for these keys, as in the embedding app.
+    let mut overlay = json!({
+        "mixed-port": launch.mixed,
+        "allow-lan": false,
+        "log-level": launch.log_level,
+        "ipv6": false,
+        "find-process-mode": "off",
+    });
+    for (key, section) in [
+        ("tun", &launch.tun),
+        ("mitm", &launch.mitm),
+        ("mesh", &launch.mesh),
+    ] {
+        if let Some(section) = section {
+            overlay[key] = section.clone();
+        }
+    }
+    let path = profile.to_string_lossy();
+    // A baseline built before `source` reads `profile` and `overlay`; each core ignores the
+    // fields of the other.
+    json!({
+        "source": {"merged": {"path": path, "overlay": overlay}},
+        "profile": {"path": path},
+        "overlay": overlay,
+    })
 }
 
 pub struct Running {
@@ -394,25 +428,8 @@ impl Running {
                 let mut control = Control::open(endpoint.accept().await?, &text).await?;
                 let home = launch.home.to_string_lossy().into_owned();
                 control.call("core.init", json!({"home": home})).await?;
-                // The app's settings win over the profile's for these keys, as in the embedding app.
-                let mut overlay = json!({
-                    "mixed-port": launch.mixed,
-                    "allow-lan": false,
-                    "log-level": launch.log_level,
-                    "ipv6": false,
-                    "find-process-mode": "off",
-                });
-                if let Some(tun) = &launch.tun {
-                    overlay["tun"] = tun.clone();
-                }
-                if let Some(mitm) = &launch.mitm {
-                    overlay["mitm"] = mitm.clone();
-                }
                 control
-                    .call(
-                        "config.apply",
-                        json!({"profile": {"path": profile.to_string_lossy()}, "overlay": overlay}),
-                    )
+                    .call("config.apply", apply_params(&launch, &profile))
                     .await?;
                 control.call("engine.start", json!({})).await?;
                 setup = Some(started.elapsed());
@@ -575,6 +592,7 @@ mod tests {
             proxy,
             tun,
             mitm: None,
+            mesh: None,
             trust: trust.map(PathBuf::from),
             mixed: 4321,
             placement: Placement {
@@ -586,6 +604,63 @@ mod tests {
             probe: SocketAddr::from(([127, 0, 0, 1], 1)),
             entry: Entry::Tun,
         })
+    }
+
+    #[test]
+    fn the_tailscale_case_reaches_config_apply_as_an_enabled_mesh_overlay() {
+        let spec = CoreSpec {
+            name: "arm".into(),
+            kind: Kind::Concord,
+            role: Role::of(Kind::Concord, false),
+            source: String::new(),
+            binary: PathBuf::new(),
+            sha256: String::new(),
+            size: 0,
+            version: None,
+        };
+        let selected = crate::cases::find("tailscale").unwrap();
+        let mut case = crate::cases::build(selected, "10.9.0.2", 21_000, 0, Path::new("certs"));
+        case.proxy.as_mut().unwrap()["auth-key"] = json!("issued");
+        let launch = Launch {
+            spec: &spec,
+            home: PathBuf::new(),
+            profile: crate::cases::client_profile(&case, 4321, None, true),
+            proxy: case.proxy.clone(),
+            tun: None,
+            mitm: None,
+            mesh: crate::cases::mesh_section(&case),
+            trust: None,
+            mixed: 4321,
+            placement: Placement {
+                cpus: None,
+                netns: None,
+            },
+            log: PathBuf::new(),
+            log_level: "warning",
+            probe: SocketAddr::from(([127, 0, 0, 1], 1)),
+            entry: Entry::Socks(SocketAddr::from(([127, 0, 0, 1], 4321))),
+        };
+        assert!(launch.profile.contains("rules:\n  - MATCH,TAILSCALE\n"));
+        assert!(!launch.profile.contains("mesh"));
+        assert!(!launch.profile.contains("proxies"));
+        let params = apply_params(&launch, Path::new("profile.yaml"));
+        assert_eq!(params["profile"], json!({"path": "profile.yaml"}));
+        assert_eq!(
+            params["overlay"]["mesh"],
+            json!({"tailscale": {
+                "enable": true, "control-url": "http://10.9.0.2:21000", "auth-key": "issued",
+                "ephemeral": true, "accept-routes": true,
+            }})
+        );
+
+        let direct = crate::cases::find("direct").unwrap();
+        let direct = crate::cases::build(direct, "10.9.0.2", 21_000, 0, Path::new("certs"));
+        let without = Launch {
+            mesh: crate::cases::mesh_section(&direct),
+            ..launch
+        };
+        let params = apply_params(&without, Path::new("profile.yaml"));
+        assert!(params["overlay"].get("mesh").is_none());
     }
 
     #[test]

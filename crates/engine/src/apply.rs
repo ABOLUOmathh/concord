@@ -34,7 +34,6 @@ use tokio_util::sync::CancellationToken;
 use crate::engine::same_home;
 use crate::error::{Failure, GeoUpdateError, RuleLoadError};
 use crate::fake_ip_store::FakeIpStore;
-use crate::lan;
 use crate::ops::on_parse_stack;
 use crate::resources::{GeoUpdater, GeoUrls, Identity, RuleProviders, TunnelFetcher};
 use crate::route::RouteCounters;
@@ -230,14 +229,14 @@ pub(crate) fn listen_spec(general: &General) -> ListenSpec {
         tproxy_port: port(general.tproxy_port),
         allow_lan: general.allow_lan,
         bind_address: general.bind_address.clone(),
-        lan_allowed_ips: lan::cidrs(&general.lan_allowed_ips),
-        lan_disallowed_ips: lan::cidrs(&general.lan_disallowed_ips),
+        lan_allowed_ips: general.lan_allowed_ips.clone(),
+        lan_disallowed_ips: general.lan_disallowed_ips.clone(),
         authentication: general
             .authentication
             .iter()
             .map(|credential| (credential.user.clone(), credential.pass.clone()))
             .collect(),
-        skip_auth: lan::cidrs(&general.skip_auth_prefixes),
+        skip_auth: general.skip_auth_prefixes.clone(),
         tcp_keepalive: !keep_alive_disabled(general),
         keepalive_idle_secs: general.keep_alive_idle,
         keepalive_interval_secs: general.keep_alive_interval,
@@ -248,6 +247,8 @@ pub(crate) fn listen_spec(general: &General) -> ListenSpec {
 /// What one config needs for as long as it is in force.
 pub(crate) struct Applied {
     pub general: General,
+    /// The directory the profile serves under `/ui/`; only a core that owns its profile has one.
+    pub external_ui: Option<concord_platform::file_server::ServedDir>,
     pub ntp: NtpConfig,
     pub tun: TunConfig,
     pub tun_inet4: Option<Prefix>,
@@ -259,9 +260,14 @@ pub(crate) struct Applied {
     pub inbounds: crate::inbounds::Inbounds,
     pub inbound_tls: Option<Arc<dyn concord_inbound::TlsDialer>>,
     pub mesh: Option<concord_mesh::TailscaleSpec>,
+    /// The ports of the node's addresses that lead to the device's loopback.
+    pub peer_ports: concord_common::mesh::InboundPorts,
     pub stop: CancellationToken,
     /// What the listeners' servers keep across reloads; the next config builds from it.
     pub carried: crate::inbounds::Carried,
+    pub recipe: Option<Arc<crate::compose::InForce>>,
+    /// What patches set over the profile since it was accepted.
+    pub(crate) patch: crate::accepted::GeneralPatch,
 }
 
 /// A built config, not yet in force.
@@ -327,6 +333,8 @@ pub(crate) struct Shared {
     pub sockets: Arc<Sockets>,
     pub loopback: Option<Arc<LoopbackGuard>>,
     pub tunnel: Tunnel,
+    /// Takes what a node's peer ports admit. A mesh slot holds it weakly.
+    pub peer_handler: Arc<dyn concord_common::FlowHandler>,
     pub route: Arc<RouteCounters>,
     pub options: Arc<Options>,
     pub trust: TrustCache,
@@ -335,10 +343,10 @@ pub(crate) struct Shared {
     pub geo: Arc<GeoUpdater>,
     pub fetcher: Arc<TunnelFetcher>,
     /// Those of the config in force; the next config starts its rule sets from them.
-    pub rule_providers: ArcSwapOption<RuleProviders>,
+    pub rule_providers: Arc<ArcSwapOption<RuleProviders>>,
     pub dns_endpoint: Arc<ArcSwapOption<std::net::SocketAddr>>,
     pub fake_ip_store: Arc<FakeIpStore>,
-    pub android: bool,
+    pub host: crate::HostProfile,
     pub proxy_tasks: Arc<crate::proxy_tasks::ProxyTasks>,
     pub scripts: Arc<concord_common::scripts::ScriptSlot>,
     pub mesh: Arc<concord_mesh::Mesh>,
@@ -353,11 +361,17 @@ pub(crate) enum ApplyError {
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
+    Compose(crate::compose::ComposeError),
+    #[error(transparent)]
     Save(io::Error),
     #[error(transparent)]
     Parse(Failure),
     #[error(transparent)]
     Providers(#[from] RuleLoadError),
+    #[error(transparent)]
+    RouteSets(#[from] crate::tun::redirect::UnknownProvider),
+    #[error(transparent)]
+    Redirect(#[from] concord_tun::Refusal),
     #[error(transparent)]
     Rules(#[from] CompileError),
     #[error(transparent)]
@@ -373,6 +387,19 @@ pub(crate) enum ApplyError {
     Outbounds(#[from] GroupError),
     #[error(transparent)]
     OutboundsTask(tokio::task::JoinError),
+}
+
+impl ApplyError {
+    pub(crate) fn rejection(&self) -> crate::error::Rejection {
+        let ApplyError::Compose(err) = self else {
+            return Default::default();
+        };
+        crate::error::Rejection {
+            stage: Some(err.stage),
+            path: err.error.path.clone(),
+            line: err.error.line,
+        }
+    }
 }
 
 async fn compile_program(
@@ -437,6 +464,32 @@ pub(crate) fn capabilities() -> Capabilities {
     capabilities
 }
 
+fn rule_providers_of(
+    shared: &Shared,
+    home: &Arc<HomeDir>,
+    profile: &mut Profile,
+    store: &Arc<RuleSetStore>,
+) -> Result<Arc<RuleProviders>, ApplyError> {
+    let rule_providers = Arc::new(
+        RuleProviders::new(
+            std::mem::take(&mut profile.rule_providers),
+            store,
+            &shared.geo,
+            home.clone(),
+            shared.fetcher.clone(),
+            shared.events.clone(),
+            shared.route.clone(),
+        )?
+        .with_etag_support(profile.general.etag_support),
+    );
+    crate::tun::redirect::RouteSets::of(&profile.tun, Some(&rule_providers))?;
+    crate::tun::redirect::admit(&profile.tun, profile.general.routing_mark)?;
+    if let Some(previous) = shared.rule_providers.load().as_deref() {
+        rule_providers.carry_from(previous);
+    }
+    Ok(rule_providers)
+}
+
 /// Builds without touching anything in force, so a failure leaves the running
 /// config as it is until the caller decides what replaces it. The listeners carry on from
 /// `previous`, the config in force, only read.
@@ -455,18 +508,7 @@ pub(crate) async fn build(
     let globals = Globals::of(&profile, options, &trust, mesh_claims);
 
     let store = Arc::new(RuleSetStore::new());
-    let rule_providers = Arc::new(RuleProviders::new(
-        std::mem::take(&mut profile.rule_providers),
-        &store,
-        &shared.geo,
-        home.clone(),
-        shared.fetcher.clone(),
-        shared.events.clone(),
-        shared.route.clone(),
-    )?);
-    if let Some(previous) = shared.rule_providers.load().as_deref() {
-        rule_providers.carry_from(previous);
-    }
+    let rule_providers = rule_providers_of(shared, home, &mut profile, &store)?;
     let env = Arc::new(CompileEnv::new(shared.geo.store.clone(), store.clone()));
     let program = compile_program(shared, &globals, &mut profile, &env).await?;
 
@@ -487,6 +529,7 @@ pub(crate) async fn build(
         profile,
         selections.clone(),
         env,
+        dns.outside_mesh(),
         &trust,
         mesh_outbound,
         options.default_test_url(),
@@ -511,8 +554,8 @@ pub(crate) async fn build(
         live: LiveOptions {
             mode: profile.general.mode,
             find_process_mode: profile.general.find_process_mode,
-            ..LiveOptions::default()
         },
+        refuse_all: profile.refuse_all,
     });
     let (inbounds, carried) =
         build_inbounds(shared, previous, home, &trust, dns, &profile.inbounds);
@@ -528,13 +571,17 @@ pub(crate) async fn build(
         dns_listen_mark: profile.dns.listen_routing_mark,
         store_fake_ip: profile.store_fake_ip,
         sniffing: profile.sniffer.enable,
-        fell_back: false,
+        fell_back: profile.refuse_all,
         tun: profile.tun,
         ntp: profile.ntp,
         general: profile.general,
         mesh: mesh_spec,
+        external_ui: None,
+        peer_ports: Default::default(),
         stop: CancellationToken::new(),
         carried,
+        recipe: None,
+        patch: Default::default(),
     };
     Ok(Built {
         runtime,
@@ -543,7 +590,7 @@ pub(crate) async fn build(
         rule_providers,
         deferred_geo,
         warnings,
-        mitm: profile.mitm,
+        mitm: shared.host.mitm_section(profile.mitm),
         modules: profile.modules,
         trust,
         globals,
@@ -616,6 +663,7 @@ async fn build_dns(
             sock_opts: opts.clone(),
             ipv6: profile.general.ipv6,
             store_fake_ip: profile.store_fake_ip,
+            cache_entries: shared.host.resources.dns_cache_entries,
             tasks: shared.proxy_tasks.tasks(),
             scripts: shared.scripts.clone(),
             mesh: globals.mesh.clone(),
@@ -654,6 +702,7 @@ async fn build_outbounds(
     mut profile: Profile,
     selections: Arc<SelectionStore>,
     env_factory: EnvFactory,
+    outside_mesh: Arc<dyn concord_common::HostResolver>,
     trust: &Arc<TrustStore>,
     mesh_outbound: Option<Arc<dyn concord_common::Outbound>>,
     default_url: concord_common::TestUrl,
@@ -661,8 +710,13 @@ async fn build_outbounds(
     let clock = shared.clock.clone();
     let mut ctx = BuildCtx::new(trust.clone(), shared.proxy_tasks.tasks())
         .with_home(home.clone())
+        .with_outside_mesh(outside_mesh)
         .with_clock(Arc::new(move || clock.now()));
     ctx.loopback = shared.loopback.clone();
+    ctx.quic_windows = shared.host.resources.quic_windows;
+    ctx.naive_h2_windows = shared.host.resources.naive_h2_windows;
+    ctx.h2_windows = shared.host.resources.h2_windows;
+    ctx.tcp_buffers = shared.host.resources.tcp_buffers;
     let extra_builtins: Vec<_> = mesh_outbound.into_iter().collect();
     let deps = GroupDeps {
         selections,
@@ -677,6 +731,7 @@ async fn build_outbounds(
         tasks: ctx.tasks.clone(),
         factory: Arc::new(ProxyFactory::new(ctx, capabilities())),
         extra_builtins,
+        etag_support: profile.general.etag_support,
     };
     tokio::task::spawn_blocking(move || {
         let outbounds = Outbounds::build(&mut profile, deps)?;
@@ -695,9 +750,12 @@ fn user_agent(general: &General) -> String {
 }
 
 mod env;
+pub(crate) mod external_ui;
 mod profile;
 use env::{dial_env, stage_mesh, tailscale_spec};
-pub(crate) use profile::{Source, load, read_profile, save_profile};
+pub(crate) use profile::{
+    Read, Source, ToSave, host_text, load, profile_digest, read_profile, save_profile,
+};
 
 #[cfg(test)]
 mod tests {

@@ -134,6 +134,10 @@ impl Outbound for OpenVpn {
         &self.shared.info
     }
 
+    fn underlay(&self) -> concord_common::Underlay<'_> {
+        self.shared.egress.underlay()
+    }
+
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let shared = &self.shared;
         let tunnel = shared.tunnel(cx).await?;
@@ -206,9 +210,13 @@ pub(crate) fn build(
     opts: &OpenVpnOpts,
     ctx: &BuildCtx,
 ) -> Result<Arc<dyn Outbound>, BuildError> {
-    let config = Config::new(opts)?;
+    Ok(Arc::new(construct(def, opts, ctx)?))
+}
+
+fn construct(def: &ProxyDef, opts: &OpenVpnOpts, ctx: &BuildCtx) -> Result<OpenVpn, BuildError> {
+    let config = Config::new(opts, ctx.tcp_buffers)?;
     let egress = Egress::new(&def.name, &def.common);
-    Ok(Arc::new(OpenVpn {
+    Ok(OpenVpn {
         shared: Arc::new(Shared {
             info: egress.info(OutboundKind::OpenVpn, &opts.server, opts.port, true),
             egress,
@@ -216,5 +224,5 @@ pub(crate) fn build(
             slot: SessionSlot::default(),
             tasks: ctx.tasks.clone(),
         }),
-    }))
+    })
 }

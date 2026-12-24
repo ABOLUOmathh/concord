@@ -31,6 +31,9 @@ use tokio_util::sync::CancellationToken;
 pub(crate) use self::assoc::open_assoc;
 pub(crate) use self::batch::BatchRound;
 use self::batch::{flush_batch, forget_round_flow, is_staged, stage, take_round_flow};
+#[cfg(test)]
+use self::idle::UDP_IDLE;
+pub(crate) use self::idle::idle_for;
 pub(crate) use self::nat::{UdpNat, handle};
 #[cfg(test)]
 use self::recv::{adopt, receive_loop};
@@ -46,6 +49,7 @@ use crate::tcp::{failed_record, new_record, server_host};
 
 mod assoc;
 mod batch;
+mod idle;
 mod nat;
 pub use nat::ConnectionMemory;
 mod recv;
@@ -55,9 +59,9 @@ mod sweep;
 const ASSOCIATE_TIMEOUT: Duration = Duration::from_secs(5);
 /// mihomo's per-session sender holds 128 datagrams (`senderCapacity` in tunnel.go); a
 /// queued one keeps only its bytes.
-const PENDING_CAPACITY: usize = 128;
+pub(crate) const PENDING_CAPACITY: usize = 128;
 const OVERFLOW_CAPACITY: usize = 128;
-const MAX_FLOWS: usize = 16_384;
+pub(crate) const MAX_FLOWS: usize = 16_384;
 
 /// The source a NAT key holds: the client's address, or none where `conn` names the
 /// inbound connection, so the flows of a client whose address changes stay its own.
@@ -207,10 +211,12 @@ struct Flow {
     pending: Mutex<Pending>,
     sniffed: Notify,
     last_active: AtomicU32,
+    /// In sweep ticks.
+    idle: AtomicU32,
 }
 
 impl Flow {
-    fn new(now: u32, sniff: SniffState) -> Arc<Self> {
+    fn new(now: u32, sniff: SniffState, idle: Duration) -> Arc<Self> {
         Arc::new(Flow {
             phase: RwLock::new(FlowPhase::Setting),
             pending: Mutex::new(Pending {
@@ -219,6 +225,7 @@ impl Flow {
             }),
             sniffed: Notify::new(),
             last_active: AtomicU32::new(now),
+            idle: AtomicU32::new(idle::ticks(idle)),
         })
     }
 
@@ -406,6 +413,9 @@ struct Session {
     /// `None` once the session has retired in `UdpNat::end_session`, rejecting late bindings.
     flows: Mutex<Option<HashMap<FlowId, Weak<Flow>>>>,
     last_active: AtomicU32,
+    /// The longest `idle` of any flow ever bound to it, so it outlives each of them; until the
+    /// first binds, right after the session is made, the shortest any flow has.
+    idle: AtomicU32,
     overflow: Overflow,
     ended: AtomicBool,
     /// Woken when an adopted session ends, so its writer polls it once more and drops it.
@@ -492,6 +502,7 @@ pub(crate) mod tests {
     mod alloc;
     mod assoc;
     pub(crate) mod lifecycle;
+    mod quic_block;
 
     #[tokio::test]
     async fn a_flow_named_by_its_connection_follows_the_client_and_no_other_connection() {
@@ -551,6 +562,7 @@ pub(crate) mod tests {
         budgeted: bool,
         watched: AtomicUsize,
         probes: AtomicUsize,
+        target_sends: AtomicUsize,
     }
 
     impl Wire {
@@ -563,9 +575,10 @@ pub(crate) mod tests {
     }
 
     impl PacketSession for Wire {
-        fn poll_send(
+        fn poll_send_with(
             &self,
             cx: &mut Context<'_>,
+            _ticket: Option<&mut concord_common::waiters::Ticket>,
             pkt: &mut PacketBuf,
             _dst: &Address,
         ) -> Poll<io::Result<()>> {
@@ -580,6 +593,20 @@ pub(crate) mod tests {
             let sent = (pkt.headroom(), pkt.as_slice().to_vec());
             lock(&self.sent).push(sent);
             Poll::Ready(Ok(()))
+        }
+
+        fn poll_target_with(
+            &self,
+            cx: &mut Context<'_>,
+            ticket: Option<&mut concord_common::waiters::Ticket>,
+            pkt: &mut PacketBuf,
+            target: concord_common::packet::UdpTarget,
+        ) -> Poll<io::Result<()>> {
+            // Only a send future brings a ticket; the inline attempt does not.
+            if ticket.is_some() {
+                self.target_sends.fetch_add(1, Ordering::Relaxed);
+            }
+            self.poll_send_with(cx, ticket, pkt, &Address::Socket(target.addr))
         }
 
         fn poll_recv(
@@ -777,7 +804,8 @@ pub(crate) mod tests {
 
     pub(crate) fn inner() -> (Tunnel, Arc<Inner>) {
         let table = ConnTable::new(Arc::new(NullSink), crate::test_tasks());
-        let tunnel = Tunnel::new(table, LoopbackGuard::new(false), crate::test_tasks());
+        let tunnel =
+            Tunnel::with_udp_flows(table, LoopbackGuard::new(false), crate::test_tasks(), None);
         let inner = tunnel.inner().clone();
         (tunnel, inner)
     }
@@ -835,6 +863,7 @@ pub(crate) mod tests {
             restore: Restores::default(),
             flows: Mutex::new(Some(HashMap::new())),
             last_active: AtomicU32::new(0),
+            idle: AtomicU32::new(idle::ticks(UDP_IDLE)),
             overflow: Overflow::default(),
             ended: AtomicBool::new(false),
             replies: Mutex::new(None),
@@ -858,7 +887,29 @@ pub(crate) mod tests {
     }
 
     fn pending_flow() -> Arc<Flow> {
-        Flow::new(0, SniffState::Idle)
+        Flow::new(0, SniffState::Idle, UDP_IDLE)
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_holds_the_udp_flows_it_was_given() {
+        let tasks = crate::test_tasks();
+        let table = ConnTable::new(Arc::new(concord_common::NullSink), tasks.clone());
+        let tunnel = Tunnel::with_udp_flows(
+            table,
+            LoopbackGuard::new(false),
+            tasks,
+            std::num::NonZeroUsize::new(2),
+        );
+        let nat = &tunnel.inner().nat;
+        for port in 1..=5 {
+            let id = FlowId {
+                src: SocketAddr::from(([10, 0, 0, 2], port)),
+                conn: 0,
+                dst: target(),
+            };
+            let _ = nat.get_or_create_flow(id, pending_flow);
+            assert_eq!(nat.flows.len(), usize::from(port.min(2)));
+        }
     }
 
     #[test]
@@ -906,6 +957,7 @@ pub(crate) mod tests {
             }),
             sniffed: Notify::new(),
             last_active: AtomicU32::new(0),
+            idle: AtomicU32::new(idle::ticks(UDP_IDLE)),
         })
     }
 
@@ -994,6 +1046,30 @@ pub(crate) mod tests {
         .unwrap();
 
         assert_retired(&inner, &session, &wire);
+    }
+
+    #[tokio::test]
+    async fn a_queued_send_without_exit_permission_waits_in_the_sessions_own_future() {
+        let (_tunnel, inner) = inner();
+        let wire = Arc::new(Wire {
+            stall_once: AtomicBool::new(true),
+            ..Wire::default()
+        });
+        let session = session(&inner, wire.clone(), Arc::default());
+        let target = concord_common::packet::UdpTarget {
+            addr: socket_of(&target()),
+            exit: false,
+        };
+        super::session::send(&inner, &session, UdpPayload::Borrowed(b"x"), target);
+        timeout(Duration::from_secs(5), async {
+            while lock(&wire.sent).is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(wire.target_sends.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]

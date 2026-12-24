@@ -1,7 +1,8 @@
 //! `mesh`: the networks this device joins. Their traffic and names are theirs before any mode
 //! or rule is asked, so a network is not a proxy and has no place among `proxies`.
 
-use concord_common::mesh::TAILSCALE;
+use concord_common::mesh::{InboundPorts, PEERAPI_PORT, TAILSCALE};
+use serde_json::Value;
 
 use crate::Map;
 use crate::error::{ConfigError, Result};
@@ -10,6 +11,9 @@ use crate::lenient::Fields;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MeshConfig {
     pub tailscale: Option<TailscaleMesh>,
+    /// `tailscale.inbound` as written. Only a core that owns its profile reads it, so nothing
+    /// in it is refused before [`MeshConfig::inbound_ports`].
+    pub inbound: Value,
 }
 
 /// mihomo's tailscale node keys, less the ones only a proxy has (`name`, `udp`, `ip-version`).
@@ -31,14 +35,102 @@ pub struct TailscaleMesh {
 
 impl MeshConfig {
     pub fn read(map: &Map) -> Result<MeshConfig> {
+        let joins = Self::joins(map)?;
         let mut f = Fields::new(map, "mesh", false);
         let tailscale = match f.sub("tailscale")? {
-            Some(mut fields) => TailscaleMesh::read(&mut fields)?,
-            // Omitted, empty, or null `tailscale:` defaults `enable` to false and does not join.
+            Some(mut fields) => {
+                let mesh = TailscaleMesh::read(&mut fields)?;
+                joins.then_some(mesh)
+            }
             None => None,
         };
-        Ok(MeshConfig { tailscale })
+        let inbound = map
+            .get("tailscale")
+            .and_then(|tailscale| tailscale.get("inbound"))
+            .cloned()
+            .unwrap_or_default();
+        Ok(MeshConfig { tailscale, inbound })
     }
+
+    /// Whether `mesh` joins the tailnet, from `enable` alone, so that a field a patch has yet to
+    /// resolve leaves the answer as written. Omitted, empty or null `tailscale:` does not join.
+    pub(crate) fn joins(map: &Map) -> Result<bool> {
+        match Fields::new(map, "mesh", false).sub("tailscale")? {
+            Some(mut fields) => fields.boolean("enable"),
+            None => Ok(false),
+        }
+    }
+
+    pub fn inbound_ports(&self) -> Result<InboundPorts> {
+        let table = match &self.inbound {
+            Value::Null => return Ok(InboundPorts::default()),
+            Value::Object(table) => table,
+            _ => {
+                return Err(ConfigError::new(
+                    "'mesh.tailscale.inbound' must be a map of 'tcp' and 'udp' port lists",
+                ));
+            }
+        };
+        if let Some(key) = table
+            .keys()
+            .find(|key| !matches!(key.as_str(), "tcp" | "udp"))
+        {
+            return Err(ConfigError::new(format!(
+                "'mesh.tailscale.inbound' takes 'tcp' and 'udp', not {key:?}"
+            )));
+        }
+        let list = |key: &str| -> Result<Vec<i64>> {
+            let written = match table.get(key) {
+                None | Some(Value::Null) => return Ok(Vec::new()),
+                Some(Value::Array(ports)) => ports,
+                Some(_) => {
+                    return Err(ConfigError::new(format!(
+                        "'mesh.tailscale.inbound.{key}' must be a list of ports"
+                    )));
+                }
+            };
+            let port = |value: &Value| {
+                value.as_i64().ok_or_else(|| {
+                    ConfigError::new(format!(
+                        "'mesh.tailscale.inbound.{key}': {value} is not a port"
+                    ))
+                })
+            };
+            written.iter().map(port).collect()
+        };
+        inbound_table("mesh.tailscale.inbound", &list("tcp")?, &list("udp")?)
+    }
+}
+
+/// Checks a port table as a profile or a host wrote it, naming it `at` in what it refuses.
+pub fn inbound_table(at: &str, tcp: &[i64], udp: &[i64]) -> Result<InboundPorts> {
+    let read = |key: &str, ports: &[i64]| {
+        let mut read = std::collections::BTreeSet::new();
+        for &written in ports {
+            let port = u16::try_from(written).ok().filter(|port| *port != 0);
+            let Some(port) = port else {
+                return Err(ConfigError::new(format!(
+                    "'{at}.{key}': {written} is not a port from 1 to 65535"
+                )));
+            };
+            if !read.insert(port) {
+                return Err(ConfigError::new(format!(
+                    "'{at}.{key}' lists port {port} twice"
+                )));
+            }
+        }
+        Ok(read)
+    };
+    let ports = InboundPorts {
+        tcp: read("tcp", tcp)?,
+        udp: read("udp", udp)?,
+    };
+    if ports.tcp.contains(&PEERAPI_PORT) {
+        return Err(ConfigError::new(format!(
+            "'{at}.tcp': port {PEERAPI_PORT} is the node's own PeerAPI"
+        )));
+    }
+    Ok(ports)
 }
 
 /// Whether `url` is an http or https URL whose authority is a host and, at most, a port.
@@ -65,8 +157,7 @@ fn names_a_server(url: &str) -> bool {
 }
 
 impl TailscaleMesh {
-    fn read(f: &mut Fields<'_>) -> Result<Option<TailscaleMesh>> {
-        let enable = f.boolean("enable")?;
+    fn read(f: &mut Fields<'_>) -> Result<TailscaleMesh> {
         let mesh = TailscaleMesh {
             hostname: f.string("hostname")?,
             auth_key: f.string("auth-key")?,
@@ -99,7 +190,7 @@ impl TailscaleMesh {
                 "'mesh.tailscale.dialer-proxy' cannot be TAILSCALE: the tailnet cannot carry itself",
             ));
         }
-        Ok(enable.then_some(mesh))
+        Ok(mesh)
     }
 }
 
@@ -134,6 +225,57 @@ mod tests {
             .unwrap();
         assert_eq!(mesh, TailscaleMesh::default());
         assert!(!mesh.accept_routes && !mesh.ephemeral);
+    }
+
+    fn inbound(table: serde_json::Value) -> Result<InboundPorts> {
+        read(json!({"tailscale": {"enable": true, "inbound": table}}))
+            .unwrap()
+            .inbound_ports()
+    }
+
+    #[test]
+    fn a_profile_without_a_port_table_opens_nothing() {
+        for value in [
+            json!({}),
+            json!({"tailscale": {"enable": true}}),
+            json!({"tailscale": {"enable": true, "inbound": null}}),
+            json!({"tailscale": {"enable": true, "inbound": {}}}),
+            json!({"tailscale": {"enable": true, "inbound": {"tcp": [], "udp": null}}}),
+        ] {
+            let ports = read(value.clone()).unwrap().inbound_ports().unwrap();
+            assert!(ports.is_empty(), "{value}");
+        }
+    }
+
+    #[test]
+    fn tcp_and_udp_ports_are_listed_separately() {
+        let ports = inbound(json!({"tcp": [22, 3389], "udp": [3389, 65535, 1]})).unwrap();
+        assert_eq!(ports.tcp.into_iter().collect::<Vec<_>>(), [22, 3389]);
+        assert_eq!(ports.udp.into_iter().collect::<Vec<_>>(), [1, 3389, 65535]);
+    }
+
+    #[test]
+    fn a_port_table_that_is_wrong_anywhere_is_refused_whole() {
+        for bad in [
+            json!([22]),
+            json!({"tcp": 22}),
+            json!({"tcp": ["22"]}),
+            json!({"tcp": [22.5]}),
+            json!({"tcp": [0]}),
+            json!({"tcp": [65536]}),
+            json!({"udp": [-1]}),
+            json!({"tcp": [22, 22]}),
+            json!({"tcp": [22, 1]}),
+            json!({"tcp": [22], "sctp": [9]}),
+        ] {
+            assert!(inbound(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_port_table_does_not_stop_the_section_from_being_read() {
+        let mesh = read(json!({"tailscale": {"enable": true, "inbound": {"tcp": "no"}}}));
+        assert!(mesh.unwrap().tailscale.is_some());
     }
 
     #[test]

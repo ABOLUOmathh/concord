@@ -39,6 +39,10 @@ pub trait FlowSink: Send + Sync + 'static {
 
     fn tcp(&self, flow: FlowKey, stream: BoxStream);
 
+    fn redirected(&self, flow: FlowKey, stream: BoxStream) {
+        self.tcp(flow, stream);
+    }
+
     /// Called only inside [`udp_round`](Self::udp_round).
     fn udp(&self, flow: FlowKey, payload: &[u8], reply: &Arc<dyn UdpReply>);
 
@@ -95,6 +99,13 @@ impl FlowSink for HandlerSink {
         self.handler.handle_tcp(self.meta(&flow), stream);
     }
 
+    fn redirected(&self, flow: FlowKey, stream: BoxStream) {
+        let _owner = self.tasks.enter();
+        let mut meta = self.meta(&flow);
+        meta.inbound.kind = InboundKind::Redir;
+        self.handler.handle_tcp(meta, stream);
+    }
+
     fn udp(&self, flow: FlowKey, payload: &[u8], reply: &Arc<dyn UdpReply>) {
         let flow = UdpFlow {
             inbound: &self.inbound,
@@ -126,7 +137,7 @@ pub struct DnsConfig {
 #[derive(Clone)]
 pub struct StackOptions {
     pub mtu: usize,
-    pub max_tcp_flows: usize,
+    pub limits: crate::StackLimits,
     pub broadcast: Option<IpAddr>,
     pub udp_timeout: Duration,
     pub disable_icmp_forwarding: bool,
@@ -139,10 +150,9 @@ pub struct StackOptions {
 
 impl StackOptions {
     pub fn new(tasks: Tasks) -> Self {
-        let stack = concord_netstack::StackConfig::default();
         StackOptions {
             mtu: 1500,
-            max_tcp_flows: stack.max_connections,
+            limits: crate::StackLimits::default(),
             broadcast: None,
             udp_timeout: crate::options::UDP_TIMEOUT,
             disable_icmp_forwarding: false,
@@ -242,6 +252,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_redirected_connection_is_redir_traffic_of_the_tun_inbound() {
+        struct Seen(std::sync::Mutex<Option<FlowMeta>>);
+        impl FlowHandler for Seen {
+            fn handle_tcp(&self, meta: FlowMeta, _stream: BoxStream) {
+                *concord_common::sync::lock(&self.0) = Some(meta);
+            }
+            fn handle_udp(
+                &self,
+                _flow: UdpFlow<'_>,
+                _payload: UdpPayload<'_>,
+                _reply: &Arc<dyn UdpReply>,
+            ) {
+            }
+        }
+        let seen = Arc::new(Seen(std::sync::Mutex::new(None)));
+        let sink = HandlerSink::new(
+            seen.clone(),
+            "tun",
+            Tasks::current(Default::default(), Default::default()),
+        );
+        let (stream, _peer) = tokio::io::duplex(16);
+        sink.redirected(key(Network::Tcp), Box::new(stream));
+        let meta = concord_common::sync::lock(&seen.0).take().unwrap();
+        assert_eq!(meta.inbound.kind, InboundKind::Redir);
+        assert_eq!(&*meta.inbound.name, "tun");
+        assert_eq!(meta.dst, Address::Socket("1.1.1.1:443".parse().unwrap()));
+    }
+
+    #[tokio::test]
     async fn tcp_reports_the_destination_as_the_inbound_address_and_udp_none() {
         let sink = HandlerSink::new(
             Arc::new(Idle),
@@ -253,7 +292,7 @@ mod tests {
         assert_eq!(sink.meta(&key(Network::Udp)).inbound.addr, None);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_host)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn handler_dispatch_retains_the_callers_runtime() {
         struct Probe(

@@ -4,6 +4,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use tokio_util::sync::CancellationToken;
+
 use crate::addr::Address;
 use crate::meta::{FlowMeta, UdpFlow};
 use crate::packet::{SendFuture, UdpPayload};
@@ -11,6 +13,23 @@ use crate::stream::BoxStream;
 
 pub trait FlowHandler: Send + Sync + 'static {
     fn handle_tcp(&self, meta: FlowMeta, stream: BoxStream);
+
+    /// [`handle_tcp`](Self::handle_tcp) for a flow that serves one request: it is routed and
+    /// relayed the same way, half-closes included, and the dial and the relay also end once
+    /// `scope` is cancelled, however its peers hold their halves.
+    fn handle_tcp_scoped(&self, meta: FlowMeta, stream: BoxStream, _scope: CancellationToken) {
+        self.handle_tcp(meta, stream);
+    }
+
+    /// [`handle_tcp`](Self::handle_tcp) for a flow whose client waits to hear whether it
+    /// connects; the default only hands the flow to `handle_tcp`. `stream` answers success on
+    /// its first read, write or flush, so a handler that dials first does none of these until
+    /// the dial is done. For a stream it could not connect, it refuses `answer` with the dial's
+    /// error and then shuts `stream` down, which sends the refusal while no reply has begun; a
+    /// stream dropped instead only closes.
+    fn handle_tcp_answering(&self, meta: FlowMeta, stream: BoxStream, _answer: Box<dyn Answer>) {
+        self.handle_tcp(meta, stream);
+    }
 
     /// `reply` is borrowed: a handler clones it only when it keeps a different one.
     fn handle_udp(&self, flow: UdpFlow<'_>, payload: UdpPayload<'_>, reply: &Arc<dyn UdpReply>);
@@ -33,6 +52,18 @@ pub trait FlowHandler: Send + Sync + 'static {
     fn open_udp_assoc(&self) -> Option<Arc<dyn UdpAssoc>> {
         None
     }
+
+    /// Relays `stream` to exactly `meta.dst`, a socket address, from a socket of the device's
+    /// own: no name, rule, sniffer, interceptor or joined network changes where it goes. The
+    /// dial and the relay both end once `scope` is cancelled. A handler that carries no such
+    /// flow drops the stream.
+    fn handle_tcp_fixed(&self, _meta: FlowMeta, _stream: BoxStream, _scope: CancellationToken) {}
+
+    /// The UDP counterpart of [`handle_tcp_fixed`](Self::handle_tcp_fixed): every flow handed
+    /// to the association goes to its own `dst`, and only that address answers it.
+    fn open_udp_assoc_fixed(&self) -> Option<Arc<dyn UdpAssoc>> {
+        None
+    }
 }
 
 /// Dedicated UDP association handle bound to one inbound association (such as SOCKS5 UDP
@@ -48,6 +79,12 @@ pub trait UdpAssoc: Send + Sync + 'static {
 
 /// Puts the echo reply for one request on the device.
 pub type IcmpAnswer = Box<dyn FnOnce() + Send>;
+
+/// What an inbound tells its client when the flow it handed off cannot connect, as a SOCKS5
+/// reply code (sing `protocol/socks/lazy.go`).
+pub trait Answer: Send + 'static {
+    fn refuse(&self, err: &io::Error);
+}
 
 pub trait UdpReply: Send + Sync + 'static {
     /// `from` is the address the application sent to, restored from fake-ip.

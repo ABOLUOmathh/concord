@@ -36,10 +36,17 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
         &["concord-common", "concord-config"],
     ),
     ("concord-platform", Opt::Inherit, &["concord-common"]),
+    ("concord-dylib", Opt::Inherit, &["concord-platform"]),
+    ("concord-easytier-abi", Opt::Inherit, &[]),
+    (
+        "concord-easytier-host",
+        Opt::Inherit,
+        &["concord-dylib", "concord-easytier-abi", "concord-platform"],
+    ),
     (
         "concord-tsnet",
         Opt::Inherit,
-        &["concord-common", "concord-platform"],
+        &["concord-common", "concord-dylib", "concord-platform"],
     ),
     (
         "concord-net",
@@ -75,6 +82,7 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
         &[
             "concord-common",
             "concord-config",
+            "concord-easytier-host",
             "concord-net",
             "concord-tls",
             "concord-transport",
@@ -199,12 +207,35 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
     (
         "concord-ffi",
         Opt::Inherit,
-        &["concord-api", "concord-common", "concord-rpc"],
+        &[
+            "concord-api",
+            "concord-common",
+            "concord-inbound",
+            "concord-ipc",
+            "concord-rpc",
+        ],
+    ),
+    (
+        "concord-embed",
+        Opt::Inherit,
+        &[
+            "concord-api",
+            "concord-controller",
+            "concord-engine",
+            "concord-ffi",
+            "concord-platform",
+            "concord-rpc",
+        ],
     ),
     ("concord-test-support", Opt::Inherit, &[]),
 ];
 
-const BINS: &[&str] = &["concord-desktop", "concord-android"];
+const BINS: &[&str] = &[
+    "concord-desktop",
+    "concord-android",
+    "concord-ios",
+    "concord-ohos",
+];
 
 /// Third-party packages a crate must not reach through its normal dependencies,
 /// resolved for that crate alone so features other crates turn on do not hide it.

@@ -2,13 +2,16 @@ mod allocations;
 mod build;
 mod delays;
 mod dialing;
+mod etag;
 mod groups;
 mod providers;
 mod public_suffix;
 mod selection_alg;
 mod smart;
 mod smart_clock;
+mod smart_latency;
 mod smart_wire;
+mod stale_probe;
 mod views;
 
 use std::collections::HashMap;
@@ -202,14 +205,14 @@ impl NodeFactory for FakeFactory {
     fn build_map(
         &self,
         map: &Map<String, Value>,
-        parsed: &mut dyn FnMut(&ProxyDef),
+        parsed: &mut dyn FnMut(&mut ProxyDef),
     ) -> Result<Built, String> {
         match parse_proxy(map, &Capabilities::full()).map_err(|err| err.to_string())? {
             ProxyParse::Quarantined { name, kind, reason } => {
                 Ok(Built::Quarantined { name, kind, reason })
             }
-            ProxyParse::Ok(def) => {
-                parsed(&def);
+            ProxyParse::Ok(mut def) => {
+                parsed(&mut def);
                 Ok(Built::Node(
                     self.build_def(&def).map_err(|err| err.message)?,
                 ))
@@ -224,6 +227,7 @@ type PublishHook = Box<dyn Fn(&CoreEvent) + Send>;
 pub struct Events {
     pub seen: Mutex<Vec<CoreEvent>>,
     on_publish: Mutex<Option<PublishHook>>,
+    on_enqueue: Mutex<Option<PublishHook>>,
 }
 
 impl EventSink for Events {
@@ -237,9 +241,20 @@ impl EventSink for Events {
         }
         lock(&self.seen).push(event);
     }
+
+    fn enqueue<'a>(&'a self, event: CoreEvent) -> Box<dyn FnOnce() + Send + 'a> {
+        if let Some(hook) = lock(&self.on_enqueue).as_ref() {
+            hook(&event);
+        }
+        Box::new(move || self.publish(event))
+    }
 }
 
 impl Events {
+    pub fn on_enqueue(&self, hook: impl Fn(&CoreEvent) + Send + 'static) {
+        *lock(&self.on_enqueue) = Some(Box::new(hook));
+    }
+
     pub fn on_publish(&self, hook: impl Fn(&CoreEvent) + Send + 'static) {
         *lock(&self.on_publish) = Some(Box::new(hook));
     }
@@ -278,10 +293,13 @@ impl Events {
 }
 
 #[derive(Default)]
-pub struct Moves(pub AtomicUsize);
+pub struct Moves(pub AtomicUsize, Mutex<Option<Box<dyn Fn() + Send>>>);
 
 impl RouteMoved for Moves {
     fn moved(&self) {
+        if let Some(hook) = lock(&self.1).as_ref() {
+            hook();
+        }
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -292,14 +310,31 @@ impl Moves {
     }
 }
 
+type TimeoutHook = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 pub struct Defaults {
     pub unified: AtomicBool,
+    on_delay_timeout: Mutex<Option<TimeoutHook>>,
+}
+
+impl Defaults {
+    pub fn once_on_delay_timeout(&self, hook: impl FnOnce() + Send + 'static) {
+        *lock(&self.on_delay_timeout) = Some(Box::new(hook));
+    }
 }
 
 impl TestDefaults for Defaults {
     fn unified_delay(&self) -> bool {
         self.unified.load(Ordering::SeqCst)
+    }
+
+    fn delay_timeout(&self) -> Option<Duration> {
+        let hook = lock(&self.on_delay_timeout).take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        None
     }
 }
 
@@ -324,6 +359,9 @@ type Reply = Result<(u16, Vec<(String, String)>, FakeBody), FetchError>;
 pub struct FakeFetcher {
     pub replies: Mutex<HashMap<String, Reply>>,
     pub requests: Mutex<Vec<(String, Option<String>)>>,
+    pub conditions: Mutex<Vec<Option<String>>>,
+    /// Answers taken in turn before `replies`.
+    pub queued: Mutex<std::collections::VecDeque<Reply>>,
 }
 
 impl FakeFetcher {
@@ -348,6 +386,20 @@ impl FakeFetcher {
         held
     }
 
+    pub fn queue(&self, status: u16, headers: &[(&str, &str)], body: &str) {
+        let headers = headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        lock(&self.queued).push_back(Ok((status, headers, FakeBody::Bytes(body.into()))));
+    }
+
+    pub fn queue_held(&self, status: u16) -> Arc<Held> {
+        let held = Arc::<Held>::default();
+        lock(&self.queued).push_back(Ok((status, Vec::new(), FakeBody::Held(held.clone()))));
+        held
+    }
+
     pub fn serve_repeated(&self, url: &str, status: u16, byte: u8, len: u64) {
         lock(&self.replies).insert(
             url.to_string(),
@@ -366,7 +418,14 @@ impl Fetcher for FakeFetcher {
         use tokio::io::AsyncWriteExt as _;
 
         lock(&self.requests).push((request.url.clone(), request.via_proxy.clone()));
-        let reply = lock(&self.replies).get(&request.url).cloned();
+        let condition = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("if-none-match"))
+            .map(|(_, value)| value.clone());
+        lock(&self.conditions).push(condition);
+        let queued = lock(&self.queued).pop_front();
+        let reply = queued.or_else(|| lock(&self.replies).get(&request.url).cloned());
         match reply {
             Some(Ok((status, headers, FakeBody::Bytes(body)))) => {
                 sink.write_all(&body).await.map_err(FetchError::from_io)?;
@@ -579,6 +638,7 @@ impl Rig {
             factory,
             extra_builtins: Vec::new(),
             tasks,
+            etag_support: profile.general.etag_support,
         };
         let out = Outbounds::build(&mut profile.clone(), deps)?;
         Ok(Rig {

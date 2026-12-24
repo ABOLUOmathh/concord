@@ -53,18 +53,32 @@ pub struct GunClient {
     dial: DialFn,
     pool: Mutex<Vec<Arc<ClientSlot>>>,
     tasks: Tasks,
+    windows: Option<concord_common::H2WindowLimit>,
 }
 
 impl GunClient {
     /// `dial` returns a stream ready for HTTP/2: TCP, then TLS offering `h2` when the
     /// node uses TLS. Reuse `tls_dial` for the TLS case.
-    pub fn new(opts: GrpcOptions, dial: DialFn, tasks: Tasks) -> Arc<GunClient> {
+    pub fn with_windows(
+        opts: GrpcOptions,
+        dial: DialFn,
+        tasks: Tasks,
+        windows: Option<concord_common::H2WindowLimit>,
+    ) -> Arc<GunClient> {
         Arc::new(GunClient {
             opts,
             dial,
             pool: Mutex::new(Vec::new()),
             tasks,
+            windows,
         })
+    }
+
+    pub(crate) fn reset_sessions(&self) {
+        let pooled = std::mem::take(&mut *lock(&self.pool));
+        for slot in pooled {
+            slot.close();
+        }
     }
 
     fn default_pool(&self) -> bool {
@@ -107,7 +121,7 @@ impl GunClient {
         let interval = Duration::from_secs(u64::from(self.opts.ping_interval));
         slot.ready_sender_for(
             &self.dial,
-            &crate::h2io::client_builder(),
+            &crate::h2io::client_builder_within(self.windows),
             &self.tasks,
             Some(interval),
             scope,

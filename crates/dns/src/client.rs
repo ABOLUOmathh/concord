@@ -128,6 +128,41 @@ where
     }
 }
 
+/// `easytier://node`: the node answers from its overlay, as mihomo's `easyTierDNSClient` asks
+/// the outbound registered under that name.
+pub(crate) struct NodeClient {
+    node: String,
+    shared: Arc<crate::dialer::Shared>,
+}
+
+impl NodeClient {
+    pub(crate) fn new(node: &str, shared: Arc<crate::dialer::Shared>) -> Self {
+        NodeClient {
+            node: node.to_string(),
+            shared,
+        }
+    }
+}
+
+#[async_trait]
+impl Client for NodeClient {
+    async fn exchange(&self, req: &Message, cx: Cx) -> io::Result<Message> {
+        let dialer = self
+            .shared
+            .dialer
+            .upgrade()
+            .ok_or_else(|| io::Error::other("the tunnel is gone"))?
+            .begin();
+        let query = encode(req)?;
+        let reply = by_deadline(cx, dialer.exchange_node(&self.node, &query)).await?;
+        decode(&reply)
+    }
+
+    fn address(&self) -> String {
+        format!("easytier://{}", self.node)
+    }
+}
+
 pub(crate) struct RcodeClient {
     rcode: hickory_proto::op::ResponseCode,
     address: String,
@@ -250,10 +285,7 @@ impl EcsClient {
                 .map(|addr| (addr, if addr.is_ipv4() { 32 } else { 128 })),
         };
         let Some((addr, bits)) = parsed else {
-            tracing::warn!(
-                "DNS [{}] config with invalid ecs: not an address or prefix",
-                inner.address()
-            );
+            tracing::warn!("DNS [{}] config with invalid ecs: {text}", inner.address());
             return inner;
         };
         Arc::new(EcsClient {

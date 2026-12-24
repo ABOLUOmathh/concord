@@ -70,6 +70,7 @@ pub struct ProbeResult {
     pub body: String,
     pub url: String,
     pub chains: Vec<String>,
+    pub route: Option<String>,
     pub error: Option<ProbeError>,
     pub message: String,
     pub core_epoch: u64,
@@ -160,6 +161,7 @@ struct Head {
     url: Url,
     body: Incoming,
     chains: Vec<String>,
+    route: Option<String>,
     _sender: http1::SendRequest<Full<Bytes>>,
 }
 
@@ -195,6 +197,7 @@ impl Prober {
                 body: fetched.body,
                 url: fetched.url,
                 chains: fetched.chains,
+                route: fetched.route,
                 headers: fetched.headers,
                 ..result
             },
@@ -231,6 +234,7 @@ impl Prober {
             body: String::from_utf8_lossy(&body).into_owned(),
             url,
             chains: head.chains,
+            route: head.route,
             headers: head.headers,
         })
     }
@@ -242,7 +246,7 @@ impl Prober {
         let mut body = Bytes::from(req.body.clone());
         let mut hops = 0;
         loop {
-            let (sender, response, chains) = self
+            let (sender, response, chains, route) = self
                 .round_trip(ctx, &req.proxy, &hop, &method, &headers, &body)
                 .await?;
             let (parts, incoming) = response.into_parts();
@@ -258,6 +262,7 @@ impl Prober {
                     url: hop.url,
                     body: incoming,
                     chains,
+                    route: route.filter(|_| hops == 0),
                     _sender: sender,
                 });
             };
@@ -297,10 +302,15 @@ impl Prober {
             http1::SendRequest<Full<Bytes>>,
             Response<Incoming>,
             Vec<String>,
+            Option<String>,
         ),
         Fail,
     > {
-        let Dialed { stream, chains } = self.dial(proxy, &hop.target.address()).await?;
+        let Dialed {
+            stream,
+            chains,
+            route,
+        } = self.dial(proxy, &hop.target.address()).await?;
         let io: BoxStream = if hop.target.tls {
             let connector = TlsConnector::new(
                 TlsOptions {
@@ -348,7 +358,7 @@ impl Prober {
             );
         }
         let response = sender.send_request(request).await.map_err(Fail::failed)?;
-        Ok((sender, response, chains))
+        Ok((sender, response, chains, route))
     }
 
     async fn dial(&self, proxy: &str, address: &Address) -> Result<Dialed, Fail> {
@@ -366,6 +376,7 @@ struct Fetched {
     body: String,
     url: String,
     chains: Vec<String>,
+    route: Option<String>,
     headers: HeaderMap,
 }
 

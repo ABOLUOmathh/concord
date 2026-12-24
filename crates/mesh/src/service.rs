@@ -14,7 +14,6 @@ use concord_common::mesh::{MeshClaims, MeshState, NameClaim};
 use concord_common::mesh::{MeshControl, MeshPing, MeshStatus, TAILSCALE};
 use concord_common::sync::lock;
 use concord_common::{IpVersion, Outbound, OutboundInfo, OutboundKind, Tasks};
-#[cfg(test)]
 use concord_config::mesh::TailscaleMesh;
 use concord_platform::Platform;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, watch};
@@ -35,7 +34,7 @@ use crate::service_start::{StartTask, run_start, tsnet_starter};
 #[cfg(test)]
 use crate::service_start::{load_library_with, node_config};
 use crate::slot::{
-    ApplyResult, ClosingTarget, CommitTarget, DirReceipts, ExitReason, GenerationEnv,
+    ApplyResult, ClosingTarget, CommitTarget, DirReceipts, ExitReason, GenerationEnv, Inbound,
     SameSlotDecision, SlotDeferred, SlotEvent, StartLease, StartRequest, TailnetSlot,
     TeardownEvent,
 };
@@ -135,6 +134,7 @@ enum CommitPrep {
 pub struct MeshPlan {
     mesh: Arc<Mesh>,
     goal: ReconcileGoal,
+    inbound: Option<Inbound>,
     _right: OwnedMutexGuard<()>,
 }
 
@@ -143,14 +143,25 @@ pub struct MeshPlan {
 pub struct Stale;
 
 impl MeshPlan {
+    /// The port table the goal's node admits once applied. Without one the node keeps the
+    /// table its slot has, which for a new slot is none.
+    #[must_use]
+    pub fn with_inbound(mut self, inbound: Inbound) -> Self {
+        self.inbound = Some(inbound);
+        self
+    }
+
     pub fn apply(self) -> Committed {
+        let inbound = self.inbound;
         match self.goal {
             ReconcileGoal::Clear => self.mesh.clear(),
             ReconcileGoal::ConfigureStopped(spec) => {
-                self.mesh.commit_candidate(spec, CommitTarget::Stopped)
+                self.mesh
+                    .commit_candidate(spec, CommitTarget::Stopped, inbound)
             }
             ReconcileGoal::EnsureRunning(spec) => {
-                self.mesh.commit_candidate(spec, CommitTarget::Running)
+                self.mesh
+                    .commit_candidate(spec, CommitTarget::Running, inbound)
             }
             ReconcileGoal::StartCurrent => self.mesh.start_current(),
         }
@@ -229,6 +240,7 @@ impl Mesh {
         Ok(MeshPlan {
             mesh: Arc::clone(self),
             goal,
+            inbound: None,
             _right: right,
         })
     }
@@ -307,7 +319,12 @@ impl Mesh {
     }
 
     /// Either reuse the current slot or declare teardown for its active attempt.
-    fn prepare_candidate_commit(&self, spec: &TailscaleSpec, target: CommitTarget) -> CommitPrep {
+    fn prepare_candidate_commit(
+        &self,
+        spec: &TailscaleSpec,
+        target: CommitTarget,
+        inbound: Option<&Inbound>,
+    ) -> CommitPrep {
         let current = self.lock_current();
         let Some(prev) = current.spec.as_ref() else {
             return CommitPrep::KeepSlot(None);
@@ -331,6 +348,9 @@ impl Mesh {
                 unreachable!("only a commit retires a slot, and the plan holds the commit right")
             }
             SameSlotDecision::Kept => {
+                if let Some(inbound) = inbound {
+                    spec.slot().set_inbound(Some(inbound.clone()));
+                }
                 self.commit_active(current, Some(spec.clone()), []);
                 CommitPrep::Applied
             }
@@ -339,8 +359,13 @@ impl Mesh {
         }
     }
 
-    fn commit_candidate(self: &Arc<Self>, spec: TailscaleSpec, target: CommitTarget) -> Committed {
-        let prepared = self.prepare_candidate_commit(&spec, target);
+    fn commit_candidate(
+        self: &Arc<Self>,
+        spec: TailscaleSpec,
+        target: CommitTarget,
+        inbound: Option<Inbound>,
+    ) -> Committed {
+        let prepared = self.prepare_candidate_commit(&spec, target, inbound.as_ref());
         match &prepared {
             CommitPrep::Applied => return Committed::Applied,
             CommitPrep::RetireSlot { attempt, .. } | CommitPrep::KeepSlot(attempt) => {
@@ -351,6 +376,9 @@ impl Mesh {
         }
 
         let current = self.lock_current();
+        if let Some(inbound) = inbound {
+            spec.slot().set_inbound(Some(inbound));
+        }
         let mut deferreds = Vec::new();
         if let CommitPrep::RetireSlot { slot, .. } = &prepared {
             let (frozen, deferred) = slot.retire_deferred();
@@ -540,9 +568,11 @@ impl Mesh {
         self.drained().await;
     }
 
-    fn outbound_for(&self, slot: TailnetSlot) -> Arc<dyn Outbound> {
+    fn outbound_for(&self, slot: TailnetSlot, config: &TailscaleMesh) -> Arc<dyn Outbound> {
         Arc::new(TailscaleOutbound {
             slot,
+            dialer_proxy: (!config.dialer_proxy.is_empty())
+                .then(|| Arc::from(config.dialer_proxy.as_str())),
             platform: self.platform.clone(),
             info: OutboundInfo {
                 name: Arc::from(TAILSCALE),
@@ -614,12 +644,29 @@ impl MeshControl for Mesh {
             .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::BrokenPipe)))
     }
 
+    /// The commit right stays with a task of its own until the node has answered or is gone,
+    /// however long the caller waits: a plan admitted before that would open ports for the
+    /// login that is going away.
     async fn logout(&self) -> io::Result<()> {
-        let (_, launch) = self.inner.active.load().controllable()?;
-        launch
-            .control(&self.tasks, crate::control::LOGOUT.into())
-            .await?;
-        Ok(())
+        let right = Arc::clone(&self.inner.commit_right).lock_owned().await;
+        let slot = self.inner.active.load_full();
+        let (_, launch) = slot.controllable()?;
+        slot.set_inbound(None);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tasks = self.tasks.clone();
+        self.tasks.spawn_detached(async move {
+            let _right = right;
+            let res = launch.logout(&tasks).await;
+            if res.is_ok() {
+                launch.leave_run();
+            }
+            let _ = tx.send(res);
+        });
+        match tokio::time::timeout(concord_common::mesh::CONTROL_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+            Err(_) => Err(io::Error::from(io::ErrorKind::TimedOut)),
+        }
     }
 
     async fn login(&self) -> io::Result<()> {
@@ -661,6 +708,8 @@ mod tests {
     use crate::slot_view::{ClaimsState, ExitReason, NameVerdict};
     use crate::testing::{login_ready, test_env, test_platform};
 
+    mod inbound;
+
     fn base_config(ephemeral: bool) -> TailscaleMesh {
         TailscaleMesh {
             hostname: "laptop".into(),
@@ -690,6 +739,41 @@ mod tests {
             .await
             .unwrap();
         staged.token.into_spec(test_env(), SockOpts::default())
+    }
+
+    #[tokio::test]
+    async fn the_outbound_names_what_carries_the_node() {
+        use concord_common::outbound::Underlay;
+
+        let mesh = Mesh::new(
+            test_platform(),
+            Tasks::current(Default::default(), Default::default()),
+        );
+        for (dialer_proxy, underlay) in [("", Underlay::Device), ("hop", Underlay::Policy("hop"))] {
+            let config = TailscaleMesh {
+                dialer_proxy: dialer_proxy.into(),
+                ..base_config(true)
+            };
+            let staged = mesh
+                .stage(&config, Path::new("/tmp/ts-state"), &[], None)
+                .await
+                .unwrap();
+            assert_eq!(staged.outbound.underlay(), underlay);
+        }
+    }
+
+    async fn sample_staged(mesh: &Arc<Mesh>) -> (TailscaleSpec, Arc<dyn Outbound>) {
+        let staged = mesh
+            .stage(
+                &base_config(true),
+                Path::new("/tmp/ts-state"),
+                &[vec![1, 2, 3]],
+                None,
+            )
+            .await
+            .unwrap();
+        let spec = staged.token.into_spec(test_env(), SockOpts::default());
+        (spec, staged.outbound)
     }
 
     async fn sample_spec(mesh: &Arc<Mesh>, ephemeral: bool) -> TailscaleSpec {
@@ -867,7 +951,7 @@ mod tests {
             test_platform(),
             Tasks::current(Default::default(), Default::default()),
         );
-        let spec = sample_spec(&mesh, true).await;
+        let (spec, outbound) = sample_staged(&mesh).await;
         assert_eq!(
             mesh.reconcile(ReconcileGoal::ConfigureStopped(spec)).await,
             ReconcileOutcome::Applied
@@ -876,8 +960,7 @@ mod tests {
         assert!(!mesh.running());
         let env = test_env();
         let cx = DialCx::new(&env, Initiator::Direct, None);
-        let err = mesh
-            .outbound()
+        let err = outbound
             .connect(&cx, &Address::new("100.64.0.2", 80))
             .await
             .err()
@@ -924,7 +1007,7 @@ mod tests {
         });
 
         let mesh = Mesh::with_starter(test_platform(), tracked.tasks.clone(), starter);
-        let spec = sample_spec(&mesh, true).await;
+        let (spec, outbound) = sample_staged(&mesh).await;
         assert_eq!(
             mesh.reconcile(ReconcileGoal::EnsureRunning(spec)).await,
             ReconcileOutcome::Applied
@@ -937,14 +1020,13 @@ mod tests {
         .await
         .unwrap();
 
-        let outbound = mesh.outbound();
         let env = test_env();
         let cx = DialCx::new(&env, Initiator::Direct, None);
 
         let tailnet_dst = Address::Socket("100.64.0.2:53".parse().unwrap());
         let session = outbound.associate(&cx, &tailnet_dst).await.unwrap();
         let mut pkt = PacketBuf::from_slice(b"hi");
-        poll_fn(|c| session.poll_send(c, &mut pkt, &tailnet_dst))
+        poll_fn(|c| session.poll_send_with(c, None, &mut pkt, &tailnet_dst))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -957,13 +1039,13 @@ mod tests {
         let sent_after_peer = sent_packets.load(Ordering::SeqCst);
 
         let outside_dst = Address::Socket("198.51.100.9:53".parse().unwrap());
-        let err = poll_fn(|c| session.poll_send(c, &mut pkt, &outside_dst))
+        let err = poll_fn(|c| session.poll_send_with(c, None, &mut pkt, &outside_dst))
             .await
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AddrNotAvailable);
 
         let split_dst = Address::new("svc.corp.example", 443);
-        let udp_split_err = poll_fn(|c| session.poll_send(c, &mut pkt, &split_dst))
+        let udp_split_err = poll_fn(|c| session.poll_send_with(c, None, &mut pkt, &split_dst))
             .await
             .unwrap_err();
         assert_eq!(udp_split_err.kind(), io::ErrorKind::AddrNotAvailable);
@@ -1015,10 +1097,10 @@ mod tests {
             .unwrap()
             .event(Event::Netmap(&with_exit));
 
-        poll_fn(|c| session.poll_send(c, &mut pkt, &outside_dst))
+        poll_fn(|c| session.poll_send_with(c, None, &mut pkt, &outside_dst))
             .await
             .unwrap();
-        poll_fn(|c| session.poll_send(c, &mut pkt, &split_dst))
+        poll_fn(|c| session.poll_send_with(c, None, &mut pkt, &split_dst))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -1633,7 +1715,27 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         );
-        let dir = TempDir(std::env::temp_dir().join(unique));
+        let cwd = std::env::current_dir().unwrap();
+        // A relative path can only name a directory on the working directory's drive, and a
+        // Windows runner may keep its temporary directory on another drive than the checkout.
+        let volume = |path: &Path| match path.components().next() {
+            Some(std::path::Component::Prefix(prefix)) => {
+                Some(prefix.as_os_str().to_ascii_uppercase())
+            }
+            _ => None,
+        };
+        let base = [
+            std::env::temp_dir(),
+            std::env::current_exe()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .to_path_buf(),
+        ]
+        .into_iter()
+        .find(|base| volume(base) == volume(&cwd))
+        .expect("neither the temporary directory nor the test binary is on the cwd's drive");
+        let dir = TempDir(base.join(unique));
         let real_home = dir.0.join("real-home");
         std::fs::create_dir_all(&real_home).unwrap();
         #[cfg(unix)]
@@ -1647,7 +1749,6 @@ mod tests {
 
         let alias_state = alias_home.join("ts-state");
         let canon_state = std::fs::canonicalize(&real_home).unwrap().join("ts-state");
-        let cwd = std::env::current_dir().unwrap();
         let rel_state = {
             let mut rel = PathBuf::new();
             for _ in cwd.components().filter(|c| {
@@ -4622,9 +4723,10 @@ mod tests {
         assert_eq!(launch.pending_control_count(), 0);
 
         {
-            let mut fut = std::pin::pin!(mesh.logout());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            let mut fut = std::pin::pin!(mesh.ping(Ipv4Addr::LOCALHOST.into(), deadline));
             tokio::select! {
-                _ = &mut fut => panic!("logout stub never replies"),
+                _ = &mut fut => panic!("ping stub never replies"),
                 _ = entered.notified() => {}
             }
             assert_eq!(launch.pending_control_count(), 1);
@@ -5041,6 +5143,192 @@ mod tests {
         .unwrap();
         assert!(mesh.inner.active.load().same_slot(&slot_b));
         assert!(mesh.inner.active.load().view().generation > gen_mid);
+
+        mesh.stop().await;
+        tracked.token.cancel();
+        tracked.tracker.close();
+        tracked.tracker.wait().await;
+    }
+
+    #[tokio::test]
+    async fn mesh_control_one_receiver_is_told_of_a_failed_start_and_of_the_retry() {
+        use crate::launch::tests::{MockNode, MockState};
+
+        async fn reaches(
+            mesh: &Mesh,
+            changes: &mut watch::Receiver<u64>,
+            state: MeshState,
+        ) -> MeshStatus {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    changes.borrow_and_update();
+                    let status = mesh.status().await;
+                    if status.state == state {
+                        return status;
+                    }
+                    changes.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("no change announced {state:?}"))
+        }
+
+        let tracked = crate::testing::Tracked::new();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let bridges: Arc<Mutex<Vec<Arc<crate::tunnel::Bridge>>>> = Arc::default();
+        let (gate_cb, bridges_cb) = (gate.clone(), bridges.clone());
+        let starter: NodeStarter = Arc::new(move |start, tasks, _cancel| {
+            let (gate, starts, bridges) = (gate_cb.clone(), starts.clone(), bridges_cb.clone());
+            Box::pin(async move {
+                gate.acquire().await.unwrap().forget();
+                if starts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(io::Error::other("the first start fails"));
+                }
+                let (launch, bridge) = Launch::spawn_with(start, &tasks, |_| {
+                    Ok(ManagedNode::Mock(MockNode {
+                        state: Arc::new(MockState::default()),
+                        rx_taken: false,
+                    }))
+                })?;
+                lock(&bridges).push(bridge);
+                Ok(launch)
+            })
+        });
+
+        let mesh = Mesh::with_starter(test_platform(), tracked.tasks.clone(), starter);
+        let mut changes = mesh.changes();
+        assert_eq!(mesh.status().await.state, MeshState::Stopped);
+
+        let spec = sample_spec(&mesh, true).await;
+        assert_eq!(
+            mesh.reconcile(ReconcileGoal::EnsureRunning(spec)).await,
+            ReconcileOutcome::Applied
+        );
+        assert!(changes.has_changed().unwrap());
+        reaches(&mesh, &mut changes, MeshState::Starting).await;
+
+        gate.add_permits(1);
+        let failed = reaches(&mesh, &mut changes, MeshState::Failed).await;
+        assert!(failed.error.contains("the first start fails"), "{failed:?}");
+
+        assert_eq!(
+            mesh.reconcile(ReconcileGoal::StartCurrent).await,
+            ReconcileOutcome::Applied
+        );
+        assert!(changes.has_changed().unwrap());
+        reaches(&mesh, &mut changes, MeshState::Starting).await;
+
+        gate.add_permits(1);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while lock(&bridges).is_empty() || !mesh.inner.active.load().is_phase_running() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        changes.borrow_and_update();
+        let bridge = lock(&bridges)[0].clone();
+        bridge.event(Event::Addrs(r#"{"ipv4":"100.64.0.1"}"#));
+        bridge.event(Event::Netmap(r#"{"state":"Running","self":{"id":"s"}}"#));
+        reaches(&mesh, &mut changes, MeshState::Running).await;
+
+        mesh.stop().await;
+        tracked.token.cancel();
+        tracked.tracker.close();
+        tracked.tracker.wait().await;
+    }
+
+    #[tokio::test]
+    async fn mesh_control_exit_node_writes_reach_the_node_one_at_a_time_in_call_order() {
+        use crate::launch::tests::{MockNode, MockState};
+
+        type HeldRequest = (Arc<crate::tunnel::Bridge>, u64);
+
+        let tracked = crate::testing::Tracked::new();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let held: Arc<Mutex<Option<HeldRequest>>> = Arc::default();
+        let entered = Arc::new(Notify::new());
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (seen_cb, held_cb, entered_cb) = (seen.clone(), held.clone(), entered.clone());
+        let starter: NodeStarter = Arc::new(move |start, tasks, _cancel| {
+            let (seen, held, entered) = (seen_cb.clone(), held_cb.clone(), entered_cb.clone());
+            let release = release_rx.clone();
+            Box::pin(async move {
+                let (launch, bridge) = Launch::spawn_with(start, &tasks, |bridge| {
+                    let state = Arc::new(MockState::default());
+                    let b = bridge.clone();
+                    *lock(&state.on_control) = Some(Box::new(move |id, req| {
+                        lock(&seen).push(req.to_string());
+                        if req.contains("exit-1") {
+                            *lock(&held) = Some((b.clone(), id));
+                            entered.notify_one();
+                            // Keeps the submitting task in the tracker while the test counts.
+                            let _ = lock(&release).recv();
+                        } else {
+                            b.control_reply(id, Ok("{}"));
+                        }
+                        true
+                    }));
+                    Ok(ManagedNode::Mock(MockNode {
+                        state,
+                        rx_taken: false,
+                    }))
+                })?;
+                bridge.event(Event::Netmap(r#"{"state":"Running","self":{"id":"s"}}"#));
+                Ok(launch)
+            })
+        });
+
+        let mesh = Mesh::with_starter(test_platform(), tracked.tasks.clone(), starter);
+        let spec = sample_spec(&mesh, true).await;
+        assert_eq!(
+            mesh.reconcile(ReconcileGoal::EnsureRunning(spec)).await,
+            ReconcileOutcome::Applied
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while mesh.inner.active.load().controllable().is_err() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let writes = || {
+            let seen = lock(&seen);
+            seen.iter()
+                .filter_map(|req| ["exit-1", "exit-2"].into_iter().find(|w| req.contains(*w)))
+                .collect::<Vec<_>>()
+        };
+
+        let first = tokio::spawn({
+            let mesh = mesh.clone();
+            async move { mesh.set_exit_node("exit-1").await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        let mut second = mesh.set_exit_node("exit-2");
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        // A write is registered as it is admitted, before its task first runs.
+        let registered = tracked.tracker.len();
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(
+            tracked.tracker.len(),
+            registered,
+            "the second write did not wait"
+        );
+        assert_eq!(writes(), ["exit-1"]);
+        release.send(()).unwrap();
+
+        let (bridge, id) = lock(&held).take().unwrap();
+        bridge.control_reply(id, Ok("{}"));
+        first.await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), second)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(writes(), ["exit-1", "exit-2"]);
 
         mesh.stop().await;
         tracked.token.cancel();

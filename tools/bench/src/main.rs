@@ -14,6 +14,7 @@ mod awake;
 mod cases;
 mod control;
 mod core;
+mod duplex;
 mod env;
 mod fresh;
 mod gost;
@@ -27,6 +28,7 @@ mod netstat;
 mod openvpn;
 mod origin;
 mod pace;
+mod peers;
 mod plan;
 mod probe;
 mod report;
@@ -84,7 +86,7 @@ enum Command {
     List,
     #[command(hide = true)]
     #[command(
-        about = "Serve the origin. With --base-port its ports are fixed (source, sink, echo, crr, udp in order), for a harness on another machine."
+        about = "Serve the origin. With --base-port its ports are fixed (source, sink, echo, crr, udp, https, http, duplex in order), for a harness on another machine."
     )]
     Origin {
         #[arg(long)]
@@ -129,12 +131,8 @@ struct RunArgs {
         help = "OpenVPN 2.6 `openvpn` binary, serving the openvpn and openvpn-tcp cases."
     )]
     openvpn: Option<PathBuf>,
-    #[arg(
-        long,
-        env = "CONCORD_TAILSCALE",
-        help = "Directory with headscale, tailscale and tailscaled, serving the tailscale case."
-    )]
-    tailscale: Option<PathBuf>,
+    #[command(flatten)]
+    peers: peers::Tools,
     #[arg(
         long,
         default_value = "error",
@@ -746,7 +744,7 @@ fn run(args: RunArgs) -> Result<bool, String> {
         mihomo,
         sing_box: args.sing_box,
         openvpn: args.openvpn,
-        tailscale: args.tailscale,
+        peers: args.peers,
         core_log: args.core_log,
         cpus,
         netns,
@@ -780,5 +778,5 @@ fn run(args: RunArgs) -> Result<bool, String> {
         out.join("report.md").display(),
         out.join("results.json").display()
     );
-    outcome.map(|()| true)
+    outcome.map(|()| results.verdict())
 }

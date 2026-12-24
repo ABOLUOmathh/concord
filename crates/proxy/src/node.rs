@@ -7,7 +7,7 @@ use concord_common::{
     OutboundKind, PacketSession, SockOpts, Tasks,
 };
 use concord_config::proxy::{CommonOpts, IpVersionPref, ProxyDef};
-use concord_net::dial_stream;
+use concord_net::{dial_each, dial_stream};
 use concord_tls::{TlsConn, TlsConnector};
 use concord_transport::{DialScope, TransportStack};
 
@@ -79,6 +79,13 @@ impl Egress {
         self.version
     }
 
+    pub(crate) fn underlay(&self) -> concord_common::Underlay<'_> {
+        match self.via {
+            Some(_) => concord_common::Underlay::Dialer,
+            None => concord_common::Underlay::Own,
+        }
+    }
+
     pub(crate) fn is_via(&self) -> bool {
         self.via.is_some()
     }
@@ -139,6 +146,29 @@ impl Egress {
         let stream = dial_stream(&proxy_cx, server, self.version, &self.sock_opts(cx.env)).await?;
         cx.mark(ConnStep::Connected);
         Ok(stream)
+    }
+}
+
+impl Egress {
+    /// `dial` from the device's own socket. `admits` sees each endpoint as the socket will, with
+    /// `dialer-ip4p-convert` already applied.
+    pub(crate) async fn dial_device(
+        &self,
+        cx: &DialCx<'_>,
+        server: SocketAddr,
+        admits: impl Fn(SocketAddr) -> io::Result<()>,
+    ) -> io::Result<BoxStream> {
+        let opts = self.sock_opts(cx.env);
+        let (opts, sockets) = (&opts, &cx.env.sockets);
+        dial_each(cx, &Address::Socket(server), self.version, |addr| {
+            let endpoint = sockets.ip4p(addr);
+            let admitted = admits(endpoint);
+            async move {
+                admitted?;
+                sockets.connect_endpoint(endpoint, opts).await
+            }
+        })
+        .await
     }
 }
 

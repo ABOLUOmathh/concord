@@ -16,7 +16,7 @@ pub fn build_outbound(def: &ProxyDef, ctx: &BuildCtx) -> Result<Arc<dyn Outbound
         return Ok(outbound);
     }
     match def.smux.as_ref().filter(|smux| smux.enabled) {
-        Some(smux) => crate::smux::wrap(outbound, smux, &ctx.tasks),
+        Some(smux) => crate::smux::wrap(outbound, smux, &ctx.tasks, ctx.h2_windows),
         None => Ok(outbound),
     }
 }
@@ -57,5 +57,6 @@ fn build_kind(def: &ProxyDef, ctx: &BuildCtx) -> Result<Arc<dyn Outbound>, Build
         ProxyKind::Ssh(opts) => crate::ssh::build(def, opts, ctx),
         ProxyKind::ShadowQuic(opts) => crate::shadowquic::build(def, opts, ctx),
         ProxyKind::Mieru(opts) => crate::mieru::build(def, opts, ctx),
+        ProxyKind::EasyTier(opts) => crate::easytier::build(def, opts, ctx),
     }
 }

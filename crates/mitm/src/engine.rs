@@ -25,7 +25,9 @@ use crate::clienthello::{Alpn, ClientHello, Peeker, RECORD_TYPE_HANDSHAKE, peek_
 use crate::config::Config;
 use crate::cron::LocalClock;
 use crate::leave::{Authorization, Section};
-use crate::limits::{JqGate, PRESSURE_NO_SCRIPTS, PRESSURE_RELAY, Pressure, ScriptPool};
+use crate::limits::{
+    JqGate, PRESSURE_NO_SCRIPTS, PRESSURE_RELAY, Pressure, ScriptPermit, ScriptPool,
+};
 use crate::script::{Script, ScriptError, ScriptHost, ScriptInvocation, ScriptResult};
 use crate::session::{Scheme, Session};
 use crate::target::{HTTP_PORT, HTTPS_PORT};
@@ -116,12 +118,8 @@ impl Drop for SessionSlot {
     }
 }
 
-pub(crate) fn domain_of(flow: &InterceptFlow) -> &str {
-    flow.host.as_deref().unwrap_or_default()
-}
-
 pub(crate) fn host_of(flow: &InterceptFlow) -> String {
-    match (domain_of(flow), flow.dst_ip) {
+    match (flow.domain(), flow.dst_ip) {
         ("", Some(ip)) => ip.to_string(),
         (domain, _) => domain.to_string(),
     }
@@ -216,7 +214,7 @@ impl Core {
         }
         let hosts = &self.config.hosts;
         let port = flow.port;
-        let domain = domain_of(flow);
+        let domain = flow.domain();
         if port == HTTP_PORT && (self.config.plain_http || self.shared.dialer.reads_http(flow)) {
             return match (domain, flow.dst_ip) {
                 ("", Some(ip)) => {
@@ -230,7 +228,7 @@ impl Core {
             return false;
         }
         if !domain.is_empty() {
-            return if flow.sniffed {
+            return if flow.name.is_sniffed() {
                 hosts.matches_sniffed(domain, port)
             } else {
                 hosts.matches(domain, port)
@@ -254,8 +252,8 @@ impl Core {
         {
             return false;
         }
-        let (None, Some(ip)) = (&flow.host, flow.dst_ip) else {
-            return self.config.hosts.matches(domain_of(flow), flow.port);
+        let (None, Some(ip)) = (flow.name.rule(), flow.dst_ip) else {
+            return self.config.hosts.matches(flow.domain(), flow.port);
         };
         let key = (ip, flow.port);
         let cached = lock(&self.quic).get(&key);
@@ -310,7 +308,7 @@ impl Core {
         &self,
         script: &Script,
         mut invocation: ScriptInvocation,
-    ) -> Result<ScriptResult, ScriptError> {
+    ) -> Result<(ScriptResult, Arc<ScriptPermit>), ScriptError> {
         let deadline = Instant::now() + script.timeout;
         let Some(slot) = self.shared.script_pool.enter(script.timeout).await else {
             return Err(ScriptError("every script slot stayed taken".to_string()));
@@ -325,7 +323,8 @@ impl Core {
         invocation.full_header = script.full_header;
         invocation.max_body_size = self.config.limits.max_body_size;
         invocation.memory_limit = slot.memory_limit();
-        invocation.permit = Some(slot);
+        let slot = Arc::new(slot);
+        invocation.permit = Some(slot.clone());
         invocation.input_pool = Some(self.shared.bodies.clone());
         invocation.trust = Some(self.trust.clone());
         let events = self.shared.events.clone();
@@ -338,7 +337,8 @@ impl Core {
             }
         }));
         match timeout_at(deadline, script.program.run(invocation)).await {
-            Ok(result) => result,
+            // The slot bounds what was returned until the caller has taken it.
+            Ok(result) => result.map(|result| (result, slot)),
             Err(_) => Err(ScriptError("the script ran out of time".to_string())),
         }
     }
@@ -436,10 +436,7 @@ impl MitmEngine {
         let server_name = if hello.server_name.is_empty() {
             host_of(&flow)
         } else {
-            if domain_of(&flow).is_empty() {
-                flow.host = Some(hello.server_name.as_str().into());
-                flow.sniffed = true;
-            }
+            flow.name.sniff_unnamed(&hello.server_name);
             hello.server_name.clone()
         };
         if !core.config.hosts.matches_sniffed(&server_name, flow.port) {

@@ -41,14 +41,8 @@ const fn tiers(
 }
 
 /// What each picks in mihomo has no counterpart here: whether GEOIP reads `GeoIP.dat` instead of the
-/// mmdb, how much of a `.dat` file stays in memory, how a geosite list is matched, and whether a
-/// download is skipped on an unchanged ETag.
-const TOP_INERT: &[&str] = &[
-    "geodata-mode",
-    "geodata-loader",
-    "geosite-matcher",
-    "etag-support",
-];
+/// mmdb, how much of a `.dat` file stays in memory, and how a geosite list is matched.
+const TOP_INERT: &[&str] = &["geodata-mode", "geodata-loader", "geosite-matcher"];
 
 /// Where mihomo fetches `GeoIP.dat` for `geodata-mode`.
 const GEOX_INERT: &[&str] = &["geoip"];
@@ -155,6 +149,7 @@ pub const TOP_T0: &[&str] = &[
     "keep-alive-interval",
     "disable-keep-alive",
     "global-ua",
+    "etag-support",
     "proxies",
     "proxy-groups",
     "proxy-providers",
@@ -182,6 +177,8 @@ pub const TOP_T1: &[&str] = &[
     "external-controller",
     "secret",
     "external-controller-cors",
+    "external-ui",
+    "external-ui-name",
     "bind-address",
     "lan-allowed-ips",
     "lan-disallowed-ips",
@@ -205,9 +202,7 @@ pub const TOP_T2: &[&str] = &[
     "external-controller-unix",
     "external-controller-tls",
     "external-controller-routing-mark",
-    "external-ui",
     "external-ui-url",
-    "external-ui-name",
     "external-doh-server",
     "global-client-fingerprint",
     "lgbm-auto-update",
@@ -226,7 +221,6 @@ pub const DNS_T0: &[&str] = &[
     "direct-nameserver-follow-policy",
     "use-hosts",
     "use-system-hosts",
-    "append-system",
     "respect-rules",
     "fake-ip-range",
     "fake-ip-filter",
@@ -270,6 +264,8 @@ pub const TUN_T1: &[&str] = &[
     "gso",
     "include-interface",
     "exclude-interface",
+    "include-mac-address",
+    "exclude-mac-address",
     "include-uid",
     "exclude-uid",
     "exclude-src-port",
@@ -278,6 +274,12 @@ pub const TUN_T1: &[&str] = &[
     "inet6-route-address",
     "inet4-route-exclude-address",
     "inet6-route-exclude-address",
+    "auto-redirect",
+    "auto-redirect-input-mark",
+    "auto-redirect-output-mark",
+    "auto-redirect-iproute2-fallback-rule-index",
+    "route-address-set",
+    "route-exclude-address-set",
 ];
 
 pub const TUN_T2: &[&str] = &[
@@ -285,13 +287,7 @@ pub const TUN_T2: &[&str] = &[
     "inet6-address",
     "iproute2-table-index",
     "iproute2-rule-index",
-    "auto-redirect",
-    "auto-redirect-input-mark",
-    "auto-redirect-output-mark",
-    "auto-redirect-iproute2-fallback-rule-index",
     "loopback-address",
-    "route-address-set",
-    "route-exclude-address-set",
     "include-uid-range",
     "exclude-uid-range",
     "exclude-src-port-range",
@@ -299,8 +295,6 @@ pub const TUN_T2: &[&str] = &[
     "include-android-user",
     "include-package",
     "exclude-package",
-    "include-mac-address",
-    "exclude-mac-address",
     "endpoint-independent-nat",
     "icmp-timeout",
     "file-descriptor",
@@ -338,6 +332,7 @@ pub const MESH_TAILSCALE_KEYS: &[&str] = &[
     "dialer-proxy",
     "interface-name",
     "routing-mark",
+    "inbound",
 ];
 
 pub const NTP_KEYS: &[&str] = &[
@@ -379,6 +374,7 @@ pub fn general_defaults() -> Map {
         "tcp-concurrent": false,
         "find-process-mode": "strict",
         "global-ua": DEFAULT_GLOBAL_UA,
+        "etag-support": true,
         "keep-alive-idle": 0,
         "keep-alive-interval": 0,
         "disable-keep-alive": false,
@@ -578,6 +574,33 @@ pub fn mesh_tailscale_defaults() -> Map {
     into_map(json!({
         "enable": false,
     }))
+}
+
+pub(crate) fn default_at<'a>(mut path: impl Iterator<Item = &'a str>) -> Option<Value> {
+    let value = match path.next()? {
+        "dns" => dns_defaults(),
+        "tun" => tun_defaults(),
+        "sniffer" => sniffer_defaults(),
+        "ntp" => ntp_defaults(),
+        "geox-url" => geox_defaults(),
+        "profile" => profile_defaults(),
+        "experimental" => experimental_defaults(),
+        "tls" => tls_defaults(),
+        "mitm" => mitm_defaults(),
+        "mesh" => {
+            if path.next()? != "tailscale" {
+                return None;
+            }
+            mesh_tailscale_defaults()
+        }
+        key if path.next().is_none() => return general_defaults().remove(key),
+        _ => return None,
+    };
+    let mut node = Value::Object(value);
+    for key in path {
+        node = node.as_object_mut()?.remove(key)?;
+    }
+    Some(node)
 }
 
 fn into_map(value: Value) -> Map {

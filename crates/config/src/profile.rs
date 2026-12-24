@@ -133,10 +133,6 @@ impl Profile {
     pub fn warnings(&self) -> Vec<Warning> {
         self.report.read(self.platform)
     }
-
-    pub fn is_quarantined(&self, name: &str) -> bool {
-        self.quarantined_names.contains(name)
-    }
 }
 
 pub fn load(bytes: &[u8], options: &LoadOptions) -> Result<Profile> {
@@ -155,15 +151,24 @@ struct Names {
     reserved: HashSet<String>,
 }
 
+/// The outbounds a profile names without defining them: the built-in ones, and TAILSCALE while
+/// the profile joins the tailnet.
+pub(crate) fn undefined_outbounds(tailnet: bool) -> HashSet<String> {
+    let mut known: HashSet<String> = builtin::names()
+        .filter(|name| *name != "GLOBAL")
+        .map(str::to_string)
+        .collect();
+    if tailnet {
+        known.insert(concord_common::mesh::TAILSCALE.to_string());
+    }
+    known
+}
+
 impl Names {
     fn initial(mesh: &MeshConfig) -> Names {
-        let mut known: HashSet<String> = builtin::names()
-            .filter(|name| *name != "GLOBAL")
-            .map(str::to_string)
-            .collect();
+        let known = undefined_outbounds(mesh.tailscale.is_some());
         let mut reserved = HashSet::new();
         if mesh.tailscale.is_some() {
-            known.insert(concord_common::mesh::TAILSCALE.to_string());
             reserved.insert(concord_common::mesh::TAILSCALE.to_string());
         }
         Names {
@@ -518,12 +523,12 @@ fn note_ignored_sections(raw: &RawConfig, report: &mut LoadReport) {
 pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let mut report = std::mem::take(&mut raw.report);
     let mut modules = crate::mitm::modules::read(&mut raw, &options.modules);
-    let (general, general_notes) = General::read(&raw.general)?;
-    let (dns, dns_notes) =
-        DnsConfig::read(&raw.dns, general.ipv6).map_err(|err| err.within("dns"))?;
-    let tun = crate::tun::load(&raw, &mut report).map_err(|err| err.within("tun"))?;
-    let sniffer = SnifferConfig::from_map(&raw.sniffer).map_err(|err| err.within("sniffer"))?;
-    let (ntp, ntp_notes) = NtpConfig::read(&raw.ntp)?;
+    let shapes = raw.take_shapes()?;
+    let (general, general_notes) = shapes.general;
+    let (dns, dns_notes) = shapes.dns.build(general.ipv6)?;
+    let tun = crate::tun::load(&raw, shapes.tun, options.platform, &mut report)?;
+    let sniffer = shapes.sniffer.build()?;
+    let (ntp, ntp_notes) = shapes.ntp.build()?;
     let notes = [general_notes, dns_notes, ntp_notes].concat();
     report.report_ignored("", &notes);
     let geo = GeoConfig::from_map(&raw.geox_url)?;
@@ -641,7 +646,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let (rules, sub_rules) =
         checked_rules(rules, &raw.lines.rules, &mut modules, &ctx, &mut report)?;
     check_fake_ip_filter(&dns, &provider_names)?;
-    let inbounds = crate::listener::from_general(&raw.general, options.platform, &mut report)?;
+    let inbounds = crate::listener::from_general(raw.general(), options.platform, &mut report)?;
     crate::listener::check_refs(&inbounds, &names.known, &names.quarantined, &sub_rules)?;
 
     Ok(privileged_port::close_in(Profile {
@@ -746,7 +751,7 @@ rules:
         let text = "\
 proxies:
   - {name: a, type: socks5, server: 127.0.0.1, port: 1080}
-  - {name: ts, type: easytier}
+  - {name: ts, type: zerotier}
   - {name: kcp, type: vmess, server: x, port: 1, uuid: u, cipher: auto, network: mkcp}
 proxy-groups:
   - {name: mixed, type: select, proxies: [a, ts]}
@@ -757,7 +762,9 @@ rules:
         let profile = load_text(text).unwrap();
         assert_eq!(profile.proxies.len(), 1);
         assert_eq!(profile.quarantined.len(), 2);
-        assert!(profile.is_quarantined("ts") && profile.is_quarantined("kcp"));
+        assert!(
+            profile.quarantined_names.contains("ts") && profile.quarantined_names.contains("kcp")
+        );
         assert_eq!(profile.groups[0].proxies, ["a"]);
         assert_eq!(profile.refused_groups, ["only"]);
         assert_eq!(profile.rules.get(0), Some("MATCH,ts"));
@@ -821,11 +828,11 @@ rules:
             ),
             (
                 "dns: {default-nameserver: [1.1.1.1, dns.google]}\n",
-                "dns.default-nameserver[1]: default nameserver should be pure IP",
+                "dns.default-nameserver[1]: default nameserver should be pure IP: dns.google",
             ),
             (
                 "dns: {default-nameserver: ['https://dns.google/secret-token']}\n",
-                "dns.default-nameserver[0]: default nameserver should be pure IP",
+                "dns.default-nameserver[0]: default nameserver should be pure IP: https://dns.google/secret-token",
             ),
             ("dns: {fake-ip-range: x}\n", "dns.fake-ip-range: "),
             (
@@ -848,14 +855,12 @@ rules:
 
     #[test]
     fn a_dns_server_of_a_node_set_aside_is_skipped_and_a_list_of_only_those_answers_refused() {
-        for (first, second) in [("et", "easytier"), ("ts", "tailscale")] {
-            a_node_dns_server_is_skipped(first, second);
-        }
+        a_node_dns_server_is_skipped("ts", "tailscale");
     }
 
     #[test]
     fn a_default_nameserver_of_a_node_set_aside_is_skipped_and_the_rest_must_be_addresses() {
-        for scheme in ["ts", "tailscale", "et"] {
+        for scheme in ["ts", "tailscale"] {
             let dns =
                 |servers: &str| load_text(&format!("dns:\n  default-nameserver: [{servers}]\n"));
             let mixed = dns(&format!("'{scheme}://192.0.2.1', 'udp://192.0.2.53'")).unwrap();
@@ -875,7 +880,8 @@ rules:
             assert_eq!(only.dns.default_nameserver[0].scheme, refused, "{scheme}");
 
             let named = dns(&format!("'{scheme}://192.0.2.1', 'udp://ns.example'")).unwrap_err();
-            let expected = "dns.default-nameserver[1]: default nameserver should be pure IP";
+            let expected =
+                "dns.default-nameserver[1]: default nameserver should be pure IP: udp://ns.example";
             assert!(named.message().contains(expected), "{named}");
         }
     }
@@ -955,13 +961,19 @@ rules:
     #[test]
     fn profile_load_checks_a_sub_rule_chain_with_shared_successors() {
         let mut yaml = String::from("sub-rules:\n");
-        for index in 0..12 {
+        // Every level names the next twice: walked once per path, this would not end.
+        for index in 0..64 {
             let next = index + 1;
             let rule = format!("\"SUB-RULE,(DOMAIN,example.com),sub-{next}\"");
             yaml.push_str(&format!("  sub-{index}: [{rule}, {rule}]\n"));
         }
-        yaml.push_str("  sub-12: ['MATCH,DIRECT']\nrules: ['MATCH,DIRECT']\n");
-        assert!(load_text(&yaml).is_ok());
+        yaml.push_str("  sub-64: ['MATCH,DIRECT']\nrules: ['MATCH,DIRECT']\n");
+        let (done, loaded) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(load_text(&yaml).is_ok()));
+        let ok = loaded
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the check walked a shared successor once per path");
+        assert!(ok);
     }
 
     #[test]
@@ -1149,7 +1161,7 @@ proxy-groups:
     #[test]
     fn an_include_all_group_names_the_set_aside_nodes_it_lost() {
         let profile = load_text(
-            "proxies:\n  - {name: hk-a, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: hk-b, type: easytier}\n\
+            "proxies:\n  - {name: hk-a, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: hk-b, type: zerotier}\n\
              proxy-groups:\n  - {name: HK, type: select, include-all-proxies: true, filter: hk}\n  \
              - {name: TS, type: select, include-all-proxies: true, filter: hk-b, empty-fallback: DIRECT}\n",
         )
@@ -1206,7 +1218,7 @@ proxy-groups:
     }
 
     #[test]
-    fn what_a_dns_entry_is_reported_by_leaves_out_its_credentials() {
+    fn a_dns_entry_keeps_its_parts_and_reports_parse_errors() {
         let text = "dns:\n  enable: true\n  nameserver:\n\
                     \x20   - ts://user:hunter2@node/hunter2\n\
                     \x20   - dhcp://user:hunter2?x@en0\n\
@@ -1217,7 +1229,10 @@ proxy-groups:
         let paths: Vec<&str> = reported.iter().map(|w| w.path()).collect();
         assert_eq!(paths, ["dns.nameserver[0]", "dns.nameserver"]);
         let warned = format!("{reported:?}");
-        assert!(!warned.contains("hunter2"), "{warned}");
+        assert!(
+            warned.contains("ts://user:hunter2@node/hunter2"),
+            "{warned}"
+        );
         let https = profile.dns.nameserver.last().unwrap();
         assert_eq!(
             (https.host.as_str(), https.path.as_str()),
@@ -1238,11 +1253,12 @@ proxy-groups:
                 refused.contains("NameServer[0]") && refused.ends_with(reason),
                 "{refused}"
             );
-            assert!(!refused.contains("hunter2"), "{refused}");
         }
         let named = error("dns:\n  default-nameserver: ['udp://hunter2#x@1.1.1.1']\n");
-        assert!(named.contains("default-nameserver[0]"), "{named}");
-        assert!(!named.contains("hunter2"), "{named}");
+        assert!(
+            named.contains("default-nameserver[0]: default nameserver should be pure IP: udp://hunter2#x@1.1.1.1"),
+            "{named}"
+        );
     }
 
     #[test]
@@ -1432,7 +1448,7 @@ proxy-providers:
     type: inline
     payload:
       - {name: c, type: socks5, server: 127.0.0.3, port: 1080}
-      - {name: d, type: easytier}
+      - {name: d, type: zerotier}
 proxy-groups:
   - {name: g, type: select, use: [sub]}
 ";

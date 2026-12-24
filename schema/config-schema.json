@@ -20,6 +20,7 @@
       "keep-alive-interval",
       "disable-keep-alive",
       "global-ua",
+      "etag-support",
       "proxies",
       "proxy-groups",
       "proxy-providers",
@@ -46,6 +47,8 @@
       "external-controller",
       "secret",
       "external-controller-cors",
+      "external-ui",
+      "external-ui-name",
       "bind-address",
       "lan-allowed-ips",
       "lan-disallowed-ips",
@@ -68,9 +71,7 @@
       "external-controller-unix",
       "external-controller-tls",
       "external-controller-routing-mark",
-      "external-ui",
       "external-ui-url",
-      "external-ui-name",
       "external-doh-server",
       "global-client-fingerprint",
       "lgbm-auto-update",
@@ -80,8 +81,7 @@
     "inert": [
       "geodata-mode",
       "geodata-loader",
-      "geosite-matcher",
-      "etag-support"
+      "geosite-matcher"
     ],
     "defaults": {
       "port": 0,
@@ -111,6 +111,7 @@
       "tcp-concurrent": false,
       "find-process-mode": "strict",
       "global-ua": "clash.meta/1.10.0",
+      "etag-support": true,
       "keep-alive-idle": 0,
       "keep-alive-interval": 0,
       "disable-keep-alive": false,
@@ -154,7 +155,6 @@
       "direct-nameserver-follow-policy",
       "use-hosts",
       "use-system-hosts",
-      "append-system",
       "respect-rules",
       "fake-ip-range",
       "fake-ip-filter",
@@ -279,6 +279,8 @@
       "gso",
       "include-interface",
       "exclude-interface",
+      "include-mac-address",
+      "exclude-mac-address",
       "include-uid",
       "exclude-uid",
       "exclude-src-port",
@@ -286,20 +288,20 @@
       "inet4-route-address",
       "inet6-route-address",
       "inet4-route-exclude-address",
-      "inet6-route-exclude-address"
+      "inet6-route-exclude-address",
+      "auto-redirect",
+      "auto-redirect-input-mark",
+      "auto-redirect-output-mark",
+      "auto-redirect-iproute2-fallback-rule-index",
+      "route-address-set",
+      "route-exclude-address-set"
     ],
     "t2": [
       "dns-mode",
       "inet6-address",
       "iproute2-table-index",
       "iproute2-rule-index",
-      "auto-redirect",
-      "auto-redirect-input-mark",
-      "auto-redirect-output-mark",
-      "auto-redirect-iproute2-fallback-rule-index",
       "loopback-address",
-      "route-address-set",
-      "route-exclude-address-set",
       "include-uid-range",
       "exclude-uid-range",
       "exclude-src-port-range",
@@ -307,8 +309,6 @@
       "include-android-user",
       "include-package",
       "exclude-package",
-      "include-mac-address",
-      "exclude-mac-address",
       "endpoint-independent-nat",
       "icmp-timeout",
       "file-descriptor"
@@ -414,7 +414,8 @@
       "exit-node-allow-lan-access",
       "dialer-proxy",
       "interface-name",
-      "routing-mark"
+      "routing-mark",
+      "inbound"
     ],
     "t2": [],
     "inert": [],
@@ -538,11 +539,11 @@
       "naive",
       "xhttp",
       "os",
-      "onesocks"
+      "onesocks",
+      "easytier"
     ],
     "t2": [
       "tailscale",
-      "easytier",
       "zerotier",
       "sudoku",
       "trusttunnel"

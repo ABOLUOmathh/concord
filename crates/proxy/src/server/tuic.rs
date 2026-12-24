@@ -51,8 +51,9 @@ impl Tuic {
             .users
             .iter()
             .map(|(raw, password)| {
-                let uuid = uuid::Uuid::parse_str(raw)
-                    .map_err(|_| ServerError::Invalid("invalid tuic user uuid".to_owned()))?;
+                let uuid = uuid::Uuid::parse_str(raw).map_err(|err| {
+                    ServerError::Invalid(format!("invalid tuic user uuid {raw:?}: {err}"))
+                })?;
                 Ok((
                     *uuid.as_bytes(),
                     (password.clone(), Arc::from(uuid.to_string())),
@@ -92,6 +93,7 @@ impl Tuic {
                 streams: Some(SERVER_STREAMS),
                 mtu_discovery: true,
                 congestion: controller(&server.congestion, &server.bbr_profile, server.cwnd),
+                limit: None,
             }
             .build(),
         );
@@ -467,21 +469,14 @@ fn tuic_session(
 }
 
 impl UdpSender for Sender {
-    fn poll_send(
+    fn poll_send_with(
         &self,
         cx: &mut std::task::Context<'_>,
+        ticket: Option<&mut concord_common::waiters::Ticket>,
         pkt: &mut PacketBuf,
         dst: &Address,
     ) -> std::task::Poll<io::Result<()>> {
-        Sender::poll_send(self, cx, pkt.as_slice(), dst)
-    }
-
-    fn send<'a>(
-        &'a self,
-        pkt: &'a mut PacketBuf,
-        dst: &'a Address,
-    ) -> concord_common::SendFuture<'a> {
-        Box::pin(Sender::send(self, pkt.as_slice(), dst))
+        Sender::poll_send_with(self, cx, ticket, pkt.as_slice(), dst)
     }
 
     fn close(&self) {
@@ -494,7 +489,7 @@ mod tests {
     use std::sync::Mutex;
 
     use bytes::Bytes;
-    use concord_common::{PacketSession, Tasks};
+    use concord_common::{PacketSession, PacketSessionExt, Tasks};
     use concord_config::listener::TuicServer;
     use indexmap::IndexMap;
     use tokio_util::sync::CancellationToken;

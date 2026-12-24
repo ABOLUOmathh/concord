@@ -287,29 +287,17 @@ pub(crate) fn flow(host: &str, port: u16) -> InterceptFlow {
 }
 
 pub(crate) fn flow_of(kind: InboundKind, dst: Address) -> InterceptFlow {
-    let (host, dst_ip) = match &dst {
-        Address::Socket(addr) => (None, Some(addr.ip())),
-        Address::Domain(name, _) => (Some(name.clone()), None),
+    let meta = FlowMeta {
+        dscp: 0,
+        network: Network::Tcp,
+        inbound: InboundInfo::new(kind),
+        src: SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            SOURCE_PORT.fetch_add(1, Ordering::SeqCst),
+        ),
+        dst,
     };
-    let port = dst.port();
-    InterceptFlow {
-        meta: FlowMeta {
-            dscp: 0,
-            network: Network::Tcp,
-            inbound: InboundInfo::new(kind),
-            src: SocketAddr::new(
-                IpAddr::V4(Ipv4Addr::LOCALHOST),
-                SOURCE_PORT.fetch_add(1, Ordering::SeqCst),
-            ),
-            dst,
-        },
-        host,
-        sniffed: false,
-        dst_ip,
-        port,
-        timing: ConnTiming::start(),
-        dns_queries: Vec::new(),
-    }
+    InterceptFlow::to_dst(meta, ConnTiming::start())
 }
 
 /// Keeps the scripts' notifications a rig's engine publishes.
@@ -339,7 +327,13 @@ pub(crate) fn target_from_def(
     trust: Arc<TrustStore>,
 ) -> crate::PrepareTarget {
     let limits = crate::resolve_limits(def.limits).unwrap();
-    crate::PrepareTarget::from_def(def, limits, trust, std::collections::HashMap::new())
+    crate::PrepareTarget::from_def(
+        def,
+        limits,
+        trust,
+        std::collections::HashMap::new(),
+        Default::default(),
+    )
 }
 
 /// A section that decrypts `example.test`, with the keys of `extra` added.
@@ -383,6 +377,7 @@ impl Rig {
                     limits,
                     self.mitm.current_trust(),
                     std::collections::HashMap::new(),
+                    Default::default(),
                 ),
                 &tasks,
             )
@@ -414,6 +409,7 @@ impl Rig {
                     limits,
                     self.mitm.current_trust(),
                     std::collections::HashMap::new(),
+                    Default::default(),
                 ),
                 &tasks,
             )
@@ -741,4 +737,52 @@ impl tracing::Subscriber for Diagnostics {
     fn enter(&self, _: &tracing::span::Id) {}
 
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A body whose rewrite stops inside `apply_rules`, on the thread running it: the first rule
+/// that rewrites it drops the original there, and that drop waits until the returned sender
+/// is dropped.
+pub(crate) fn content_held_at_first_rewrite(
+    data: &'static [u8],
+) -> (
+    crate::body::Content,
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    struct Held {
+        data: &'static [u8],
+        entered: Option<tokio::sync::oneshot::Sender<()>>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+    impl AsRef<[u8]> for Held {
+        fn as_ref(&self) -> &[u8] {
+            self.data
+        }
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            if let Some(entered) = self.entered.take() {
+                let _ = entered.send(());
+            }
+            let waited = self
+                .release
+                .recv_timeout(std::time::Duration::from_secs(10));
+            if waited == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                && !std::thread::panicking()
+            {
+                panic!(
+                    "held body was not released: if jq admission was refused or its thread \
+                     did not start, the body is dropped on the thread that would release it"
+                );
+            }
+        }
+    }
+    let (entered_tx, entered) = tokio::sync::oneshot::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let body = bytes::Bytes::from_owner(Held {
+        data,
+        entered: Some(entered_tx),
+        release: release_rx,
+    });
+    (crate::body::Content::Plain(body), entered, release)
 }

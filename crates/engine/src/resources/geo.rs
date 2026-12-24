@@ -1,5 +1,4 @@
-use std::borrow::Borrow;
-use std::sync::atomic::AtomicBool;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -14,12 +13,13 @@ use concord_config::geox::GeoConfig;
 use concord_download::{FetchRequest, Fetcher, Spilled};
 use concord_platform::HomeDir;
 use concord_rules::geo::{GeoFile, GeoOpener, GeoStore};
+use tokio::sync::watch;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::fetch::{download_spilled_ok, file_digest};
-use crate::error::{GeoUpdateError, WriteError};
+use crate::error::{Failure, GeoUpdateError, WriteError};
 use crate::route::RouteCounters;
 
 const GEO_TIMEOUT: Duration = Duration::from_secs(90);
@@ -72,6 +72,40 @@ impl GeoUrls {
         }
         true
     }
+
+    /// What `links` changes, each file once under its own `geox-url` key: a link left empty
+    /// changes nothing, and an unknown key is left out.
+    pub fn changes(links: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let mut changes = BTreeMap::new();
+        for (kind, link) in links {
+            match GeoFile::from_kind(&kind.to_ascii_uppercase()) {
+                None => tracing::warn!("geox-url: unknown geo resource {kind:?}"),
+                Some(_) if link.is_empty() => {}
+                Some(file) => {
+                    changes.insert(file.kind().to_ascii_lowercase(), link.clone());
+                }
+            }
+        }
+        changes
+    }
+
+    /// These URLs with `changes`, as [`GeoUrls::changes`] makes them, set over them.
+    pub fn with(mut self, changes: &BTreeMap<String, String>) -> Self {
+        for (kind, link) in changes {
+            self.set(kind, link.clone());
+        }
+        self
+    }
+
+    /// Sets `changes` over the URLs `config` names, so a build fetches from them.
+    pub fn set_over(config: &mut GeoConfig, changes: &BTreeMap<String, String>) {
+        let urls = GeoUrls::from_config(config).with(changes);
+        *config = GeoConfig {
+            mmdb_url: urls.mmdb,
+            asn_url: urls.asn,
+            geosite_url: urls.geosite,
+        };
+    }
 }
 
 fn geo_request(url: &str) -> FetchRequest {
@@ -88,7 +122,8 @@ fn geo_request(url: &str) -> FetchRequest {
 pub(crate) struct GeoUpdater {
     pub store: Arc<GeoStore>,
     pub urls: ArcSwap<GeoUrls>,
-    claims: [Arc<AtomicBool>; GeoFile::ALL.len()],
+    /// The newest update of each file. It holds the file while its channel is open and empty.
+    outcomes: Mutex<[Option<watch::Receiver<Outcome>>; GeoFile::ALL.len()]>,
     home: Mutex<Option<Arc<HomeDir>>>,
     events: Arc<dyn EventSink>,
     route: Arc<RouteCounters>,
@@ -101,17 +136,13 @@ pub(crate) struct GeoUpdater {
     tasks: TaskTracker,
 }
 
-/// One resource held for one update. Dropping it, when the update finishes or is
-/// cancelled, gives the resource back.
+type Outcome = Option<ResourcePhase>;
+
+/// One resource held for one update. Sending how the update ended, or dropping this, gives the
+/// resource back.
 pub(crate) struct Claim {
     file: GeoFile,
-    _held: concord_group::Claim,
-}
-
-impl Borrow<GeoFile> for Claim {
-    fn borrow(&self) -> &GeoFile {
-        &self.file
-    }
+    outcome: watch::Sender<Outcome>,
 }
 
 /// Opens Geo database files with a uniform read/mmap byte cap, optionally confined to `HomeDir`.
@@ -158,7 +189,7 @@ impl GeoUpdater {
         Arc::new(GeoUpdater {
             store,
             urls: ArcSwap::from_pointee(GeoUrls::default()),
-            claims: Default::default(),
+            outcomes: Mutex::default(),
             home: Mutex::new(None),
             events,
             route,
@@ -175,24 +206,76 @@ impl GeoUpdater {
     }
 
     pub fn claim(&self, file: GeoFile) -> Option<Claim> {
-        let held = concord_group::Claim::take(&self.claims[file as usize])?;
-        Some(Claim { file, _held: held })
+        self.claim_in(lock(&self.outcomes).as_mut_slice(), file)
+    }
+
+    fn claim_in(
+        &self,
+        outcomes: &mut [Option<watch::Receiver<Outcome>>],
+        file: GeoFile,
+    ) -> Option<Claim> {
+        let slot = &mut outcomes[file as usize];
+        let running = |ended: &watch::Receiver<Outcome>| {
+            ended.borrow().is_none() && ended.has_changed().is_ok()
+        };
+        if slot.as_ref().is_some_and(running) {
+            return None;
+        }
+        let (outcome, ended) = watch::channel(None);
+        *slot = Some(ended);
+        Some(Claim { file, outcome })
+    }
+
+    /// Starts an update of `file`, or joins the one that holds it, and resolves with how that
+    /// update ended.
+    pub fn update_or_join(
+        self: &Arc<Self>,
+        file: GeoFile,
+        fetcher: Arc<dyn Fetcher>,
+    ) -> impl Future<Output = Result<(), Failure>> + Send + 'static {
+        let (claim, ended) = {
+            let mut outcomes = lock(&self.outcomes);
+            let claim = self.claim_in(outcomes.as_mut_slice(), file);
+            (claim, outcomes[file as usize].clone())
+        };
+        if let Some(claim) = claim {
+            self.spawn_update(claim, fetcher);
+        }
+        async move {
+            let lost = || {
+                Failure::core(format!(
+                    "{}: the update ended without an outcome",
+                    file.kind()
+                ))
+            };
+            let mut ended = ended.ok_or_else(lost)?;
+            let outcome = ended.wait_for(Option::is_some).await.map_err(|_| lost())?;
+            match &*outcome {
+                Some(ResourcePhase::Failed(message)) => Err(Failure::core(message.clone())),
+                _ => Ok(()),
+            }
+        }
     }
 
     /// A `Claim` given as `of` is held until the report is over.
     fn fetch(
         &self,
-        of: impl Borrow<GeoFile> + Send + 'static,
+        file: GeoFile,
+        claim: Option<Claim>,
     ) -> Fetch<impl Fn(ResourcePhase) + Send + 'static> {
         let events = self.events.clone();
         Fetch::start(move |phase| {
-            let file: GeoFile = *of.borrow();
             if events.enabled() {
                 events.publish(CoreEvent::Resource(ResourceUpdate {
                     kind: ResourceKind::Geo,
                     name: Arc::from(file.kind()),
-                    phase,
+                    phase: phase.clone(),
                 }));
+            }
+            if let Some(claim) = &claim
+                && phase != ResourcePhase::Updating
+            {
+                claim.outcome.send_replace(Some(phase));
             }
         })
     }
@@ -237,7 +320,7 @@ impl GeoUpdater {
         urls: &GeoUrls,
         fetcher: &dyn Fetcher,
     ) -> Result<(), GeoUpdateError> {
-        let fetch = self.fetch(file);
+        let fetch = self.fetch(file, None);
         let before = self.stamp(file);
         match self
             .download_geo(file, urls, file.to_string(), fetcher)
@@ -370,7 +453,7 @@ impl GeoUpdater {
     ) {
         let file = claim.file;
         let kind = file.kind();
-        let fetch = self.fetch(claim);
+        let fetch = self.fetch(file, Some(claim));
         let urls = self.urls.load_full();
         let what = format!("{} database file", file.label());
         let downloaded = stop
@@ -570,6 +653,34 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(tasks.len(), 1, "the schedule runs again after reopen");
         geo.close();
+    }
+
+    #[tokio::test]
+    async fn a_joined_update_that_is_cancelled_answers_every_caller_and_frees_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink: Arc<dyn EventSink> = Arc::new(NullSink);
+        let geo = GeoUpdater::new(
+            Arc::new(GeoStore::new(dir.path())),
+            sink.clone(),
+            Arc::new(RouteCounters::new(sink)),
+            TaskTracker::new(),
+        );
+        geo.set_home(Arc::new(HomeDir::new(dir.path())));
+        let fetcher: Arc<dyn Fetcher> = Arc::new(Unanswered);
+        let started = geo.update_or_join(GeoFile::Asn, fetcher.clone());
+        let joined = geo.update_or_join(GeoFile::Asn, fetcher);
+        assert!(geo.claim(GeoFile::Asn).is_none());
+        tokio::task::yield_now().await;
+        geo.close();
+        let both = async { [started.await, joined.await] };
+        let ended = tokio::time::timeout(Duration::from_secs(5), both)
+            .await
+            .expect("a caller was left waiting");
+        for outcome in ended {
+            let message = outcome.unwrap_err().to_string();
+            assert!(message.contains(concord_common::SUPERSEDED), "{message}");
+        }
+        assert!(geo.claim(GeoFile::Asn).is_some());
     }
 
     #[tokio::test]
@@ -822,7 +933,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_install_reports_the_record_without_its_value() {
+    async fn a_failed_install_reports_the_record_and_its_reason() {
         let dir = tempfile::tempdir().unwrap();
         let events = Arc::new(Phases::default());
         let store = Arc::new(GeoStore::new(dir.path()));
@@ -836,7 +947,7 @@ mod tests {
         std::fs::write(store.path(GeoFile::GeoSite), site("CN", "a.cn")).unwrap();
         let _cn = store.site_slot("cn").unwrap();
 
-        let bad = Body(site("CN", "hunter2.cn."));
+        let bad = Body(site("CN", "b.cn."));
         geo.replace_invalid(GeoFile::GeoSite, &GeoUrls::default(), &bad)
             .await
             .unwrap_err();
@@ -844,11 +955,8 @@ mod tests {
         let Some(ResourcePhase::Failed(why)) = phases.last() else {
             panic!("{phases:?}");
         };
-        assert!(
-            why.contains("cn record 1: invalid Full: trailing dot"),
-            "{why}"
-        );
-        assert!(!why.contains("hunter2"), "{why}");
+        assert!(why.contains("cn record 1: invalid Full: "), "{why}");
+        assert!(why.contains("trailing dot is not allowed"), "{why}");
     }
 
     /// Installs `newer` as its own download starts, then answers with `older`.
