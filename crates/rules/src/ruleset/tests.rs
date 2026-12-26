@@ -510,6 +510,15 @@ fn a_classical_entry_that_does_not_compile_is_left_out_alone() {
 }
 
 #[test]
+fn a_classical_url_regex_takes_a_dash_after_a_class_escape() {
+    let entries = strings(&[r"URL-REGEX,^https?:\/\/int[\w-\.]+a\.test"]);
+    let parsed = RuleSet::from_entries(Behavior::Classical, &entries, &env());
+    assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+    assert_eq!(parsed.set.count(), 1);
+    assert!(parsed.set.demands().http);
+}
+
+#[test]
 fn classical_warnings_follow_the_input_order() {
     let oversized = r"(?:\w{500}){500}";
     let mut entries: Vec<String> = [
