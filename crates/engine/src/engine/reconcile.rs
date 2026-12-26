@@ -204,7 +204,9 @@ impl Engine {
             self.reconcile_listeners(applied).await;
             self.sync_watchdog(applied);
         }
-        self.reset_resolver_connections();
+        if self.shared.platform.tun_takes_own_sockets() {
+            self.reset_resolver_connections();
+        }
         self.route.reset(self.is_running());
         self.lifecycle_changed();
     }

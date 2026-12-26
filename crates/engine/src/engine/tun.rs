@@ -277,7 +277,9 @@ impl Engine {
                     engine.start_admitted(&state).await;
                     return Ok(());
                 }
-                engine.reset_resolver_connections();
+                if engine.shared.platform.tun_takes_own_sockets() {
+                    engine.reset_resolver_connections();
+                }
                 engine.route.reset(engine.is_running());
             }
             // Even a failed replacement removed the previous device and its fault.
