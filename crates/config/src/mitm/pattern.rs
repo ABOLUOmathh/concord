@@ -163,33 +163,95 @@ fn is_pure_regex(expr: &Expr) -> bool {
 }
 
 /// A line's regex as fancy-regex takes it. ICU (Apple's NSRegularExpression) and ECMAScript
-/// read `\cX` as the control character X & 0x1F, which fancy-regex rejects as an escape.
+/// read `\cX` as the control character X & 0x1F, which fancy-regex rejects as an escape. They,
+/// and Go's regexp, read a `-` right after a class escape in a set, as in `[\w-.]`, as itself,
+/// where `regex` sees a range it refuses; a `--` is left for `regex`'s set difference.
 pub fn regex_source(pattern: &str) -> Cow<'_, str> {
-    if !pattern.contains("\\c") {
+    if !pattern.contains('\\') {
         return Cow::Borrowed(pattern);
     }
-    let mut out = String::with_capacity(pattern.len());
-    let mut chars = pattern.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('c') => match chars.next_if(char::is_ascii_alphabetic) {
-                Some(letter) => {
-                    let _ = write!(out, "\\x{:02X}", u32::from(letter) & 0x1F);
-                }
-                None => out.push_str("\\c"),
-            },
-            Some(next) => {
-                out.push('\\');
-                out.push(next);
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::with_capacity(pattern.len() + 4);
+    let mut sets = 0usize;
+    let mut at = 0;
+    while let Some(&c) = chars.get(at) {
+        match c {
+            '\\' => at = escape(&chars, at, sets > 0, &mut out),
+            '[' if sets > 0 && chars.get(at + 1) == Some(&':') => {
+                let end = past(&chars, at + 2, &[':', ']']);
+                out.extend(chars.get(at..end).unwrap_or_default());
+                at = end;
             }
-            None => out.push('\\'),
+            '[' => {
+                sets += 1;
+                out.push('[');
+                at += 1;
+                for opening in ['^', ']'] {
+                    if chars.get(at) == Some(&opening) {
+                        out.push(opening);
+                        at += 1;
+                    }
+                }
+            }
+            ']' if sets > 0 => {
+                sets -= 1;
+                out.push(']');
+                at += 1;
+            }
+            _ => {
+                out.push(c);
+                at += 1;
+            }
         }
     }
-    Cow::Owned(out)
+    if out == pattern {
+        Cow::Borrowed(pattern)
+    } else {
+        Cow::Owned(out)
+    }
+}
+
+/// Writes the escape at `at` as [regex_source] takes it and returns where the next item starts.
+fn escape(chars: &[char], at: usize, in_set: bool, out: &mut String) -> usize {
+    match chars.get(at + 1) {
+        Some('c') if chars.get(at + 2).is_some_and(char::is_ascii_alphabetic) => {
+            let letter = chars.get(at + 2).copied().unwrap_or_default();
+            let _ = write!(out, "\\x{:02X}", u32::from(letter) & 0x1F);
+            at + 3
+        }
+        Some(&class @ ('d' | 'D' | 's' | 'S' | 'w' | 'W' | 'p' | 'P')) => {
+            let end = match (class, chars.get(at + 2)) {
+                ('p' | 'P', Some('{')) => past(chars, at + 3, &['}']),
+                ('p' | 'P', Some(_)) => at + 3,
+                _ => at + 2,
+            };
+            out.extend(chars.get(at..end).unwrap_or_default());
+            let literal_dash = in_set
+                && chars.get(end) == Some(&'-')
+                && !matches!(chars.get(end + 1), None | Some(']' | '-'));
+            if literal_dash {
+                out.push_str("\\-");
+                return end + 1;
+            }
+            end
+        }
+        Some(&next) => {
+            out.push('\\');
+            out.push(next);
+            at + 2
+        }
+        None => {
+            out.push('\\');
+            at + 1
+        }
+    }
+}
+
+/// Where the first run of `close` at or after `from` ends, or the end of `chars`.
+fn past(chars: &[char], from: usize, close: &[char]) -> usize {
+    (from..chars.len())
+        .find(|&i| chars.get(i..i + close.len()) == Some(close))
+        .map_or(chars.len(), |i| i + close.len())
 }
 
 /// Checks a line's regex, building it only when [parses] refuses it, for fancy-regex's own
@@ -393,6 +455,32 @@ mod tests {
         check_pattern(r"(?i:^https?:\/\/res\.a\.test\/ad.\cnews\/)").unwrap();
         check_pattern(r"[\cA-\cZ]").unwrap();
         check_multiline(r"^\cJ").unwrap();
+    }
+
+    #[test]
+    fn a_dash_after_a_class_escape_in_a_set_is_itself() {
+        let source = r"^https?:\/\/int[\w-\.]+a\.test";
+        assert_eq!(regex_source(source), r"^https?:\/\/int[\w\-\.]+a\.test");
+        check_pattern(source).unwrap();
+        let regex = Regex::new(&regex_source(source)).unwrap();
+        assert!(regex.is_match("http://intl-rcd.a.test").unwrap());
+        assert!(!regex.is_match("http://int/a.test").unwrap());
+        assert_eq!(
+            regex_source(r"[\d-x\p{L}-y\pN-z][^\s-a]"),
+            r"[\d\-x\p{L}\-y\pN\-z][^\s\-a]"
+        );
+        for kept in [
+            r"[\w-]",
+            r"[\w--x]",
+            r"[a-z\d]",
+            r"\w-\.",
+            r"[\-\w]",
+            r"[\]\w]-a",
+            r"[[:alpha:]-]",
+        ] {
+            assert_eq!(regex_source(kept), kept);
+        }
+        assert_eq!(regex_source(r"[\cA-\cZ]-\d"), r"[\x01-\x1A]-\d");
     }
 
     #[test]
