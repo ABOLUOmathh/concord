@@ -163,4 +163,12 @@ pub trait Platform: Send + Sync + 'static {
 
     /// The host saw the network change: interfaces and routes read before are stale.
     fn network_changed(&self) {}
+
+    /// Whether a TUN's routes can take in a socket the core opened before it came up, so that a
+    /// start drops the resolver connections made before it, as FlClash's does. A Network
+    /// Extension's own sockets never enter its tunnel, and a reset there only fails the lookups
+    /// under way.
+    fn tun_takes_own_sockets(&self) -> bool {
+        true
+    }
 }

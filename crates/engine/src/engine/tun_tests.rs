@@ -211,6 +211,13 @@ async fn android_initialized(profile: &str) -> (Arc<super::Engine>, TempDir) {
         host: crate::HostProfile::android(),
         ..quiet_config()
     });
+    initialized_as(engine, profile).await
+}
+
+async fn initialized_as(
+    engine: Arc<super::Engine>,
+    profile: &str,
+) -> (Arc<super::Engine>, TempDir) {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), profile).unwrap();
     engine
@@ -351,6 +358,7 @@ struct NamedServers {
     servers: std::sync::Mutex<Vec<SocketAddr>>,
     tun_dns: std::sync::Mutex<Vec<IpAddr>>,
     excluded: std::sync::Mutex<Vec<String>>,
+    own_sockets_skip_tun: bool,
 }
 
 impl NamedServers {
@@ -400,6 +408,48 @@ impl concord_platform::Platform for NamedServers {
     fn set_excluded_interfaces(&self, names: Vec<String>) {
         *lock(&self.excluded) = names;
     }
+
+    fn tun_takes_own_sockets(&self) -> bool {
+        !self.own_sockets_skip_tun
+    }
+}
+
+/// Whether starting an iOS engine set up on `system` makes it read the system servers again,
+/// which only a reset of its resolver connections does.
+async fn a_start_reads_the_system_servers_again(own_sockets_skip_tun: bool) -> bool {
+    let (before, _, first) = udp_dns_stub(Ipv4Addr::new(192, 0, 2, 63)).await;
+    let (after, asked_after, second) = udp_dns_stub(Ipv4Addr::new(192, 0, 2, 64)).await;
+    let platform = Arc::new(NamedServers {
+        own_sockets_skip_tun,
+        ..NamedServers::default()
+    });
+    platform.name(before);
+    let engine = super::Engine::new(super::EngineConfig {
+        platform: platform.clone(),
+        host: crate::HostProfile::ios(),
+        ..quiet_config()
+    });
+    let (engine, _home) = initialized_as(
+        engine,
+        "dns:\n  enable: true\n  nameserver:\n    - system\nrules:\n  - MATCH,DIRECT\n",
+    )
+    .await;
+    engine.setup(setup_request()).await.unwrap();
+    ask(&engine, "one.test").await;
+    platform.name(after);
+    engine.start_listeners().await;
+    ask(&engine, "two.test").await;
+    let again = asked_after.load(Ordering::SeqCst) > 0;
+    engine.shutdown().await;
+    first.abort();
+    second.abort();
+    again
+}
+
+#[tokio::test]
+async fn a_start_keeps_resolver_connections_where_the_tun_never_takes_the_cores_sockets() {
+    assert!(a_start_reads_the_system_servers_again(false).await);
+    assert!(!a_start_reads_the_system_servers_again(true).await);
 }
 
 async fn ask(engine: &super::Engine, host: &str) {

@@ -39,4 +39,8 @@ impl Platform for IosPlatform {
     fn fd_pressure(&self) -> bool {
         self.pressure.should_block()
     }
+
+    fn tun_takes_own_sockets(&self) -> bool {
+        false
+    }
 }
