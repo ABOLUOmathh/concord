@@ -17,10 +17,12 @@ use tokio_util::sync::CancellationToken;
 use super::super::disk;
 use super::super::index::{FetchFailure, Index, managed_path, staging_dir};
 use super::{Applied, ModuleRefresh, Profile, Refetch, ResourceStore, StoreState};
-use crate::error::Failure;
+use crate::error::{Failure, ResourceError};
 use crate::resources::{digest_open_stream, download_spilled_ok, rule_set_request};
 
 type Fetched = Result<Spilled, FetchFailure>;
+
+const DIRECT: &str = "DIRECT";
 
 /// One URL's answer, numbered as its request was sent.
 struct Download {
@@ -218,10 +220,7 @@ impl ResourceStore {
                 state.next_request += 1;
                 state.next_request
             };
-            let fetched =
-                download_spilled_ok(&*self.fetcher, rule_set_request(&url), &self.home, &staging)
-                    .await
-                    .map_err(FetchFailure::of);
+            let fetched = self.download_one(&url, &staging).await;
             downloads.push(Download {
                 url,
                 request,
@@ -229,6 +228,22 @@ impl ResourceStore {
             });
         }
         downloads
+    }
+
+    /// As the rules route it, and once more DIRECT when that route reached no server: a
+    /// module's files are public, and the node a rule picks may be down.
+    async fn download_one(&self, url: &str, staging: &std::path::Path) -> Fetched {
+        let routed =
+            download_spilled_ok(&*self.fetcher, rule_set_request(url), &self.home, staging).await;
+        let Err(ResourceError::Fetch(first)) = routed else {
+            return routed.map_err(FetchFailure::of);
+        };
+        tracing::info!("[MITM] {url} was not reached by the rules' route ({first}); trying DIRECT");
+        let mut request = rule_set_request(url);
+        request.via_proxy = Some(DIRECT.to_string());
+        download_spilled_ok(&*self.fetcher, request, &self.home, staging)
+            .await
+            .map_err(FetchFailure::of)
     }
 
     /// Records the requests among `answered` whose answer the index now holds.

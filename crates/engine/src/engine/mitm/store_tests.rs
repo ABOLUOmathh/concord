@@ -65,6 +65,9 @@ struct Answers {
     entries: Mutex<BTreeMap<String, (u16, Vec<u8>)>>,
     hang: AtomicBool,
     calls: AtomicUsize,
+    /// URLs only a DIRECT dial reaches.
+    direct_only: Mutex<std::collections::HashSet<String>>,
+    routes: Mutex<Vec<Option<String>>>,
     gate: Mutex<
         std::collections::VecDeque<(
             tokio::sync::oneshot::Sender<()>,
@@ -89,6 +92,12 @@ impl Fetcher for Answers {
         use tokio::io::AsyncWriteExt as _;
 
         self.calls.fetch_add(1, Ordering::SeqCst);
+        lock(&self.routes).push(request.via_proxy.clone());
+        if lock(&self.direct_only).contains(&request.url)
+            && request.via_proxy.as_deref() != Some("DIRECT")
+        {
+            return Err(FetchError::new(FetchErrorKind::Timeout, "dial timed out"));
+        }
         let gate = lock(&self.gate).pop_front();
         if let Some((entered, release)) = gate {
             let _ = entered.send(());
@@ -766,6 +775,34 @@ async fn failed_fetch_preserves_source_chain_and_keeps_existing_file_in_force() 
             .source()
             .is_some_and(|src| src.is::<ResourceError>())
     );
+    drop(rig.shutdown_into_dir().await);
+}
+
+#[tokio::test]
+async fn a_file_the_route_by_the_rules_cannot_reach_is_fetched_again_direct() {
+    let rig = Rig::new();
+    rig.answers.set(URL, 200, b"one");
+    lock(&rig.answers.direct_only).insert(URL.to_string());
+    rig.apply_modules(vec![reading(&[URL], &[])]).await;
+    rig.wait_idle().await;
+    assert_eq!(
+        rig.store.stored(URL),
+        Some(managed_rel(&stored_name(URL, b"one")))
+    );
+    assert_eq!(*lock(&rig.answers.routes), [None, Some("DIRECT".into())]);
+    drop(rig.shutdown_into_dir().await);
+}
+
+#[tokio::test]
+async fn a_server_that_answers_with_an_error_is_not_asked_again_direct() {
+    let rig = Rig::new();
+    rig.answers.set(URL, 404, b"");
+    rig.apply_modules(vec![reading(&[URL], &[])]).await;
+    rig.wait_idle().await;
+    let (_, state, err) = rig.store.state_of_for_module("m", URL);
+    assert_eq!(state, ResourceState::Failed);
+    assert_eq!(err.unwrap().status, Some(404));
+    assert_eq!(*lock(&rig.answers.routes), [None]);
     drop(rig.shutdown_into_dir().await);
 }
 
