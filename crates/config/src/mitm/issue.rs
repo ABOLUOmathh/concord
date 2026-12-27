@@ -19,6 +19,9 @@ pub enum IssueKind {
 pub struct LineError {
     pub kind: IssueKind,
     pub message: String,
+    /// A remote file the line reads is not stored yet: a fetch that brings it puts the line
+    /// in force.
+    pub awaits_download: bool,
 }
 
 impl fmt::Display for LineError {
@@ -34,6 +37,7 @@ impl LineError {
         LineError {
             kind,
             message: message.into(),
+            awaits_download: false,
         }
     }
 
@@ -61,8 +65,18 @@ impl LineError {
         LineError::new(IssueKind::Resource, message)
     }
 
+    pub fn undownloaded(message: impl Into<String>) -> LineError {
+        LineError {
+            awaits_download: true,
+            ..LineError::resource(message)
+        }
+    }
+
     /// The same error with `context` before its message, as `data: invalid base64`.
     pub fn within(self, context: &str) -> LineError {
-        LineError::new(self.kind, format!("{context}: {}", self.message))
+        LineError {
+            message: format!("{context}: {}", self.message),
+            ..self
+        }
     }
 }
