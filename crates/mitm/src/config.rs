@@ -57,6 +57,7 @@ pub struct SectionError {
     pub message: String,
     pub module: Option<Arc<str>>,
     pub line: usize,
+    pub awaits_download: bool,
 }
 
 /// What the files a section consulted in the resources directory held as compiling read them,
@@ -85,10 +86,19 @@ impl Applied {
         self.def.written_the_same(def) && self.resources.still_matches(env, prepared)
     }
 
+    /// Lines in error, less those only waiting for a file still to be downloaded.
     pub(crate) fn errors(&self, unread: bool) -> Vec<String> {
         self.errors
             .iter()
-            .filter(|issue| unread || !issue.unread)
+            .filter(|issue| (unread || !issue.unread) && !issue.error.awaits_download)
+            .map(|issue| issue.error.text.clone())
+            .collect()
+    }
+
+    pub(crate) fn awaiting(&self) -> Vec<String> {
+        self.errors
+            .iter()
+            .filter(|issue| issue.error.awaits_download)
             .map(|issue| issue.error.text.clone())
             .collect()
     }
@@ -480,6 +490,7 @@ impl PreparedCandidate {
                             message: err.message.clone(),
                             module: origin.map(Arc::from),
                             line: index,
+                            awaits_download: err.awaits_download,
                         },
                         unread: read.unread,
                     });
@@ -719,7 +730,15 @@ mod tests {
                 format!(r#"data "{file}" has not been downloaded"#)
             );
             assert!(error.text.contains(&error.message), "{error:?}");
+            assert!(error.awaits_download, "{error:?}");
         }
+        let applied = &candidate.compiled.applied;
+        assert!(
+            applied.errors(true).is_empty(),
+            "{:?}",
+            applied.errors(true)
+        );
+        assert_eq!(applied.awaiting().len(), 2);
         assert_eq!(
             candidate.validation.issues["map-local"][0].message,
             errors[0].message
@@ -745,6 +764,8 @@ mod tests {
             "{}",
             errors[0]
         );
+        let errors = candidate.compiled.applied.section_errors();
+        assert!(!errors[0].awaits_download, "{errors:?}");
     }
 
     #[test]

@@ -444,7 +444,7 @@ fn open_resource(
     name: &str,
 ) -> Result<(PathBuf, File, u64), LineError> {
     if name.contains("://") {
-        return Err(LineError::resource(format!(
+        return Err(LineError::undownloaded(format!(
             "{param} {} has not been downloaded",
             quote(name)
         )));

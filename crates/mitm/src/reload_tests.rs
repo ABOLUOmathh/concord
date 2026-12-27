@@ -248,7 +248,7 @@ async fn module_resource_errors_on_different_lines_are_distinct() {
         def.mark_origin(&"Sample".into());
         def
     };
-    assert_eq!(apply(&rig, section(&[line])).await.errors.len(), 1);
+    assert_eq!(apply(&rig, section(&[line])).await.awaiting.len(), 1);
     for next in [line, "^x data-type=file data=https://cdn.test/other"] {
         let candidate = prepare(&rig, section(&[line, next]), &tasks).await;
         let new = rig.mitm.new_errors(&candidate);

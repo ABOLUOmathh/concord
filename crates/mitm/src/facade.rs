@@ -135,6 +135,8 @@ impl PreparedMitm {
 pub struct CommitOutcome {
     pub errors: Vec<String>,
     pub all_errors: Vec<String>,
+    /// Lines that take effect once a file still being downloaded is in.
+    pub awaiting: Vec<String>,
 }
 
 pub struct Mitm {
@@ -433,6 +435,7 @@ impl Mitm {
                 CommitOutcome {
                     errors: Vec::new(),
                     all_errors: Vec::new(),
+                    awaiting: Vec::new(),
                 }
             }
             PreparedKind::KeepUnchanged { applied } => {
@@ -448,6 +451,7 @@ impl Mitm {
                 CommitOutcome {
                     errors: applied.errors(false),
                     all_errors: applied.errors(true),
+                    awaiting: applied.awaiting(),
                 }
             }
             PreparedKind::Enable {
@@ -467,6 +471,7 @@ impl Mitm {
                     .commit_programs(newly_compiled, &config.rules.scripts);
                 let errors = applied.errors(false);
                 let all_errors = applied.errors(true);
+                let awaiting = applied.awaiting();
                 let applied = Arc::new(applied);
                 let section = Section::of(config.decrypt_tls, &config.ca_fingerprint);
                 self.shared
@@ -479,7 +484,11 @@ impl Mitm {
                     if state.running {
                         previous.notify(EVENT_PROFILE_RELOADED);
                     }
-                    return CommitOutcome { errors, all_errors };
+                    return CommitOutcome {
+                        errors,
+                        all_errors,
+                        awaiting,
+                    };
                 }
                 state.applied = Some(applied);
                 let engine = Arc::new(MitmEngine::new(config, self.shared.clone(), trust, tasks));
@@ -496,7 +505,11 @@ impl Mitm {
                         EVENT_ENGINE_STARTED
                     });
                 }
-                CommitOutcome { errors, all_errors }
+                CommitOutcome {
+                    errors,
+                    all_errors,
+                    awaiting,
+                }
             }
         }
     }

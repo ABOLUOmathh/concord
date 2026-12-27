@@ -246,8 +246,12 @@ impl ResourceStore {
 
     /// Puts a compiled engine in force. Caller holds `gate` and `state`.
     fn install(mitm: &Mitm, prepared: PreparedMitm, tasks: &Tasks) {
-        for error in &mitm.commit(prepared, tasks.clone()).errors {
+        let outcome = mitm.commit(prepared, tasks.clone());
+        for error in &outcome.errors {
             tracing::warn!("[MITM] {error}");
+        }
+        for line in &outcome.awaiting {
+            tracing::debug!("[MITM] {line}");
         }
     }
 

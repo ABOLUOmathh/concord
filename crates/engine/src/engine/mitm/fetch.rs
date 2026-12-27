@@ -173,6 +173,16 @@ impl ResourceStore {
             () = job.cancel.cancelled() => return,
             downloads = self.download_all(urls) => downloads,
         };
+        for download in &downloads {
+            if let Err(failure) = &download.fetched {
+                tracing::warn!(
+                    "[MITM] module {}: {} could not be downloaded, so the lines reading it wait for the next fetch: {}",
+                    job.module_name,
+                    download.url,
+                    failure.detail
+                );
+            }
+        }
         let _gate = tokio::select! {
             biased;
             () = job.cancel.cancelled() => return,
