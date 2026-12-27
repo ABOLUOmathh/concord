@@ -252,8 +252,7 @@ impl ResourceStore {
         downloads
     }
 
-    /// As the rules route it, and once more DIRECT when that route reached no server: a
-    /// module's files are public, and the node a rule picks may be down.
+    /// Once more DIRECT when the rules' route reached no server: the node it picks may be down.
     async fn download_one(&self, url: &str, staging: &std::path::Path) -> Fetched {
         let routed =
             download_spilled_ok(&*self.fetcher, rule_set_request(url), &self.home, staging).await;
