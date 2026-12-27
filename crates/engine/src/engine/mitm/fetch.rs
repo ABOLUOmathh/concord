@@ -10,7 +10,7 @@ use concord_common::budget::DEFAULT_RESOURCE_LIMIT;
 use concord_common::sync::lock;
 use concord_common::{ResourceKind, ResourcePhase, ResourceUpdate};
 use concord_config::mitm::modules::stored_name_of;
-use concord_download::Spilled;
+use concord_download::{FetchErrorKind, Spilled};
 use concord_mitm::{Mitm, SectionError};
 use tokio_util::sync::CancellationToken;
 
@@ -245,8 +245,9 @@ impl ResourceStore {
     async fn download_one(&self, url: &str, staging: &std::path::Path) -> Fetched {
         let routed =
             download_spilled_ok(&*self.fetcher, rule_set_request(url), &self.home, staging).await;
-        let Err(ResourceError::Fetch(first)) = routed else {
-            return routed.map_err(FetchFailure::of);
+        let first = match routed {
+            Err(ResourceError::Fetch(first)) if first.kind != FetchErrorKind::Other => first,
+            routed => return routed.map_err(FetchFailure::of),
         };
         tracing::info!("[MITM] {url} was not reached by the rules' route ({first}); trying DIRECT");
         let mut request = rule_set_request(url);
