@@ -1226,3 +1226,13 @@ async fn a_download_that_cannot_be_written_into_place_fails_the_refresh_and_keep
     );
     drop(rig.shutdown_into_dir().await);
 }
+
+#[test]
+fn a_logged_link_keeps_only_its_scheme_host_and_port() {
+    assert_eq!(
+        fetch::shown("https://user:token@gist.test:8443/raw/a.js?key=secret"),
+        "https://gist.test:8443/…"
+    );
+    assert_eq!(fetch::shown("https://cdn.test/s.js"), "https://cdn.test/…");
+    assert_eq!(fetch::shown("not a link"), "<link>");
+}

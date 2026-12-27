@@ -22,6 +22,18 @@ use crate::resources::{digest_open_stream, download_spilled_ok, rule_set_request
 
 type Fetched = Result<Spilled, FetchFailure>;
 
+/// A link as a log may show it: a module's file may carry a token in its path or query.
+pub(super) fn shown(url: &str) -> String {
+    let parsed = url::Url::parse(url).ok();
+    let Some((parsed, host)) = parsed.as_ref().and_then(|p| Some((p, p.host_str()?))) else {
+        return "<link>".to_string();
+    };
+    match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}/…", parsed.scheme()),
+        None => format!("{}://{host}/…", parsed.scheme()),
+    }
+}
+
 /// One URL's answer, numbered as its request was sent.
 struct Download {
     url: String,
@@ -178,7 +190,7 @@ impl ResourceStore {
                 tracing::warn!(
                     "[MITM] module {}: {} could not be downloaded, so the lines reading it wait for the next fetch: {}",
                     job.module_name,
-                    download.url,
+                    shown(&download.url),
                     failure.detail
                 );
             }
