@@ -277,21 +277,27 @@ impl Session {
             _ if body.is_empty() => return Some(ScriptBody::default()),
             _ => {}
         }
-        if is_grpc(headers) && script.body_mode == ScriptBodyMode::Text {
-            return None;
-        }
         let limit = script.body_limit(&self.core.config.limits);
         let cap = u64::try_from(limit).unwrap_or(0);
-        let skip = || {
+        let skip = |unread: Unread, headers: &HeaderMap| {
             tracing::info!(
-                "[MITM] script {} skips {address}, whose body is too large or in an unknown encoding",
-                script.name
+                "[MITM] script {} skips {address}: {}",
+                script.name,
+                skip_reason(unread, headers, cap)
             );
         };
+        if is_grpc(headers) && script.body_mode == ScriptBodyMode::Text {
+            skip(Unread::Grpc, headers);
+            return None;
+        }
         if let BodyState::Open(source) = &mut body.state {
             let length = source.length;
             let Some(coding) = Coding::for_body(headers, length, cap) else {
-                skip();
+                let unread = match length {
+                    Some(length) if length > cap => Unread::Declared(length),
+                    _ => Unread::Encoding,
+                };
+                skip(unread, headers);
                 return None;
             };
             if !self
@@ -315,6 +321,7 @@ impl Session {
                 if script.body_mode == ScriptBodyMode::Text
                     && simdutf8::basic::from_utf8(content.bytes()).is_err()
                 {
+                    skip(Unread::NotText, headers);
                     body.state = BodyState::Whole {
                         content,
                         trailers,
@@ -327,11 +334,52 @@ impl Session {
                 Some(decode_for_script(content, headers, body, trailers))
             }
             state => {
+                let unread = match &state {
+                    BodyState::Whole { content, .. } => Unread::Held(content.bytes().len()),
+                    _ => Unread::Grew,
+                };
                 body.state = state;
-                skip();
+                skip(unread, headers);
                 None
             }
         }
+    }
+}
+
+/// What kept a script from a body it would read whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unread {
+    Declared(u64),
+    Held(usize),
+    Grew,
+    Encoding,
+    NotText,
+    Grpc,
+}
+
+fn skip_reason(unread: Unread, headers: &HeaderMap, cap: u64) -> String {
+    let codings: Vec<&str> = headers
+        .get_all(CONTENT_ENCODING)
+        .iter()
+        .map(|value| value.to_str().unwrap_or("?").trim())
+        .collect();
+    let coding = codings.join(", ");
+    let noted = if coding.is_empty() {
+        String::new()
+    } else {
+        format!(" (Content-Encoding: {coding})")
+    };
+    match unread {
+        Unread::Declared(length) => {
+            format!("its declared length of {length} bytes passes the limit of {cap}{noted}")
+        }
+        Unread::Held(length) => {
+            format!("its body of {length} bytes passes the limit of {cap}{noted}")
+        }
+        Unread::Grew => format!("it passed the limit of {cap} bytes as it was read{noted}"),
+        Unread::Encoding => format!("its Content-Encoding {coding} is not one it decodes"),
+        Unread::NotText => format!("it is not UTF-8 text, which the script takes{noted}"),
+        Unread::Grpc => "it is gRPC, and the script takes text".to_string(),
     }
 }
 
