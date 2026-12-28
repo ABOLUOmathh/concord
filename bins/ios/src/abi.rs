@@ -19,12 +19,17 @@ pub struct ConcordIosOptions {
     pub memory_safety_margin: u64,
     /// Nonzero lets a profile's `mitm` section run, which the iOS host profile otherwise applies as off.
     pub mitm: u32,
+    /// Nonzero runs the core for the app, with no memory watchdog and the memory fields ignored.
+    pub app: u32,
 }
 
 impl ConcordIosOptions {
     fn resolve(self) -> (HostProfile, NonZeroUsize) {
         let mut host = HostProfile::ios();
         host.mitm = self.mitm != 0;
+        if self.app != 0 {
+            host.resources.memory = None;
+        }
         if let Some(memory) = &mut host.resources.memory {
             if let Some(limit) = NonZeroU64::new(self.memory_limit) {
                 memory.limit = limit;
@@ -103,6 +108,7 @@ mod tests {
             memory_limit: 30 << 20,
             memory_safety_margin: 0,
             mitm: 0,
+            app: 0,
         }
         .resolve();
         assert_eq!(workers.get(), 3);
@@ -124,6 +130,25 @@ mod tests {
     fn mitm_stays_off_unless_the_host_asks() {
         let (host, _) = ConcordIosOptions::default().resolve();
         assert!(!host.mitm);
+    }
+
+    #[test]
+    fn an_app_core_has_no_memory_watchdog() {
+        let options = ConcordIosOptions {
+            app: 1,
+            memory_limit: 30 << 20,
+            ..Default::default()
+        };
+        let (host, _) = options.resolve();
+        assert!(host.resources.memory.is_none());
+        let (host, _) = ConcordIosOptions::default().resolve();
+        assert!(host.resources.memory.is_some());
+    }
+
+    #[test]
+    fn the_options_keep_the_layout_the_hosts_declare() {
+        assert_eq!(std::mem::size_of::<ConcordIosOptions>(), 32);
+        assert_eq!(std::mem::offset_of!(ConcordIosOptions, app), 28);
     }
 
     #[test]
