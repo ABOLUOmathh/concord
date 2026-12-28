@@ -15,6 +15,9 @@ pub struct HostProfile {
     /// Whether a profile's `mitm` section may run. Where it may not, the section is read and
     /// validated as always and then applied as off.
     pub mitm: bool,
+    /// Whether `dns.listen` is served. A host that runs a second core beside the one carrying the
+    /// traffic turns it off there, so the two never contend for the address.
+    pub dns_server: bool,
     pub resources: ResourceProfile,
 }
 
@@ -127,6 +130,7 @@ impl HostProfile {
             loopback_guard: true,
             can_set_clock: true,
             mitm: true,
+            dns_server: true,
             resources: ResourceProfile::default(),
         }
     }
@@ -139,6 +143,7 @@ impl HostProfile {
             loopback_guard: false,
             can_set_clock: false,
             mitm: true,
+            dns_server: true,
             resources: ResourceProfile::default(),
         }
     }
@@ -162,6 +167,7 @@ impl HostProfile {
             loopback_guard: false,
             can_set_clock: false,
             mitm: false,
+            dns_server: true,
             resources: ResourceProfile {
                 tcp_flows: Some(IOS_TCP_FLOWS),
                 udp_flows: Some(IOS_UDP_FLOWS),

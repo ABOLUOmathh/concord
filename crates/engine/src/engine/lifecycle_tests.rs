@@ -508,6 +508,42 @@ async fn a_kept_alive_mitm_session_releases_the_replaced_runtime() {
 }
 
 #[tokio::test]
+async fn a_host_that_serves_no_dns_leaves_dns_listen_closed() {
+    alone("a_host_that_serves_no_dns_leaves_dns_listen_closed", async {
+        for serves in [true, false] {
+            let port = port_to_bind_later();
+            let home = tempfile::tempdir().unwrap();
+            let config = format!(
+                "dns:\n  enable: true\n  listen: 127.0.0.1:{port}\n  nameserver:\n    - 127.0.0.1:1\n\
+                 rules:\n  - MATCH,DIRECT\n"
+            );
+            std::fs::write(home.path().join("config.yaml"), config).unwrap();
+            let engine = Engine::new(EngineConfig {
+                host: crate::HostProfile {
+                    dns_server: serves,
+                    ..crate::HostProfile::native()
+                },
+                ..super::tests::quiet_config()
+            });
+            engine
+                .init_async(home.path().to_str().unwrap(), 0)
+                .await
+                .unwrap();
+            apply(&engine).await;
+
+            assert_eq!(accepts(port).await, serves);
+            assert!(
+                engine.faults.list().is_empty(),
+                "{:?}",
+                engine.faults.list()
+            );
+            timeout(PATIENCE, engine.shutdown()).await.unwrap();
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn shutdown_releases_dns_udp_and_tcp_ports_before_returning() {
     alone("shutdown_releases_dns_udp_and_tcp_ports_before_returning", async {
         let port = port_to_bind_later();

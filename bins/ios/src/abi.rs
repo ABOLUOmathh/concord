@@ -19,7 +19,8 @@ pub struct ConcordIosOptions {
     pub memory_safety_margin: u64,
     /// Nonzero lets a profile's `mitm` section run, which the iOS host profile otherwise applies as off.
     pub mitm: u32,
-    /// Nonzero runs the core for the app, with no memory watchdog and the memory fields ignored.
+    /// Nonzero runs the core for the app, with no memory watchdog and the memory fields ignored,
+    /// and no `dns.listen`, which is the tunnel's.
     pub app: u32,
 }
 
@@ -29,6 +30,7 @@ impl ConcordIosOptions {
         host.mitm = self.mitm != 0;
         if self.app != 0 {
             host.resources.memory = None;
+            host.dns_server = false;
         }
         if let Some(memory) = &mut host.resources.memory {
             if let Some(limit) = NonZeroU64::new(self.memory_limit) {
@@ -143,6 +145,16 @@ mod tests {
         assert!(host.resources.memory.is_none());
         let (host, _) = ConcordIosOptions::default().resolve();
         assert!(host.resources.memory.is_some());
+    }
+
+    #[test]
+    fn an_app_core_leaves_the_dns_server_to_the_tunnel() {
+        let options = ConcordIosOptions {
+            app: 1,
+            ..Default::default()
+        };
+        assert!(!options.resolve().0.dns_server);
+        assert!(ConcordIosOptions::default().resolve().0.dns_server);
     }
 
     #[test]

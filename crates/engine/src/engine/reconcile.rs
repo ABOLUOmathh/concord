@@ -52,7 +52,11 @@ impl Engine {
         runtime: &Arc<concord_tunnel::Runtime>,
     ) {
         let mut server = self.dns_server.lock().await;
-        let (address, mark) = (applied.dns_listen.as_str(), applied.dns_listen_mark);
+        let address = match self.host().dns_server {
+            true => applied.dns_listen.as_str(),
+            false => "",
+        };
+        let mark = applied.dns_listen_mark;
         if let Some(running) = server.as_ref() {
             if running.address() == address && running.mark() == mark {
                 running.set_config(runtime.clone());
