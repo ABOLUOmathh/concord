@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::body_pool::{BodyPermit, BodyPool};
@@ -174,7 +174,7 @@ pub(crate) struct ScriptPool {
 pub(crate) struct JqGate {
     pub slots: Arc<BodyPool>,
     pub memory: Arc<BodyPool>,
-    quota: usize,
+    oversize_runs_alone: Arc<AtomicBool>,
 }
 
 /// Held by a `jq` thread until it exits.
@@ -188,16 +188,35 @@ impl JqGate {
         Self {
             slots: BodyPool::new(concurrency),
             memory: BodyPool::new(quota),
-            quota,
+            oversize_runs_alone: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    pub fn hold(&self, script_memory: usize) {
+        let quota = (script_memory / 2).clamp(1, JQ_MEMORY);
+        self.memory.set_limit(quota);
+        self.oversize_runs_alone
+            .store(quota >= JQ_MEMORY, Ordering::Relaxed);
+    }
+
+    pub fn admits(&self, tree: usize) -> bool {
+        tree <= self.quota() || self.oversize_runs_alone.load(Ordering::Relaxed)
+    }
+
+    fn quota(&self) -> usize {
+        usize::try_from(self.memory.usage().1).unwrap_or(usize::MAX)
     }
 
     /// Waits up to `wait` for a slot and for room for a tree of `tree` bytes. A tree larger
     /// than the whole quota takes all of it, so it runs alone.
     pub async fn enter(&self, tree: usize, wait: Duration) -> Option<JqPermit> {
+        if !self.admits(tree) {
+            return None;
+        }
+        let quota = self.quota();
         let admission = async {
             let slot = self.slots.acquire(1).await?;
-            let memory = self.memory.acquire(tree.min(self.quota)).await?;
+            let memory = self.memory.acquire(tree.min(quota)).await?;
             Some(JqPermit {
                 _slot: slot,
                 _memory: memory,

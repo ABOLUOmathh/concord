@@ -787,6 +787,14 @@ async fn a_jq_rewrite_waits_for_room_for_its_parse_tree() {
         ),
         "a tree larger than the whole quota runs alone"
     );
+
+    let held = crate::limits::JqGate::new(2, crate::limits::JQ_MEMORY);
+    held.hold(16);
+    assert!(
+        first_field(&held, Duration::from_secs(10)).await.is_none(),
+        "held below the default, a tree larger than the quota passes as it came"
+    );
+    assert_eq!(held.slots.used(), 0);
 }
 
 #[test]

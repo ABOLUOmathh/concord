@@ -372,6 +372,7 @@ impl MitmEngine {
             .script_pool
             .configure(limits.script_memory as usize, limits.script_concurrency);
         shared.jq.slots.set_limit(limits.script_concurrency);
+        shared.jq.hold(limits.script_memory as usize);
         shared
             .bodies
             .set_limit(usize::try_from(limits.body_buffer).unwrap_or(1));

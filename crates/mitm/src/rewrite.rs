@@ -257,6 +257,13 @@ pub(crate) async fn run_work_off_runtime(
     };
     let work = move || apply_rules(content, &rules, max_bytes, lease);
     let result = if let Some(tree) = jq_tree {
+        if !jq.admits(tree) {
+            tracing::warn!(
+                "[MITM] a jq parse tree of about {tree} bytes is over what this host holds jq to, \
+                 the body passes on as it came"
+            );
+            return None;
+        }
         let wait = budget.min(BODY_WAIT);
         let Some(jq_permit) = jq.enter(tree, wait).await else {
             tracing::warn!(

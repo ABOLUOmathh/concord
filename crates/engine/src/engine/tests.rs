@@ -151,6 +151,11 @@ async fn a_host_ceiling_holds_the_limits_the_running_mitm_uses() {
     assert_eq!(budgets.body_bytes.1, 2 << 20);
     assert_eq!(budgets.quick_js_slots.1, 1);
     assert_eq!(budgets.quick_js_bytes.1, 16 << 20);
+    assert_eq!(
+        budgets.jq_tree_bytes.1,
+        8 << 20,
+        "jq trees take half the script memory"
+    );
     engine.shutdown().await;
 }
 
