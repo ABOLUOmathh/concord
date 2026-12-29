@@ -132,7 +132,7 @@ impl Outbound for FakeNode {
         {
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionReset,
-                "fake failure",
+                format!("fake failure dialing {}", self.info.addr),
             ));
         }
         let (client, mut server) = tokio::io::duplex(4096);

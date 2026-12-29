@@ -5,6 +5,7 @@ mod cache;
 mod check;
 mod deps;
 mod error;
+mod failure_note;
 mod first_write;
 mod group;
 pub mod health;

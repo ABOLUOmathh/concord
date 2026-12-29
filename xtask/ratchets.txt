@@ -12,7 +12,7 @@ fn-lines crates/rules/src/eval.rs::Ev::eval 151 raised from 132: deferred ASN ne
 fn-lines tools/bench/src/cases.rs::build 274
 fn-lines tools/bench/src/main.rs::run 280
 string-errors bins/desktop 3
-string-errors crates/group 4
+string-errors crates/group 3
 string-errors crates/mitm 8
 string-errors crates/proxy 15
 string-errors crates/rules 3

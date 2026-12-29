@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use crate::TestUrl;
 use crate::check::{Check, PlanRow};
+use crate::failure_note::FailureNote;
 use crate::group::Touch;
 use crate::health::{History, Outcome, ProbeResult, StatusRanges};
 use crate::node::Node;
@@ -98,8 +99,8 @@ impl DelayTest {
             }
         }
         let epoch = outbounds.shared.network.current();
-        let outcome = outbounds
-            .url_test_node(
+        let tested = outbounds
+            .url_test_noted(
                 &node,
                 &self.url,
                 &self.expected,
@@ -107,7 +108,15 @@ impl DelayTest {
                 history,
             )
             .await;
-        if let Some(outcome) = outcome {
+        if let Some((outcome, note)) = tested {
+            if let Some(note) = note {
+                tracing::warn!(
+                    "delay test failed: node={} type={} reason={}",
+                    node.name(),
+                    note.kind,
+                    note.reason
+                );
+            }
             let answer = answered(&node, &self.url, outcome);
             outbounds.feed_smart(&self.url, &[(&node, answer)], epoch);
             outbounds.shared.request_refresh();
@@ -128,16 +137,33 @@ impl Outbounds {
         timeout: Duration,
         history: History,
     ) -> Option<Outcome> {
+        self.url_test_noted(node, url, expected, timeout, history)
+            .await
+            .map(|(outcome, _)| outcome)
+    }
+
+    /// The note says why the test failed, and is left out for a timeout.
+    async fn url_test_noted(
+        &self,
+        node: &Node,
+        url: &TestUrl,
+        expected: &StatusRanges,
+        timeout: Duration,
+        history: History,
+    ) -> Option<(Outcome, Option<FailureNote>)> {
         let epoch = self.shared.network.current();
         let deadline = Instant::now() + timeout;
         let probe = self.probe(node, url, expected, deadline);
-        let (record, outcome) = match tokio::time::timeout_at(deadline, probe).await {
+        let (record, outcome, note) = match tokio::time::timeout_at(deadline, probe).await {
             Ok(Ok((delay, matched))) => (
                 ProbeResult::Completed { delay, matched },
                 Outcome::Millis(delay),
+                None,
             ),
-            Ok(Err(_)) if Instant::now() < deadline => (ProbeResult::Failed, Outcome::Failed),
-            Ok(Err(_)) | Err(_) => (ProbeResult::Failed, Outcome::TimedOut),
+            Ok(Err(note)) if Instant::now() < deadline => {
+                (ProbeResult::Failed, Outcome::Failed, Some(note))
+            }
+            Ok(Err(_)) | Err(_) => (ProbeResult::Failed, Outcome::TimedOut, None),
         };
         let events = &self.shared.events;
         let event = events.enabled().then(|| {
@@ -154,7 +180,7 @@ impl Outbounds {
         if let Some(notify) = notify {
             notify();
         }
-        Some(outcome)
+        Some((outcome, note))
     }
 
     async fn probe(
@@ -163,8 +189,8 @@ impl Outbounds {
         url: &str,
         expected: &StatusRanges,
         deadline: Instant,
-    ) -> Result<(u16, bool), String> {
-        let target = Target::parse(url).map_err(|err| err.to_string())?;
+    ) -> Result<(u16, bool), FailureNote> {
+        let target = Target::parse(url).map_err(FailureNote::unrouted)?;
         let unified = self.shared.defaults.unified_delay();
         let mut started = Instant::now();
         let dst = target.address();
@@ -175,18 +201,21 @@ impl Outbounds {
                 let chain = vec![leaf.info().name.clone()].into();
                 (leaf, chain)
             }
-            Resolved::Pass | Resolved::PassRule => return Err("PASS cannot be tested".into()),
-            Resolved::Rejected(reason) => return Err(reason.to_string()),
-            Resolved::Unknown => return Err("proxy not found".into()),
+            Resolved::Pass | Resolved::PassRule => {
+                return Err(FailureNote::unrouted("PASS cannot be tested"));
+            }
+            Resolved::Rejected(reason) => return Err(FailureNote::unrouted(reason)),
+            Resolved::Unknown => return Err(FailureNote::unrouted("proxy not found")),
         };
         let env = self.env();
         let cx = DialCx::new(&env, Initiator::Other, Some(deadline));
-        let kind = leaf.info().kind;
+        let info = leaf.info();
+        let kind = info.kind;
         let io = match leaf.connect(&cx, &dst).await {
             Ok(io) => self.watch_first_write(&chain, kind, io),
             Err(err) => {
                 self.note_dial_failed(&chain, kind, Network::Tcp, &err);
-                return Err(err.to_string());
+                return Err(FailureNote::of(info, err));
             }
         };
         let settings = TlsSettings {
@@ -195,7 +224,7 @@ impl Outbounds {
         };
         let mut connection = http::connect(io, &target, &settings, &self.shared.tasks)
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| FailureNote::of(info, err))?;
         let first = connection
             .send(
                 Method::HEAD,
@@ -204,7 +233,7 @@ impl Outbounds {
                 HEAD_LIMIT as u64,
             )
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| FailureNote::of(info, err))?;
         let mut status = first.status;
         if unified {
             let second = Instant::now();

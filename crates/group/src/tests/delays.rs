@@ -63,6 +63,49 @@ async fn a_timeout_is_minus_one_and_a_failure_minus_two() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_failed_manual_test_notes_its_reason() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let rig = Rig::new(CONFIG);
+    rig.book.get("b").fail.store(true, Ordering::SeqCst);
+    let warns = super::providers::WarnCapture::default();
+    let value = rig.test("b").with_subscriber(warns.clone()).await;
+    assert_eq!(value, -2);
+    let notes = warns.messages();
+    let note = notes
+        .iter()
+        .find(|m| m.starts_with("delay test failed: node=b "))
+        .unwrap_or_else(|| panic!("no note in {notes:?}"));
+    assert!(note.contains(" type=Shadowsocks "), "{note}");
+    assert!(
+        note.contains("reason=fake failure dialing <server>"),
+        "{note}"
+    );
+    assert!(!note.contains("b.test"), "{note}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timed_out_manual_test_notes_nothing() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let rig = Rig::new(CONFIG);
+    rig.book.get("a").set_delay(10_000);
+    let warns = super::providers::WarnCapture::default();
+    let slow = rig
+        .out
+        .test_delay("a", key(TEST_URL), Duration::from_secs(2))
+        .with_subscriber(warns.clone())
+        .await;
+    assert_eq!(slow.value, -1);
+    assert!(
+        warns
+            .messages()
+            .iter()
+            .all(|m| !m.starts_with("delay test failed"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_dial_error_at_the_probe_deadline_is_a_timeout() {
     let rig = Rig::new(CONFIG);
     let node = rig.book.get("a");
