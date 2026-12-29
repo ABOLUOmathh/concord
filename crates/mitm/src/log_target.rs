@@ -43,11 +43,8 @@ fn reads_as_uuid(segment: &str) -> bool {
             .all(|byte| byte == b'-' || byte.is_ascii_hexdigit())
 }
 
-/// Digits from this many on read as a number an account or an item is known by.
 const ID_DIGITS: usize = 6;
-/// Hex digits from this many on read as a hash or a token.
 const ID_HEX: usize = 16;
-/// Mixed-case base64url from this many on reads as a token.
 const ID_TOKEN: usize = 20;
 
 #[cfg(test)]
