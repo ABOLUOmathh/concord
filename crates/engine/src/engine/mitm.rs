@@ -87,6 +87,8 @@ pub struct MitmService {
     table: Arc<ConnTable>,
     fetcher: Arc<dyn Fetcher>,
     events: OrderedEvents,
+    /// The pressure level last published, which outlives the engine a reload replaces.
+    told_pressure: std::sync::atomic::AtomicU8,
     /// Shared with each resource store: setups, refresh publishes and closes take it in turn.
     gate: Arc<tokio::sync::Mutex<()>>,
 }
@@ -103,7 +105,18 @@ impl MitmService {
             table,
             fetcher,
             events,
+            told_pressure: std::sync::atomic::AtomicU8::new(concord_mitm::PRESSURE_NONE),
             gate: Arc::default(),
+        }
+    }
+
+    fn tell_pressure(&self, level: u8) {
+        let level = level.min(concord_mitm::PRESSURE_RELAY);
+        let before = self
+            .told_pressure
+            .swap(level, std::sync::atomic::Ordering::Relaxed);
+        if before != level {
+            self.events.enqueue_mitm_pressure(level);
         }
     }
 
@@ -173,6 +186,7 @@ impl MitmService {
         tunnel.set_interceptor(mitm.interceptor());
         pressure.install_mitm(|effective| {
             mitm.set_pressure(effective);
+            self.tell_pressure(effective);
             self.active.store(Some(Arc::new(ActiveMitm {
                 mitm,
                 store: new_store,
@@ -347,6 +361,7 @@ impl MitmService {
     pub(crate) fn apply_effective_pressure(&self, level: u8) {
         if let Some(active) = self.active.load_full() {
             active.mitm.set_pressure(level);
+            self.tell_pressure(level);
         }
     }
 

@@ -563,6 +563,9 @@ impl EventSink for EventBus {
                     exchange: notice.exchange,
                 });
             }
+            EngineEvent::MitmPressure(level) => {
+                self.publish_event(CoreEvent::MitmPressure { level });
+            }
         }
     }
 
@@ -1048,6 +1051,17 @@ mod tests {
             pull(&mut stream).is_none(),
             "a connection from before the subscription is the snapshot's job"
         );
+    }
+
+    #[test]
+    fn a_mitm_pressure_change_reaches_an_events_watch_as_its_level() {
+        let bus = EventBus::new();
+        let mut stream = bus.watch_events(false, false);
+        bus.publish(EngineEvent::MitmPressure(3));
+        let Some(Some(Delivery::Event { data, .. })) = stream.next().now_or_never() else {
+            panic!("no event");
+        };
+        assert_eq!(data, CoreEvent::MitmPressure { level: 3 });
     }
 
     #[test]

@@ -555,6 +555,11 @@ pub enum CoreEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exchange: Option<i64>,
     },
+    /// How far memory pressure holds MITM back, sent as it changes: 0 not at all, 1 no new
+    /// scripts start, 2 no body is read or rewritten, 3 every exchange is relayed untouched.
+    MitmPressure {
+        level: u8,
+    },
     /// Sent only to a watch that asked for `state`.
     StateChanged {
         seq: u64,

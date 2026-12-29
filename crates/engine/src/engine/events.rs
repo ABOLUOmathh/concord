@@ -51,6 +51,10 @@ impl OrderedEvents {
         self.enqueue(CoreEvent::Resource(update));
     }
 
+    pub(crate) fn enqueue_mitm_pressure(&self, level: u8) {
+        self.enqueue(CoreEvent::MitmPressure(level));
+    }
+
     fn enqueue(&self, event: CoreEvent) {
         let should_spawn = {
             let mut state = lock(&self.inner);

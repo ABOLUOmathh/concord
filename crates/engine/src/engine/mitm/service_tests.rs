@@ -167,3 +167,66 @@ async fn aggregated_module_fetch_over_64_mib_emits_failed_keeps_old_file_and_cle
     drop(store);
     service.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_pressure_change_is_published_once() {
+    struct Levels(Mutex<Vec<u8>>);
+    impl EventSink for Levels {
+        fn enabled(&self) -> bool {
+            true
+        }
+        fn publish(&self, event: CoreEvent) {
+            if let CoreEvent::MitmPressure(level) = event {
+                lock(&self.0).push(level);
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Arc::new(HomeDir::new(dir.path()));
+    let events = Arc::new(Levels(Mutex::new(Vec::new())));
+    let tracker = TaskTracker::new();
+    let tasks = Tasks::current(tracker.clone(), CancellationToken::new());
+    let table = ConnTable::new(events.clone(), tasks.clone());
+    let tunnel = Tunnel::with_udp_flows(
+        table.clone(),
+        LoopbackGuard::new(false),
+        tasks.clone(),
+        None,
+    );
+    struct Offline;
+    #[async_trait]
+    impl Fetcher for Offline {
+        async fn get_into(
+            &self,
+            _request: FetchRequest,
+            _sink: &mut (dyn tokio::io::AsyncWrite + Send + Unpin),
+        ) -> Result<FetchHead, FetchError> {
+            Err(FetchError::from_io(std::io::ErrorKind::NotConnected.into()))
+        }
+    }
+    let fetcher: Arc<dyn Fetcher> = Arc::new(Offline);
+    let ordered = OrderedEvents::new(events.clone(), tasks.clone());
+    let service = Arc::new(MitmService::new(table, fetcher, ordered));
+    let pressure =
+        crate::oom::PressureArbiter::new(service.clone(), tasks.clone(), Default::default());
+    service
+        .start(&home, &tunnel, tasks.clone(), &pressure)
+        .await
+        .unwrap();
+
+    for level in [0, 2, 2, 3, 0] {
+        service.apply_effective_pressure(level);
+    }
+    let heard = async {
+        while lock(&events.0).len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), heard)
+        .await
+        .expect("three pressure events");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(*lock(&events.0), [2, 3, 0]);
+    service.shutdown().await;
+}

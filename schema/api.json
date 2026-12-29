@@ -5489,6 +5489,26 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "mitmPressure"
+            },
+            "level": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "required": [
+            "type",
+            "level"
+          ],
+          "description": "How far memory pressure holds MITM back, sent as it changes: 0 not at all, 1 no new\nscripts start, 2 no body is read or rewritten, 3 every exchange is relayed untouched."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "stateChanged"
             },
             "seq": {

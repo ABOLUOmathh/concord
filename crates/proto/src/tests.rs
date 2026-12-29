@@ -272,6 +272,12 @@ fn payloads_follow_the_conventions() {
 }
 
 #[test]
+fn a_mitm_pressure_event_reads_as_its_level() {
+    let event = serde_json::to_value(CoreEvent::MitmPressure { level: 2 }).unwrap();
+    assert_eq!(event, json!({"type": "mitmPressure", "level": 2}));
+}
+
+#[test]
 fn stream_options_ride_along_with_the_stream_parameters() {
     let params: TrafficWatchParams = serde_json::from_value(json!({
         "intervalMs": 500,

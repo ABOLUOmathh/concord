@@ -251,6 +251,8 @@ pub enum CoreEvent {
     DialerLoop(Arc<str>),
     State(StateChange),
     ScriptNotification(ScriptNotification),
+    /// The MITM pressure level now in force, from `PRESSURE_NONE` to `PRESSURE_RELAY`.
+    MitmPressure(u8),
 }
 
 /// Check `enabled` before building an event: Android runs without a listener for
