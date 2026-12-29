@@ -5,6 +5,9 @@ use std::sync::{Arc, Weak};
 use concord_embed::EmbedOptions;
 use concord_engine::{Engine, HostProfile};
 
+use concord_ffi::Receiver;
+
+use crate::notify::Notifications;
 use crate::platform::IosPlatform;
 
 const CAPABILITIES: &[&str] = &["tun.inherited"];
@@ -14,6 +17,7 @@ pub const DEFAULT_WORKERS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 pub struct Core {
     embedded: concord_embed::Core,
     engine: Weak<Engine>,
+    notifications: Notifications,
 }
 
 impl Core {
@@ -28,7 +32,17 @@ impl Core {
             concord_embed::Core::new(options, None, IosPlatform::new, |_, built| {
                 engine = Arc::downgrade(built);
             })?;
-        Ok(Core { embedded, engine })
+        Ok(Core {
+            embedded,
+            engine,
+            notifications: Notifications::default(),
+        })
+    }
+
+    pub fn watch_notifications(&self, receiver: Box<dyn Receiver>) {
+        let embedded = &self.embedded;
+        self.notifications
+            .watch(embedded.runtime(), embedded.bus(), receiver);
     }
 
     pub fn set_pressure(&self, level: i32) {

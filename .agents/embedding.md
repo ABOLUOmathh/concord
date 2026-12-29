@@ -63,6 +63,7 @@ functions above, those of its `listen` feature (In Another Process Of The App) a
 |---|---|
 | `concord_start(options)` | Build the core, once per process. `ConcordIosOptions` sets the runtime's worker threads (2 by default) and the memory watchdog's limit and safety margin (44 MiB and 6 MiB by default, under the 50 MiB at which iOS kills the extension), and with a nonzero `mitm` lets a profile's `mitm` section run, and with a nonzero `app` runs the core for an app process with no memory watchdog; a zero field or a null pointer keeps the default |
 | `concord_memory_pressure(level)` | Pass on the extension's memory pressure source, as `core.setPressure` takes it: 0 none, 2 warning, 3 critical |
+| `concord_watch_notifications(deliver, context, release)` | Hand each `$notification.post` of a MITM script to `deliver` as JSON with `script`, `title`, `subtitle`, `body` and `url`, at most one a second from one script, so the extension posts it while the app is not running; a later call replaces the receiver and releases the one before. -1 before the core runs |
 
 There is no `protect` callback: an extension's own sockets never enter its tunnel. The system resolver is the tunnel's
 while it is up, so the host sends the network's DNS servers with `network.update`. Lines that cannot reach a session's

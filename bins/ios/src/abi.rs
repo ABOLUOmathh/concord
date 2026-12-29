@@ -1,8 +1,10 @@
+use std::ffi::c_void;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use concord_embed::{Log, Process};
 use concord_engine::HostProfile;
+use concord_ffi::{Callback, Deliver, Release};
 
 use crate::core::{Core, DEFAULT_WORKERS};
 use crate::log;
@@ -92,6 +94,26 @@ pub extern "C" fn concord_memory_pressure(level: i32) {
             core.set_pressure(level);
         }
     }));
+}
+
+/// # Safety
+/// The callbacks must be safe to call from any thread with `context` until `release` has run.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn concord_watch_notifications(
+    deliver: Deliver,
+    context: *mut c_void,
+    release: Option<Release>,
+) -> i32 {
+    // SAFETY: forwarded from this function's contract.
+    let receiver = Box::new(unsafe { Callback::new(deliver, context, release) });
+    catch_unwind(AssertUnwindSafe(move || match CORE.get() {
+        Some(core) => {
+            core.watch_notifications(receiver);
+            0
+        }
+        None => -1,
+    }))
+    .unwrap_or(-1)
 }
 
 #[cfg(test)]

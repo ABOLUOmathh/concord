@@ -50,7 +50,8 @@ pub unsafe extern "C" fn concord_open_callback(
     context: *mut c_void,
     release: Option<Release>,
 ) -> u64 {
-    let receiver = Box::new(Callback::new(deliver, context, release));
+    // SAFETY: forwarded from this function's contract.
+    let receiver = Box::new(unsafe { Callback::new(deliver, context, release) });
     guarded(move || hub().map_or(0, |hub| hub.open(receiver)))
 }
 

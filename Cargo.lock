@@ -1231,14 +1231,18 @@ name = "concord-ios"
 version = "0.1.1"
 dependencies = [
  "async-trait",
+ "concord-api",
  "concord-common",
  "concord-embed",
  "concord-engine",
  "concord-ffi",
  "concord-platform",
+ "concord-proto",
+ "futures-util",
  "libc",
  "log",
  "serde_json",
+ "tokio",
  "tracing",
 ]
 

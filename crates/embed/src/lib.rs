@@ -29,7 +29,7 @@ pub struct EmbedOptions {
 /// The runtime that carries the flows, the control surface on it, and the hub through which the
 /// host opens sessions. Building one touches no process-wide state; [`Process`] does that.
 pub struct Core {
-    _runtime: Runtime,
+    runtime: Runtime,
     control: Arc<Control>,
     hub: Arc<Hub>,
 }
@@ -90,7 +90,7 @@ impl Core {
         drop(entered);
         let hub = Hub::new(runtime.handle().clone(), server);
         let core = Core {
-            _runtime: runtime,
+            runtime,
             control,
             hub,
         };
@@ -99,6 +99,14 @@ impl Core {
 
     pub fn hub(&self) -> &Arc<Hub> {
         &self.hub
+    }
+
+    pub fn bus(&self) -> &Arc<EventBus> {
+        self.control.bus()
+    }
+
+    pub fn runtime(&self) -> &tokio::runtime::Handle {
+        self.runtime.handle()
     }
 }
 

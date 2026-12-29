@@ -6,7 +6,7 @@ pub type Deliver = unsafe extern "C" fn(context: *mut c_void, data: *const u8, l
 pub type Release = unsafe extern "C" fn(context: *mut c_void);
 
 /// A session receiver made of a host's C callbacks. `release` runs once, when the session is dropped.
-pub(crate) struct Callback {
+pub struct Callback {
     deliver: Deliver,
     release: Option<Release>,
     context: *mut c_void,
@@ -16,7 +16,9 @@ pub(crate) struct Callback {
 unsafe impl Send for Callback {}
 
 impl Callback {
-    pub(crate) fn new(deliver: Deliver, context: *mut c_void, release: Option<Release>) -> Self {
+    /// # Safety
+    /// The callbacks must be safe to call from any thread with `context` until `release` has run.
+    pub unsafe fn new(deliver: Deliver, context: *mut c_void, release: Option<Release>) -> Self {
         Callback {
             deliver,
             release,
