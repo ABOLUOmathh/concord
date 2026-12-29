@@ -21,31 +21,27 @@ pub(crate) fn log_target(url: &str) -> String {
     format!("{host}{}", path.join("/"))
 }
 
+/// A segment is a route word when every part between `.`, `_` and `-` is letters, a number of
+/// fewer than six digits, or letters with at most two digits after them (`v2`, `html5`).
+/// Anything else, an encoded or punctuated segment included, may carry a token.
 fn reads_as_id(segment: &str) -> bool {
-    let all = |test: fn(&u8) -> bool| segment.bytes().all(|byte| test(&byte));
-    let any = |test: fn(&u8) -> bool| segment.bytes().any(|byte| test(&byte));
-    let len = segment.len();
-    (len >= ID_DIGITS && all(u8::is_ascii_digit))
-        || (len >= ID_HEX && all(u8::is_ascii_hexdigit))
-        || reads_as_uuid(segment)
-        || (len >= ID_TOKEN
-            && all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'_')
-            && any(u8::is_ascii_digit)
-            && any(u8::is_ascii_uppercase)
-            && any(u8::is_ascii_lowercase))
+    !segment.split(['.', '_', '-']).all(reads_as_route_part)
 }
 
-fn reads_as_uuid(segment: &str) -> bool {
-    let groups: Vec<usize> = segment.split('-').map(str::len).collect();
-    groups == [8, 4, 4, 4, 12]
-        && segment
-            .bytes()
-            .all(|byte| byte == b'-' || byte.is_ascii_hexdigit())
+fn reads_as_route_part(part: &str) -> bool {
+    let letters = part.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let digits = part.len() - letters;
+    let rest = part.get(letters..).unwrap_or_default();
+    rest.bytes().all(|byte| byte.is_ascii_digit())
+        && if letters == 0 {
+            digits < ID_DIGITS
+        } else {
+            digits <= SUFFIX_DIGITS
+        }
 }
 
 const ID_DIGITS: usize = 6;
-const ID_HEX: usize = 16;
-const ID_TOKEN: usize = 20;
+const SUFFIX_DIGITS: usize = 2;
 
 #[cfg(test)]
 mod tests {
@@ -54,10 +50,8 @@ mod tests {
     #[test]
     fn a_log_target_keeps_the_host_and_the_path_not_ids_or_the_query() {
         assert_eq!(
-            log_target(
-                "https://youtubei.googleapis.com/youtubei/v1/browse?key=abc&prettyPrint=false"
-            ),
-            "youtubei.googleapis.com/youtubei/v1/browse"
+            log_target("https://api.example.com/youtubei/v1/browse?key=abc&prettyPrint=false"),
+            "api.example.com/youtubei/v1/browse"
         );
         assert_eq!(
             log_target("https://api.example.com/v2/user/123456789/feed"),
@@ -79,7 +73,39 @@ mod tests {
             log_target("https://a.example.com/notifications_settings_v2/12345"),
             "a.example.com/notifications_settings_v2/12345"
         );
+        assert_eq!(
+            log_target("https://cdn.example.com/libs/jquery-3.6.0.min.js"),
+            "cdn.example.com/libs/jquery-3.6.0.min.js"
+        );
         assert_eq!(log_target("https://a.example.com"), "a.example.com/");
+    }
+
+    #[test]
+    fn a_log_target_leaves_out_every_segment_that_is_not_a_route_word() {
+        assert_eq!(
+            log_target(
+                "https://a.example.com/s/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl/x"
+            ),
+            "a.example.com/s/<id>/x"
+        );
+        assert_eq!(
+            log_target(
+                "https://chat.example.com/bot123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage"
+            ),
+            "chat.example.com/<id>/sendMessage"
+        );
+        assert_eq!(
+            log_target("https://a.example.com/users/someone@example.com/inbox"),
+            "a.example.com/users/<id>/inbox"
+        );
+        assert_eq!(
+            log_target("https://a.example.com/share/k3j9x8q2m4z7w1v5/view"),
+            "a.example.com/share/<id>/view"
+        );
+        assert_eq!(
+            log_target("https://a.example.com/q/caf%C3%A9/x"),
+            "a.example.com/q/<id>/x"
+        );
         assert_eq!(log_target("not a url"), "<url>");
     }
 }
