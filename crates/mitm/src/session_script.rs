@@ -15,6 +15,7 @@ use crate::headers::{
     from_list, is_grpc, parse_header_list, remove_hop_by_hop, script_header, to_list, with_host,
 };
 use crate::limits::ScriptPermit;
+use crate::log_target::log_target;
 use crate::rewrite::finalize_outbound_headers;
 use crate::script::{Script, ScriptInvocation, ScriptRequest, ScriptResponse, ScriptResult};
 use crate::session::{Session, SessionDial};
@@ -128,7 +129,7 @@ impl Session {
         if target.http1 || self.core.check_script_pressure(script.kind).is_err() {
             return;
         }
-        let address = out.url.raw.clone();
+        let address = log_target(&out.url.raw);
         let wants_body = script.requires_body && !out.streamed;
         let read = if wants_body {
             self.buffer_for_script(script, &address, &mut out.headers, &mut out.body)
@@ -209,7 +210,7 @@ impl Session {
         if self.core.check_script_pressure(script.kind).is_err() {
             return Ok(());
         }
-        let address = &sent.url.raw;
+        let address = &log_target(&sent.url.raw);
         let data_seen = if script.requires_body {
             let read = self.buffer_for_script(script, address, &mut head.headers, body);
             let Some(read) = read.await else {
@@ -460,9 +461,8 @@ fn apply_request_script_result(
                 changed = true;
             }
             None => tracing::warn!(
-                "[MITM] script {} gave {:?} for {address}, which is not an http or https URL",
-                script.name,
-                result.url
+                "[MITM] script {} gave {address} a URL that is not http or https",
+                script.name
             ),
         }
     }

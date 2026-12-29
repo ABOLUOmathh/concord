@@ -23,6 +23,7 @@ mod hostlist;
 mod jq;
 mod leave;
 mod limits;
+mod log_target;
 mod module_view;
 mod pattern;
 #[cfg(feature = "script")]

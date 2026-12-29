@@ -423,6 +423,26 @@ async fn map_local_and_request_body_mocks_read_the_request_head() {
 }
 
 #[tokio::test]
+async fn a_mitm_log_line_names_the_path_without_the_query() {
+    let said = Diagnostics::installed();
+    let (_server, rig) = rig(api_or_echo(), true, &["http/1.1"]).await;
+    let errors = rig
+        .config(decrypting(json!({
+            "map-local": [r#"^https://example\.test/m data-type=text data="{}""#],
+        })))
+        .await;
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut client = rig.client().await;
+    assert_eq!(client.get("/m/123456789?token=secret").await.text(), "{}");
+    let said = said.text();
+    assert!(
+        said.contains("[MITM] map local example.test/m/<id>"),
+        "{said}"
+    );
+    assert!(!said.contains("token=secret"), "{said}");
+}
+
+#[tokio::test]
 async fn request_body_mock_exceeding_rewrite_cap_preserves_mock_content_length() {
     tokio::time::timeout(Duration::from_secs(15), async {
         let (_server, rig) = rig(api_or_echo(), true, &["http/1.1"]).await;
@@ -493,9 +513,10 @@ async fn diagnostics_report_map_local_and_cross_host_rewrites() {
     }
     let said = said.text();
     assert!(
-        said.contains("[MITM] map local https://example.test/local?token=k9mark"),
+        said.contains("[MITM] map local example.test/local"),
         "{said}"
     );
+    assert!(!said.contains("token=k9mark"), "{said}");
     assert!(said.contains("named another host"), "{said}");
 }
 

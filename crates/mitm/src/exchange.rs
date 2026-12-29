@@ -28,6 +28,7 @@ use crate::headers::{
     is_streamed_request, remove_hop_by_hop, text, to_list, version_text, with_host,
 };
 use crate::heads::Heads;
+use crate::log_target::log_target;
 use crate::rules::{LocalBody, RequestScan, UrlAction, tiny_gif};
 use crate::session::{ActivityGuard, Routed, Session};
 use crate::target::{TargetUrl, default_port};
@@ -420,11 +421,11 @@ impl Session {
         match &route.rule {
             Some(rule) => tracing::info!(
                 "[MITM] {exit} {} (match {}/{})",
-                url.raw,
+                log_target(&url.raw),
                 rule.name,
                 rule.payload
             ),
-            None => tracing::info!("[MITM] {exit} {}", url.raw),
+            None => tracing::info!("[MITM] {exit} {}", log_target(&url.raw)),
         }
         if reject == Reject::Drop {
             return Err(Unsent::Drop);
@@ -500,9 +501,10 @@ impl Session {
                         rule.source(),
                     );
                     tracing::info!(
-                        "[MITM] {} {} --> {replaced}",
+                        "[MITM] {} {} --> {}",
                         rule.action.name(),
-                        target.url.raw
+                        log_target(&target.url.raw),
+                        log_target(&replaced)
                     );
                     let mut headers = HeaderMap::new();
                     if let Ok(location) = HeaderValue::from_str(&replaced) {
@@ -523,14 +525,18 @@ impl Session {
                             rule.action.name(),
                             rule.module.as_deref(),
                         );
-                        tracing::info!("[MITM] rewrite {} --> {}", target.url.raw, rewritten.raw);
+                        tracing::info!(
+                            "[MITM] rewrite {} --> {}",
+                            log_target(&target.url.raw),
+                            log_target(&rewritten.raw)
+                        );
                         target.url = rewritten;
                         target.rewritten = true;
                         *scan = rules.scan_request(&target.url.raw);
                     }
                     None => tracing::warn!(
-                        "[MITM] rewrite of {} gave {replaced:?}, which is not an http or https URL",
-                        target.url.raw
+                        "[MITM] rewrite of {} gave a value that is not an http or https URL",
+                        log_target(&target.url.raw)
                     ),
                 },
                 action => {
@@ -538,7 +544,7 @@ impl Session {
                         .cap
                         .note("url-rewrite", "", action.name(), rule.module.as_deref());
                     self.answered(target, AnsweredBy::Reject, RULE_URL_REWRITE, rule.source());
-                    tracing::info!("[MITM] {} {}", action.name(), target.url.raw);
+                    tracing::info!("[MITM] {} {}", action.name(), log_target(&target.url.raw));
                     let (status, headers, data) = reject_response(action);
                     return Some((status, headers, LocalBody::Bytes(data.into())));
                 }
@@ -547,7 +553,7 @@ impl Session {
         let rule = rules.map_local_from(scan, &target.url.raw, heads)?;
         target.cap.note("map-local", "", "", rule.module.as_deref());
         self.answered(target, AnsweredBy::MapLocal, RULE_MAP_LOCAL, rule.source());
-        tracing::info!("[MITM] map local {}", target.url.raw);
+        tracing::info!("[MITM] map local {}", log_target(&target.url.raw));
         Some((rule.status, rule.header.clone(), rule.body.clone()))
     }
 
