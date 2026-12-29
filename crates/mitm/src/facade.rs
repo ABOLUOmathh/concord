@@ -348,6 +348,15 @@ impl Mitm {
         Ok(self.shared.authority.renew()?.info())
     }
 
+    /// Takes the CA on disk, which another process may have renewed.
+    pub fn reload_certificate(&self) -> Result<Option<CertificateInfo>, CaError> {
+        match self.shared.authority.reload() {
+            Ok(ca) => Ok(Some(ca.info())),
+            Err(CaError::Missing) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     pub fn issue_certificate(&self, host: &str) -> Result<String, CaError> {
         self.shared.authority.current()?.issue_pem(host)
     }

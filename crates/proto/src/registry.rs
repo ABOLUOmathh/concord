@@ -204,6 +204,7 @@ macro_rules! with_methods {
 
             { kind: unary, fun: mitm_certificate, name: "mitm.certificate", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::MitmCertificate, event: (), policy: None, cap: Mitm }
             { kind: unary, fun: mitm_generate_certificate, name: "mitm.generateCertificate", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::MitmCertificate, event: (), policy: None, cap: Mitm }
+            { kind: unary, fun: mitm_reload_certificate, name: "mitm.reloadCertificate", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::MitmCertificate, event: (), policy: None, cap: Mitm }
             { kind: unary, fun: mitm_validate, name: "mitm.validate", exec: Concurrent, params: $crate::types::MitmValidateParams, result: $crate::types::MitmValidateResult, event: (), policy: None, cap: Mitm }
             { kind: unary, fun: mitm_read_module, name: "mitm.readModule", exec: Concurrent, params: $crate::types::MitmModuleReadParams, result: $crate::types::MitmModuleView, event: (), policy: None, cap: Mitm }
             { kind: unary, fun: mitm_module_status, name: "mitm.moduleStatus", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::MitmModuleStatusList, event: (), policy: None, cap: Mitm }

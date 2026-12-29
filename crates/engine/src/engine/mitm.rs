@@ -226,6 +226,10 @@ impl MitmService {
         self.started()?.generate_certificate().map_err(ca_failure)
     }
 
+    pub fn reload_certificate(&self) -> Result<Option<CertificateInfo>, Failure> {
+        self.started()?.reload_certificate().map_err(ca_failure)
+    }
+
     pub fn issue_certificate(&self, host: &str) -> Result<String, Failure> {
         if host.is_empty() {
             return Err(Failure::InvalidArguments("missing host".to_string()));

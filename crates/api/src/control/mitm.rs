@@ -40,6 +40,18 @@ impl Control {
         })
     }
 
+    pub(super) async fn mitm_reload_certificate(
+        &self,
+        _params: Empty,
+    ) -> Result<MitmCertificate, ApiError> {
+        let certificate = self
+            .blocking(|engine| engine.mitm().reload_certificate())
+            .await?;
+        Ok(MitmCertificate {
+            certificate: certificate.map(convert::mitm_certificate),
+        })
+    }
+
     pub(super) async fn mitm_validate(
         &self,
         params: MitmValidateParams,

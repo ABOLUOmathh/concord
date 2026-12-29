@@ -842,6 +842,18 @@
       }
     },
     {
+      "name": "mitm.reloadCertificate",
+      "kind": "unary",
+      "exec": "concurrent",
+      "capability": "mitm",
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/MitmCertificate"
+      }
+    },
+    {
       "name": "mitm.validate",
       "kind": "unary",
       "exec": "concurrent",
