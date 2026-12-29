@@ -72,7 +72,7 @@ while it is up, so the host sends the network's DNS servers with `network.update
 The library is built without the script engine unless its own `script` feature is on (`--features script`, which
 turns on `concord-engine`'s), so the scripts of a profile do not run, and the iOS host profile applies a profile's `mitm`
 section as off unless `ConcordIosOptions.mitm` is set. Where it runs, its limits are held to one of two tiers: the
-extended one where the watchdog's limit is 128 MiB or more, or the core has none (`app`), the strict one otherwise; a
+extended one where the watchdog's limit is 176 MiB or more, or the core has none (`app`), the strict one otherwise; a
 limit the profile leaves out takes the tier's value, and one written above it is held to it with a warning. Build it on its own, `cargo build --release --target aarch64-apple-ios -p concord-ios`: Cargo
 unifies the features of one build, and another binary in the same build turns the engine back on.
 

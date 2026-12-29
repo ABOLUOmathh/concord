@@ -61,7 +61,7 @@ impl ConcordIosOptions {
 }
 
 /// The smallest memory budget the extended MITM tier runs under.
-const EXTENDED_MITM_BUDGET: u64 = 128 << 20;
+const EXTENDED_MITM_BUDGET: u64 = 176 << 20;
 
 static CORE: Process<Core> = Process::new();
 
@@ -213,11 +213,11 @@ mod tests {
     }
 
     #[test]
-    fn a_budget_from_128_mib_takes_the_extended_tier() {
+    fn a_budget_from_176_mib_takes_the_extended_tier() {
         let extended = HostProfile::ios_extended().mitm_ceiling;
         assert!(extended.is_some());
         let options = ConcordIosOptions {
-            memory_limit: 128 << 20,
+            memory_limit: 176 << 20,
             ..Default::default()
         };
         assert_eq!(ceiling(options), extended);
@@ -228,7 +228,7 @@ mod tests {
         let strict = HostProfile::ios().mitm_ceiling;
         assert!(strict.is_some());
         assert_ne!(strict, HostProfile::ios_extended().mitm_ceiling);
-        for memory_limit in [0, 127 << 20] {
+        for memory_limit in [0, 128 << 20, 175 << 20] {
             let options = ConcordIosOptions {
                 memory_limit,
                 ..Default::default()
