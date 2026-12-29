@@ -48,9 +48,9 @@ pub(crate) fn redacted_reason(reason: &str, server: &str) -> String {
         let (token, after) = tail.split_at(end);
         match address_span(token, server) {
             Some((from, to)) => {
-                out.push_str(&token[..from]);
+                out.push_str(&redacted_names(&token[..from], server));
                 out.push_str(SERVER);
-                out.push_str(&token[to..]);
+                out.push_str(&redacted_names(&token[to..], server));
             }
             None => out.push_str(&redacted_names(token, server)),
         }
@@ -67,14 +67,24 @@ fn is_separator(c: char) -> bool {
         )
 }
 
+/// The longest address in `token`, starting at its head or after a `[` or `:`, so a bracketed
+/// list and `addr:2001:db8::1` are read too.
 fn address_span(token: &str, server: &str) -> Option<(usize, usize)> {
     let core = token.trim_end_matches([':', '.', ',']);
-    if is_address(core, server) {
-        return Some((0, core.len()));
+    let starts = std::iter::once(0).chain(core.match_indices(['[', ':']).map(|(at, _)| at + 1));
+    for from in starts {
+        let mut part = &core[from..];
+        loop {
+            if !part.is_empty() && is_address(part, server) {
+                return Some((from, from + part.len()));
+            }
+            match part.strip_suffix(']') {
+                Some(rest) => part = rest,
+                None => break,
+            }
+        }
     }
-    let open = core.len() - core.trim_start_matches('[').len();
-    let inner = core[open..].trim_end_matches([']', ':', '.', ',']);
-    (!inner.is_empty() && is_address(inner, server)).then_some((open, open + inner.len()))
+    None
 }
 
 fn is_address(token: &str, server: &str) -> bool {
@@ -88,9 +98,11 @@ fn is_address(token: &str, server: &str) -> bool {
         Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
         _ => token,
     };
-    host.trim_start_matches('[')
-        .trim_end_matches(']')
-        .eq_ignore_ascii_case(server)
+    same_name(host.trim_start_matches('[').trim_end_matches(']'), server)
+}
+
+fn same_name(name: &str, server: &str) -> bool {
+    name.eq_ignore_ascii_case(server) || name.to_lowercase() == server.to_lowercase()
 }
 
 /// Each name in `token` on its own, so `a.test` inside `a.test.cdn` is not taken for the server.
@@ -117,11 +129,11 @@ fn redacted_names(token: &str, server: &str) -> String {
 }
 
 fn is_name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*')
+    c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '*')
 }
 
 fn name_label(name: &str, server: &str) -> Option<&'static str> {
-    if (!server.is_empty() && name.eq_ignore_ascii_case(server)) || name.parse::<IpAddr>().is_ok() {
+    if (!server.is_empty() && same_name(name, server)) || name.parse::<IpAddr>().is_ok() {
         return Some(SERVER);
     }
     is_domain(name).then_some(HOST)
@@ -131,12 +143,19 @@ fn is_domain(name: &str) -> bool {
     let name = name.strip_prefix("*.").unwrap_or(name);
     let mut labels = name.split('.').rev();
     let top_level = labels.next().unwrap_or_default();
-    let label =
-        |l: &str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+    };
+    let punycode = top_level
+        .get(..4)
+        .is_some_and(|head| head.eq_ignore_ascii_case("xn--"));
     let mut rest = labels.peekable();
     rest.peek().is_some()
-        && top_level.len() >= 2
-        && top_level.bytes().all(|b| b.is_ascii_alphabetic())
+        && (punycode
+            || (top_level.chars().count() >= 2 && top_level.chars().all(char::is_alphabetic)))
+        && label(top_level)
         && rest.all(label)
 }
 
@@ -176,6 +195,19 @@ mod tests {
         assert_eq!(cased, "tls with <server> failed");
         let joined = redacted_reason("addr:sni.example.com refused", "1.2.3.4");
         assert_eq!(joined, "addr:<host> refused");
+    }
+
+    #[test]
+    fn a_reason_keeps_no_name_in_any_script_or_joined_address() {
+        let idn = redacted_reason("sni.xn--p1ai, my_node.example.com and узел.пример.рф", "");
+        assert_eq!(idn, "<host>, <host> and <host>");
+        let joined = redacted_reason("addr:2001:db8::1 refused, dial:узел.рф failed", "узел.рф");
+        assert_eq!(joined, "addr:<server> refused, dial:<server> failed");
+        let listed = redacted_reason(
+            "tried [[2001:db8::1]:443, [2001:db8::2]:443]",
+            "hk.example.net",
+        );
+        assert_eq!(listed, "tried [<server>, <server>]");
     }
 
     #[test]
