@@ -52,8 +52,8 @@ pub use engine::{
 pub use error::{Failure, Rejection};
 pub use faults::{Service, ServiceFault};
 pub use host::{
-    EventCapacities, H2WindowLimit, HostProfile, MemoryBudget, Platform, QuicWindowLimit,
-    ResourceProfile, TcpBufferCeilings, TunOwner,
+    EventCapacities, H2WindowLimit, HostProfile, MemoryBudget, MitmLimits, Platform,
+    QuicWindowLimit, ResourceProfile, TcpBufferCeilings, TunOwner,
 };
 pub use oom::WatchdogConfig;
 pub use probe::{OutboundIpResult, ServiceItem};

@@ -2,6 +2,7 @@ use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 
 pub use concord_common::{H2WindowLimit, QuicWindowLimit};
 pub use concord_config::Platform;
+pub use concord_config::mitm::MitmLimits;
 pub use concord_tun::TcpBufferCeilings;
 
 /// What the embedding host's platform lets the core do, and what it does for the core.
@@ -15,6 +16,9 @@ pub struct HostProfile {
     /// Whether a profile's `mitm` section may run. Where it may not, the section is read and
     /// validated as always and then applied as off.
     pub mitm: bool,
+    /// The most each MITM limit may be here: one a profile leaves out takes this value, and one
+    /// written above it is held to it. None leaves the profile's limits as written.
+    pub mitm_ceiling: Option<MitmLimits>,
     /// Whether `dns.listen` is served. A host that runs a second core beside the one carrying the
     /// traffic turns it off there, so the two never contend for the address.
     pub dns_server: bool,
@@ -75,6 +79,39 @@ const IOS_POOL_CHUNKS: usize = 8;
 const IOS_DNS_CACHE_ENTRIES: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
 const IOS_STREAM_WINDOW: NonZeroU32 = NonZeroU32::new(1 << 20).unwrap();
 const IOS_CONNECTION_WINDOW: NonZeroU32 = NonZeroU32::new(4 << 20).unwrap();
+const IOS_MITM_STRICT_BODY: i64 = 1 << 20;
+const IOS_MITM_STRICT_BODY_BUFFER: i64 = 2 << 20;
+const IOS_MITM_STRICT_SCRIPT_MEMORY: i64 = 16 << 20;
+const IOS_MITM_EXTENDED_BODY: i64 = 8 << 20;
+const IOS_MITM_EXTENDED_BODY_BUFFER: i64 = 16 << 20;
+const IOS_MITM_EXTENDED_SCRIPT_MEMORY: i64 = 96 << 20;
+const IOS_MITM_CERTIFICATES: i64 = 64;
+const IOS_MITM_SESSIONS: i64 = 64;
+const IOS_MITM_SCRIPTS: i64 = 1;
+const IOS_MITM_CAPTURE_ENTRIES: i64 = 1;
+const IOS_MITM_CAPTURE_BYTES: i64 = 64 << 10;
+const IOS_MITM_STRICT: MitmLimits = MitmLimits {
+    max_body_size: IOS_MITM_STRICT_BODY,
+    body_buffer: IOS_MITM_STRICT_BODY_BUFFER,
+    script_memory: IOS_MITM_STRICT_SCRIPT_MEMORY,
+    ..IOS_MITM_SHARED
+};
+const IOS_MITM_EXTENDED: MitmLimits = MitmLimits {
+    max_body_size: IOS_MITM_EXTENDED_BODY,
+    body_buffer: IOS_MITM_EXTENDED_BODY_BUFFER,
+    script_memory: IOS_MITM_EXTENDED_SCRIPT_MEMORY,
+    ..IOS_MITM_SHARED
+};
+const IOS_MITM_SHARED: MitmLimits = MitmLimits {
+    max_body_size: 0,
+    body_buffer: 0,
+    certificate_cache: IOS_MITM_CERTIFICATES,
+    max_sessions: IOS_MITM_SESSIONS,
+    script_concurrency: IOS_MITM_SCRIPTS,
+    script_memory: 0,
+    capture_entries: IOS_MITM_CAPTURE_ENTRIES,
+    capture_bytes: IOS_MITM_CAPTURE_BYTES,
+};
 
 const LOG_CAPACITY: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
 const DNS_CAPACITY: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
@@ -130,6 +167,7 @@ impl HostProfile {
             loopback_guard: true,
             can_set_clock: true,
             mitm: true,
+            mitm_ceiling: None,
             dns_server: true,
             resources: ResourceProfile::default(),
         }
@@ -143,6 +181,7 @@ impl HostProfile {
             loopback_guard: false,
             can_set_clock: false,
             mitm: true,
+            mitm_ceiling: None,
             dns_server: true,
             resources: ResourceProfile::default(),
         }
@@ -167,6 +206,7 @@ impl HostProfile {
             loopback_guard: false,
             can_set_clock: false,
             mitm: false,
+            mitm_ceiling: Some(IOS_MITM_STRICT),
             dns_server: true,
             resources: ResourceProfile {
                 tcp_flows: Some(IOS_TCP_FLOWS),
@@ -189,6 +229,15 @@ impl HostProfile {
         }
     }
 
+    /// [`HostProfile::ios`] for an extension whose memory budget leaves room for larger MITM
+    /// bodies and scripts.
+    pub fn ios_extended() -> Self {
+        HostProfile {
+            mitm_ceiling: Some(IOS_MITM_EXTENDED),
+            ..Self::ios()
+        }
+    }
+
     pub(crate) fn mitm_section(
         &self,
         mut section: concord_config::MitmDef,
@@ -199,7 +248,61 @@ impl HostProfile {
             );
             section.enable = false;
         }
+        if let (true, Some(ceiling)) = (section.enable, self.mitm_ceiling) {
+            hold_to(&mut section.limits, ceiling);
+        }
         section
+    }
+}
+
+fn hold_to(limits: &mut MitmLimits, ceiling: MitmLimits) {
+    let fields = [
+        (
+            "max-body-size",
+            &mut limits.max_body_size,
+            ceiling.max_body_size,
+        ),
+        ("body-buffer", &mut limits.body_buffer, ceiling.body_buffer),
+        (
+            "certificate-cache",
+            &mut limits.certificate_cache,
+            ceiling.certificate_cache,
+        ),
+        (
+            "max-sessions",
+            &mut limits.max_sessions,
+            ceiling.max_sessions,
+        ),
+        (
+            "script-concurrency",
+            &mut limits.script_concurrency,
+            ceiling.script_concurrency,
+        ),
+        (
+            "script-memory",
+            &mut limits.script_memory,
+            ceiling.script_memory,
+        ),
+        (
+            "capture-entries",
+            &mut limits.capture_entries,
+            ceiling.capture_entries,
+        ),
+        (
+            "capture-bytes",
+            &mut limits.capture_bytes,
+            ceiling.capture_bytes,
+        ),
+    ];
+    for (field, value, most) in fields {
+        if *value > most {
+            tracing::warn!(
+                "mitm.limits.{field} {value} is above this host's {most}; {most} applies"
+            );
+        }
+        if *value <= 0 || *value > most {
+            *value = most;
+        }
     }
 }
 
@@ -300,5 +403,92 @@ mod tests {
         assert!(HostProfile::native().mitm_section(section.clone()).enable);
         let off = HostProfile::ios().mitm_section(section);
         assert!(!off.enable);
+    }
+
+    fn running(limits: concord_config::mitm::MitmLimits) -> concord_config::MitmDef {
+        concord_config::MitmDef {
+            enable: true,
+            limits,
+            ..Default::default()
+        }
+    }
+
+    fn mitm_on(mut host: HostProfile) -> HostProfile {
+        host.mitm = true;
+        host
+    }
+
+    #[test]
+    fn an_ios_host_fills_unwritten_mitm_limits_from_its_tier() {
+        let unwritten = running(Default::default());
+        let strict = mitm_on(HostProfile::ios()).mitm_section(unwritten.clone());
+        assert_eq!(strict.limits, IOS_MITM_STRICT);
+        let extended = mitm_on(HostProfile::ios_extended()).mitm_section(unwritten);
+        assert_eq!(extended.limits, IOS_MITM_EXTENDED);
+        assert_eq!(IOS_MITM_STRICT.max_body_size, 1 << 20);
+        assert_eq!(IOS_MITM_STRICT.body_buffer, 2 << 20);
+        assert_eq!(IOS_MITM_STRICT.script_memory, 16 << 20);
+        assert_eq!(IOS_MITM_EXTENDED.max_body_size, 8 << 20);
+        assert_eq!(IOS_MITM_EXTENDED.body_buffer, 16 << 20);
+        assert_eq!(IOS_MITM_EXTENDED.script_memory, 96 << 20);
+        for tier in [IOS_MITM_STRICT, IOS_MITM_EXTENDED] {
+            assert_eq!(tier.script_concurrency, 1);
+            assert_eq!(tier.certificate_cache, 64);
+            assert_eq!(tier.max_sessions, 64);
+            assert_eq!(tier.capture_entries, 1);
+            assert_eq!(tier.capture_bytes, 64 << 10);
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Logged(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Logged {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            concord_common::sync::lock(&self.0).extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_ios_host_holds_written_mitm_limits_to_its_tier() {
+        let logged = Logged::default();
+        let writer = logged.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .finish();
+        // With one subscriber alive, a callsite another thread reaches first is cached as unwanted.
+        let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let _logging = tracing::subscriber::set_default(subscriber);
+        let written = running(concord_config::mitm::MitmLimits {
+            max_body_size: 64 << 20,
+            script_concurrency: 4,
+            capture_entries: 1,
+            ..Default::default()
+        });
+        let held = mitm_on(HostProfile::ios()).mitm_section(written).limits;
+        assert_eq!(held.max_body_size, 1 << 20);
+        assert_eq!(held.script_concurrency, 1);
+        assert_eq!(held.capture_entries, 1);
+        assert_eq!(held.script_memory, IOS_MITM_STRICT.script_memory);
+        let text = String::from_utf8_lossy(&concord_common::sync::lock(&logged.0)).into_owned();
+        assert!(text.contains("mitm.limits.max-body-size"), "{text}");
+        assert!(text.contains("mitm.limits.script-concurrency"), "{text}");
+        assert!(!text.contains("mitm.limits.capture-entries"), "{text}");
+    }
+
+    #[test]
+    fn a_desktop_host_keeps_the_limits_it_was_given() {
+        let written = concord_config::mitm::MitmLimits {
+            max_body_size: 64 << 20,
+            script_concurrency: 4,
+            ..Default::default()
+        };
+        for host in [HostProfile::native(), HostProfile::android()] {
+            assert_eq!(host.mitm_section(running(written)).limits, written);
+        }
     }
 }

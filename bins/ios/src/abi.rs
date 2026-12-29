@@ -40,6 +40,16 @@ impl ConcordIosOptions {
                 memory.safety_margin = margin;
             }
         }
+        let roomy = host
+            .resources
+            .memory
+            .is_none_or(|memory| memory.limit.get() >= EXTENDED_MITM_BUDGET);
+        if roomy {
+            host.mitm_ceiling = HostProfile::ios_extended().mitm_ceiling;
+        }
+        if host.mitm {
+            tracing::info!("mitm tier {}", if roomy { "extended" } else { "strict" });
+        }
         let workers = usize::try_from(self.worker_threads)
             .ok()
             .and_then(NonZeroUsize::new)
@@ -47,6 +57,9 @@ impl ConcordIosOptions {
         (host, workers)
     }
 }
+
+/// The smallest memory budget the extended MITM tier runs under.
+const EXTENDED_MITM_BUDGET: u64 = 128 << 20;
 
 static CORE: Process<Core> = Process::new();
 
@@ -171,5 +184,43 @@ mod tests {
         };
         let (host, _) = options.resolve();
         assert!(host.mitm);
+    }
+
+    fn ceiling(options: ConcordIosOptions) -> Option<concord_engine::MitmLimits> {
+        options.resolve().0.mitm_ceiling
+    }
+
+    #[test]
+    fn a_budget_from_128_mib_takes_the_extended_tier() {
+        let extended = HostProfile::ios_extended().mitm_ceiling;
+        assert!(extended.is_some());
+        let options = ConcordIosOptions {
+            memory_limit: 128 << 20,
+            ..Default::default()
+        };
+        assert_eq!(ceiling(options), extended);
+    }
+
+    #[test]
+    fn a_smaller_budget_takes_the_strict_tier() {
+        let strict = HostProfile::ios().mitm_ceiling;
+        assert!(strict.is_some());
+        assert_ne!(strict, HostProfile::ios_extended().mitm_ceiling);
+        for memory_limit in [0, 127 << 20] {
+            let options = ConcordIosOptions {
+                memory_limit,
+                ..Default::default()
+            };
+            assert_eq!(ceiling(options), strict);
+        }
+    }
+
+    #[test]
+    fn the_app_core_takes_the_extended_tier() {
+        let options = ConcordIosOptions {
+            app: 1,
+            ..Default::default()
+        };
+        assert_eq!(ceiling(options), HostProfile::ios_extended().mitm_ceiling);
     }
 }
