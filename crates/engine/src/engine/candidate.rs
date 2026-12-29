@@ -101,9 +101,9 @@ impl Engine {
             Ok((limits, profile, read, external_ui, peers))
         });
         let err = match loaded {
-            Ok((limits, profile, (save, report, digest), external_ui, (peer_ports, ignored))) => {
-                match build(profile).await {
-                    Ok(mut built) => {
+            Ok((_, profile, (save, report, digest), external_ui, (peer_ports, ignored))) => {
+                match build(profile).await.and_then(held_limits) {
+                    Ok((mut built, limits)) => {
                         built.applied.external_ui = external_ui;
                         built.applied.peer_ports = peer_ports;
                         built.warnings.settled.extend(ignored);
@@ -177,4 +177,14 @@ impl Engine {
 fn set_over(patch: &GeneralPatch, profile: &mut Profile) {
     super::update::assign(&mut profile.general, &mut profile.tun, patch);
     crate::resources::GeoUrls::set_over(&mut profile.geo, &patch.geox_url);
+}
+
+/// The limits of the section the host lets run, which its ceiling may have lowered from those
+/// the profile was read with.
+fn held_limits(
+    built: apply::Built,
+) -> Result<(apply::Built, concord_mitm::Limits), apply::ApplyError> {
+    let limits = concord_mitm::resolve_limits(built.mitm.limits)
+        .map_err(|err| concord_config::ConfigError::new(err.to_string()))?;
+    Ok((built, limits))
 }

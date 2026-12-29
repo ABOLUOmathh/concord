@@ -129,6 +129,31 @@ async fn a_host_that_runs_no_mitm_applies_an_enabled_section_as_off() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_ceiling_holds_the_limits_the_running_mitm_uses() {
+    let engine = Engine::new(EngineConfig {
+        host: crate::HostProfile {
+            mitm: true,
+            mitm_ceiling: crate::HostProfile::ios().mitm_ceiling,
+            ..crate::HostProfile::native()
+        },
+        ..quiet_config()
+    });
+    let profile = "mitm:\n  enable: true\n  limits:\n    max-body-size: 67108864\n    \
+                   script-concurrency: 4\nrules:\n  - MATCH,DIRECT\n";
+    let (engine, _port, _home) = running_as(engine, profile).await;
+    let budgets = engine
+        .mitm
+        .current_mitm()
+        .and_then(|mitm| mitm.memory_usage(true))
+        .and_then(|usage| usage.budgets)
+        .expect("a running mitm");
+    assert_eq!(budgets.body_bytes.1, 2 << 20);
+    assert_eq!(budgets.quick_js_slots.1, 1);
+    assert_eq!(budgets.quick_js_bytes.1, 16 << 20);
+    engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_loopback_guard_is_on_where_the_host_profile_says() {
     for loopback_guard in [true, false] {
