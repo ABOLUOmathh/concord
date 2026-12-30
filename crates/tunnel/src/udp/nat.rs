@@ -1,6 +1,7 @@
 use dashmap::mapref::entry::Entry;
 use tokio::task::coop::consume_budget;
 
+use super::failures::FailureLog;
 use super::session::{aborted, dispatch, send};
 use super::*;
 
@@ -58,6 +59,7 @@ pub(crate) struct UdpNat {
     /// Counts the idle sweep's ticks.
     pub(super) clock: AtomicU32,
     pub(super) scanning: AtomicBool,
+    pub(super) failures: FailureLog,
     #[cfg(test)]
     pub(super) before_plain_publish: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -86,6 +88,7 @@ impl UdpNat {
             slots: DashMap::default(),
             clock: AtomicU32::default(),
             scanning: AtomicBool::default(),
+            failures: FailureLog::default(),
             #[cfg(test)]
             before_plain_publish: Mutex::default(),
         }
@@ -411,11 +414,18 @@ pub(super) async fn establish(inner: Arc<Inner>, mut init: FlowInit) {
     };
     if !matches!(res, Some(Ok(()))) {
         if let Some(Err(err)) = res {
-            tracing::debug!(
-                "[UDP] {} --> {} failed: {err}",
-                init.state.source_detail(),
-                init.state.remote_text()
-            );
+            let (source, remote) = (init.state.source_detail(), init.state.remote_text());
+            match inner
+                .nat
+                .failures
+                .due(source.clone(), remote.clone(), Instant::now())
+            {
+                Some(0) => tracing::debug!("[UDP] {source} --> {remote} failed: {err}"),
+                Some(held) => tracing::debug!(
+                    "[UDP] {source} --> {remote} failed: {err} ({held} more since the last such line)"
+                ),
+                None => {}
+            }
         }
         inner.nat.retire_flow_instance(&init.id, &flow);
     }

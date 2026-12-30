@@ -49,6 +49,7 @@ use crate::tcp::{failed_record, new_record, server_host};
 
 mod assoc;
 mod batch;
+mod failures;
 mod idle;
 mod nat;
 pub use nat::ConnectionMemory;
