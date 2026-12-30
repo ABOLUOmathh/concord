@@ -64,12 +64,20 @@ async fn a_timeout_is_minus_one_and_a_failure_minus_two() {
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_manual_test_notes_its_reason() {
-    use tracing::instrument::WithSubscriber as _;
+    concord_test_support::in_test_process(
+        "tests::delays::a_failed_manual_test_notes_its_reason",
+        exercise_failed_manual_test_note(),
+    )
+    .await;
+}
 
+/// In a process of its own: a scoped subscriber races the level other tests' leave.
+async fn exercise_failed_manual_test_note() {
     let rig = Rig::new(CONFIG);
     rig.book.get("b").fail.store(true, Ordering::SeqCst);
     let warns = super::providers::WarnCapture::default();
-    let value = rig.test("b").with_subscriber(warns.clone()).await;
+    tracing::subscriber::set_global_default(warns.clone()).unwrap();
+    let value = rig.test("b").await;
     assert_eq!(value, -2);
     let notes = warns.messages();
     let note = notes
@@ -170,8 +178,14 @@ async fn unified_delay_times_the_second_request_on_the_same_connection() {
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_second_probe_reports_the_configured_url() {
-    use tracing::instrument::WithSubscriber as _;
+    concord_test_support::in_test_process(
+        "tests::delays::a_failed_second_probe_reports_the_configured_url",
+        exercise_second_probe_report(),
+    )
+    .await;
+}
 
+async fn exercise_second_probe_report() {
     let url = "http://user:secret@probe.test:8080/token?key=value#fragment";
     let rig = Rig::new(&url_test("").replace(TEST_URL, url));
     rig.defaults.unified.store(true, Ordering::SeqCst);
@@ -179,10 +193,10 @@ async fn a_failed_second_probe_reports_the_configured_url() {
     rig.book.get("a").status.store(101, Ordering::SeqCst);
     let configured = rig.out.group("u").unwrap().url().clone();
     let warnings = super::providers::WarnCapture::default();
+    tracing::subscriber::set_global_default(warnings.clone()).unwrap();
     let result = rig
         .out
         .test_delay("a", configured, Duration::from_secs(5))
-        .with_subscriber(warnings.clone())
         .await;
     assert_eq!(result.url, url);
     assert!(result.value > 0);
